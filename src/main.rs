@@ -639,7 +639,7 @@ impl State {
     fn pass(&mut self, id: &str, text: &str) -> bool {
         let project = self.shell.config.project_of(id);
         if let Some(p) = project.filter(|p| p.paused) {
-            (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{} is paused: resume it on its Projects card to send messages", p.name)));
+            (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{} is paused: resume it on its Projects card to send messages", privacy::project(&p.name))));
             return false;
         }
         if let Some(args) = goal::command(text) {
@@ -769,7 +769,7 @@ impl State {
             let on = agents::handoff::login_label(&accounts::join(&provider, to.account.as_deref()));
             let carried = self.carry(from, all.trim_end(), Some(to), "").is_some();
             if carried {
-                (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("The login {name} was removed, so this chat carries on in a new chat on {on}")));
+                (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("The login {} was removed, so this chat carries on in a new chat on {}", privacy::account(&name), privacy::account(&on))));
             }
             return carried;
         }
@@ -779,7 +779,7 @@ impl State {
             return false;
         }
         if a.folder.to_str().is_some_and(|f| f.starts_with('/')) {
-            let said = format!("This session ran on another machine in {}: add that machine under Settings > Remotes, with a default folder that holds it, then send again", a.folder.display());
+            let said = format!("This session ran on another machine in {}: add that machine under Settings > Remotes, with a default folder that holds it, then send again", privacy::place(&a.folder));
             (self.shell.notice_ok, self.shell.notice) = (false, Some(said));
             return false;
         }
@@ -898,7 +898,7 @@ impl State {
     fn add_dir(&mut self, id: Option<&str>, dir: PathBuf) {
         let shown = agents::dirs::shown(&dir);
         let Some(id) = id else {
-            let place = remote::name(&dir).map_or(String::new(), |n| format!(" on {n}"));
+            let place = remote::name(&dir).map_or(String::new(), |n| format!(" on {}", privacy::server(&n)));
             if !self.shell.config.add_dirs.contains(&dir) {
                 self.shell.config.add_dirs.push(dir);
                 self.shell.config.save();
@@ -994,7 +994,7 @@ impl State {
         self.whole(from);
         let Some(a) = self.store.get(from).cloned() else { return };
         if let Some(name) = remote::name(&a.folder).filter(|_| self.demo) {
-            return (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("The demo starts nothing on {name}")));
+            return (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("The demo starts nothing on {}", privacy::server(&name))));
         }
         let Some(keep) = a.messages.iter().position(|m| m.id.as_deref() == Some(at)) else {
             return if let Some(text) = resend { self.shell.set_draft(&mut self.ui, from.into(), &text) };
@@ -1021,7 +1021,7 @@ impl State {
                     _ = proxy.send_event(UserEvent::Lines);
                 });
                 self.looked = Some(rx);
-                return if let Some(name) = remote::name(&a.folder) { (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("Reading this session on {name}…"))) };
+                return if let Some(name) = remote::name(&a.folder) { (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("Reading this session on {}…", privacy::server(&name)))) };
             }
         };
         if restore {
@@ -1075,7 +1075,7 @@ impl State {
 
     fn start_as(&mut self, id: String, launch: &Launch, prompt: &str, token: Option<&Token>) -> Option<(String, Option<String>)> {
         if let Some(name) = remote::name(&launch.folder).filter(|_| self.demo) {
-            (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("The demo starts nothing on {name}")));
+            (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("The demo starts nothing on {}", privacy::server(&name))));
             return None;
         }
         if let (Some(s), Some((token, calls, _))) = (&self.calls, token) {
@@ -1652,7 +1652,7 @@ impl State {
     fn lead_with(&mut self, id: &str) {
         let Some(a) = self.store.get(id).filter(|a| self.shell.can_lead(&self.store, a)).cloned() else { return };
         if !a.folder.is_dir() {
-            return (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{} was not found, so this chat cannot run there", a.folder.display())));
+            return (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{} was not found, so this chat cannot run there", privacy::place(&a.folder))));
         }
         let running = self.drivers.iter().any(|d| d.id == id);
         if !running && a.busy() {
@@ -1756,7 +1756,7 @@ impl State {
         }
     }
 
-    fn toast(&self, t: &toast::Toast) {
+    fn toast(&mut self, t: &toast::Toast) {
         self.shell.guard(&self.store);
         let silent = !self.shell.config.alert_sound;
         if self.demo || self.scripted {
@@ -2507,11 +2507,12 @@ impl State {
         if let Some(a) = s.bound().and_then(|c| self.store.get(c)) {
             s.title = ui::bar::source_card::title(a);
         }
-        let new = failed.clone().filter(|_| s.failed != failed);
+        let (new, folder) = (failed.clone().filter(|_| s.failed != failed), s.folder.clone());
         s.failed = failed;
         s.rest();
         self.shell.config.save();
         if let Some(why) = new {
+            let why = schedule::said(folder.as_deref(), &why);
             (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("A scheduled prompt did not run: {why}. Fix it in Manage > Scheduled prompts")));
             _ = self.notify(toast::note(toast::Kind::Failed, "A scheduled prompt did not run", &why));
         }
@@ -2579,7 +2580,7 @@ impl State {
         let prompt = pursued.as_deref().unwrap_or(prompt);
         self.settle_logins();
         for (p, name) in c.settle_logins(accounts::exists).into_iter().filter(|l| !accounts::gone(&l.1)) {
-            (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("The login {name} could not be read, so this chat uses {}", accounts::main_name(&p))));
+            (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("The login {} could not be read, so this chat uses {}", privacy::account(&name), accounts::main_name(&p))));
         }
         let folder = match c.folder.clone().map_or_else(config::scratch_dir, Ok) {
             Ok(folder) => folder,
@@ -3017,7 +3018,7 @@ impl State {
                 continue;
             }
             if let Some(distro) = line.as_ref().filter(|l| l["type"] == "nova_waking").and_then(|l| l["distro"].as_str()) {
-                (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("Starting WSL ({distro}): this goes ahead once it is up")));
+                (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("Starting WSL ({}): this goes ahead once it is up", privacy::server(&distro))));
                 continue;
             }
             if let Some(distro) = line.as_ref().filter(|l| l["type"] == "nova_woke").and_then(|l| l["distro"].as_str()) {
@@ -3332,7 +3333,7 @@ impl State {
             }
         }
         while let Ok(saved) = self.exported.1.try_recv() {
-            (self.shell.notice_ok, self.shell.notice) = (saved.is_ok(), Some(saved.map_or_else(|e| format!("Could not export: {e}"), |path| format!("Saved the transcript to {}", path.display()))));
+            (self.shell.notice_ok, self.shell.notice) = (saved.is_ok(), Some(saved.map_or_else(|e| format!("Could not export: {e}"), |path| format!("Saved the transcript to {}", if privacy::on() { path.parent().map_or(String::new(), privacy::place) } else { path.display().to_string() }))));
         }
         if let Some((from, at, restore, resend, found)) = self.looked.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.looked = None;
@@ -3541,7 +3542,7 @@ impl State {
                 };
                 self.shell.notice_ok = removed.is_ok();
                 self.shell.notice = Some(match removed {
-                    Ok(()) => format!("Removed the worktree {}", folder.display()),
+                    Ok(()) => format!("Removed the worktree {}", privacy::place(&folder)),
                     Err(e) => format!("Could not remove the worktree: {e}"),
                 });
             }
@@ -3603,7 +3604,7 @@ impl State {
             Some(Action::Resolve(id, on)) => self.resolve(&id, on),
             Some(Action::ProjectParent) => {
                 if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
-                    (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("New projects are made in {}", dir.display())));
+                    (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("New projects are made in {}", privacy::place(&dir))));
                     self.shell.config.projects_parent = Some(dir);
                     self.shell.config.save();
                 }
@@ -4199,7 +4200,7 @@ impl State {
             "add-dir" => {
                 let dir = PathBuf::from(args.trim_matches('"'));
                 if !dir.is_dir() {
-                    return notice(&mut self.shell, false, format!("{} is not a folder", dir.display()));
+                    return notice(&mut self.shell, false, format!("{} is not a folder", privacy::place(&dir)));
                 }
                 self.add_dir(None, dir);
             }
@@ -4664,6 +4665,7 @@ impl State {
                     self.places.insert(a.home.as_os_str().into(), (config::folder_name(&a.home).unwrap_or("no folder".into()), folder_dir(&a.home)));
                 }
                 let (name, dir) = self.places[a.home.as_os_str()].clone();
+                let name = config::folder_shown(&a.home).filter(|_| privacy::on()).unwrap_or(name);
                 let reach = longest.iter().find(|s| s.1.dot(dir) > 0.8).map_or(0.0, |s| s.0) + FOLDER_LABEL_GAP;
                 if let Some((pos, _)) = project(dir * reach) {
                     folders.push((pos, name));
@@ -4672,7 +4674,8 @@ impl State {
             let Some((pos, depth)) = project(s.pts[POINTS - 1]) else { continue };
             let r = 12.0 * scale;
             if (self.read_aloud || self.scripted) && !self.shell.console() {
-                let title = if a.title.is_empty() { "Untitled agent" } else { a.title.as_str() };
+                let named = privacy::agent(a);
+                let title = if a.title.is_empty() { "Untitled agent" } else { &*named };
                 self.ui.describe(format!("strand:{}", a.id), Role::Button, format!("{title}, {}", a.status.label()), ui::Rect::new(pos.x - r, pos.y - r, r * 2.0, r * 2.0));
             }
             // a label reaches right of its tip, so only tips far outside the window have nothing to draw

@@ -167,7 +167,7 @@ pub fn nest(store: &Store, olds: &[Old], config: &Config, made: &HashMap<String,
         match host(id) {
             Some(p) => {
                 let name = folder_name(o.home).unwrap_or_else(|| "Scratch folder".into());
-                _ = out.under.insert(id.to_string(), Seat { parent: p.into(), key: format!("{p}/{name}"), name });
+                _ = out.under.insert(id.to_string(), Seat { parent: p.into(), key: format!("{p}/{name}"), name: crate::config::folder_shown(o.home).unwrap_or(name) });
             }
             None if top(&row(o.home)) => {}
             None => _ = out.homes.insert(id.to_string(), TEMP.into()),

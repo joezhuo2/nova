@@ -91,10 +91,10 @@ impl Shell {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
                 let label = Rect { x: r.x + ui.px(S8), w: r.w - ui.px(S16), ..r };
-                let title = ui.fit(&m.title, small, Font::Text, label.w);
+                let title = ui.fit(&crate::privacy::chat(&m.id, &m.title), small, Font::Text, label.w);
                 ui.text_in(&title, label, small, DIM, Font::Text, Some(view));
-                ui.hint(shown, &format!("{}\nOpens the chat that made these", m.title));
-                ui.describe(format!("artifacts-chat:{}", m.id), Role::Button, format!("Open the chat {}", m.title), shown);
+                ui.hint(shown, &format!("{}\nOpens the chat that made these", crate::privacy::chat(&m.id, &m.title)));
+                ui.describe(format!("artifacts-chat:{}", m.id), Role::Button, format!("Open the chat {}", crate::privacy::chat(&m.id, &m.title)), shown);
                 if ui.clicked(shown) {
                     self.reveal = Some((m.id.clone(), None));
                 }

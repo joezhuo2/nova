@@ -122,9 +122,21 @@ pub fn unsent(list: &mut [Schedule], run: &Schedule, id: &str) -> Option<usize> 
     Some(i)
 }
 
+pub fn said(folder: Option<&Path>, why: &str) -> String {
+    let named = folder.and_then(|f| Some((lost_in(&crate::config::folder_name(f)?), lost_in(&crate::config::folder_shown(f)?))));
+    match named {
+        Some((real, shown)) if why == real => shown,
+        _ => why.into(),
+    }
+}
+
+fn lost_in(name: &str) -> String {
+    format!("Its folder {name} is gone")
+}
+
 pub fn lost(folder: Option<&Path>) -> Option<String> {
     let gone = folder.filter(|f| crate::remote::split(f).is_none() && !crate::config::in_wsl(f) && !f.is_dir())?;
-    Some(format!("Its folder {} is gone", crate::config::folder_name(gone).unwrap_or_else(|| gone.display().to_string())))
+    Some(lost_in(&crate::config::folder_name(gone).unwrap_or_else(|| gone.display().to_string())))
 }
 
 impl When {

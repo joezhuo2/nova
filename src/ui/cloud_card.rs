@@ -29,13 +29,13 @@ impl Shell {
         }
         let node = ui.access.len();
         ui.describe("cloud-prompt", Role::MultilineTextInput, "Prompt for the cloud session, Enter sends it", field);
-        ui.access[node].value = Some(typed.clone());
+        ui.access[node].value = Some(ui.spoken(p.input));
         let row = Rect::new(view.x, field.y + field.h + pad, view.w, ui.px(ROW));
         let chip = word_chip(ui, "Send", row.x + row.w, row, view);
         ui.fill(chip, ui.px(ROUND), ACTION_FILL);
         ui.hint(chip, "Starts the cloud session (Enter)");
         ui.describe("cloud-send", Role::Button, "Send", chip);
-        let place = self.config.folder.as_deref().and_then(crate::config::folder_name).map_or("Starts in a scratch folder: pick a folder on the bar to change it".to_string(), |n| format!("Starts from {n}, the bar's folder"));
+        let place = self.config.folder.as_deref().and_then(crate::config::folder_shown).map_or("Starts in a scratch folder: pick a folder on the bar to change it".to_string(), |n| format!("Starts from {n}, the bar's folder"));
         let left = Rect { x: row.x + pad, w: (chip.x - row.x - pad * 2.0).max(0.0), ..row };
         let place = ui.fit(&place, small, Font::Text, left.w);
         ui.text_in(&place, left, small, DIM, Font::Text, Some(view));

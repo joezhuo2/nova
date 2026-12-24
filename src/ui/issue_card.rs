@@ -40,8 +40,8 @@ impl Spot {
 
 #[derive(Default)]
 pub struct Card {
-    hub: issue::Hub,
-    form: Option<Form>,
+    pub(super) hub: issue::Hub,
+    pub(super) form: Option<Form>,
     here: Option<PathBuf>,
     inputs: Option<[usize; 2]>,
     at: Spot,
@@ -224,9 +224,10 @@ impl Shell {
         };
         if let Some(sent) = news {
             let name = c.form.as_ref().map_or(String::new(), |f| f.repo.clone());
+            let name = crate::privacy::repo(&name);
             let first = if c.form.as_ref().is_some_and(|f| f.posted.len() > 1) { ". The first one may already be there" } else { "" };
             let said = match &sent {
-                Sent::Done(repo, number, _) => format!("Issue #{number} is created in {repo}"),
+                Sent::Done(repo, number, _) => format!("Issue #{number} is created in {}", crate::privacy::repo(repo)),
                 Sent::Failed(e) => format!("Your issue for {name} was not created. {e}{first}"),
                 _ => format!("{}, so your issue for {name} may or may not be there. Open it to choose", review::SILENT),
             };
@@ -304,7 +305,7 @@ impl Shell {
         let word = match form.repo.as_str() {
             "" if looking => "Looking for your repositories…".to_string(),
             "" => "No repository".into(),
-            r => r.to_string(),
+            r => crate::privacy::repo(r),
         };
         let off = if sending { Some("The issue is being sent") } else if places.is_empty() { Some(if looking { "Your projects are still being read" } else { NO_REMOTE }) } else { None };
         let r = Rect { w: half, ..two };
@@ -328,7 +329,7 @@ impl Shell {
         y += h + gap;
 
         let missing = !form.repo.is_empty() && !places.iter().any(|p| Some(&p.folder) == self.code.issue.here.as_ref()) && !looking;
-        let here = self.code.issue.here.as_deref().and_then(crate::config::folder_name).filter(|_| missing && !demo);
+        let here = self.code.issue.here.as_deref().and_then(crate::config::folder_shown).filter(|_| missing && !demo);
         let doubt = !sending && !form.posted.is_empty();
         let (said, bad) = match (&sent, &error, reason) {
             (Sent::Failed(e), ..) if doubt => (format!("Not created again. {e}. The first one may or may not be there: look at the repository's issues first"), true),
@@ -444,7 +445,7 @@ impl Shell {
         let (facts, Some(form)) = (facts.unwrap_or(&none), self.code.issue.form.as_mut()) else { return };
         let names = repos(places);
         let items: Vec<String> = match spot {
-            Spot::Repo => names.iter().map(|r| ticked(*r == form.repo, r)).collect(),
+            Spot::Repo => names.iter().map(|r| ticked(*r == form.repo, &crate::privacy::repo(r))).collect(),
             Spot::Template => facts.templates.iter().map(|t| if t.about.is_empty() { t.name.clone() } else { format!("{}\t{}", t.name, t.about) }).collect(),
             Spot::Labels => facts.labels.iter().map(|(l, about)| ticked(form.labels.contains(l), l) + if about.is_empty() { "" } else { "\t" } + about).collect(),
             Spot::People => facts.people.iter().map(|p| ticked(form.people.contains(p), p)).collect(),

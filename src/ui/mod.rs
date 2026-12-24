@@ -362,7 +362,6 @@ pub struct Ui {
     pub dt: f32,
     pub time: f32,
     pub inputs: Vec<TextInput>,
-    kept_back: Vec<String>,
     pub access: Vec<Access>,
     pub ring: Option<String>,
     pub ring_held: Option<String>,
@@ -471,6 +470,16 @@ fn line_of<'a>(real: Option<&'a str>, i: usize, drawn: &'a str) -> &'a str {
     real.filter(|_| privacy::on()).and_then(|r| r.lines().nth(i)).filter(|l| l.len() == drawn.len()).unwrap_or(drawn)
 }
 
+fn part_of(real: Option<&str>, i: usize, drawn: &str, from: usize, to: usize) -> String {
+    let part = drawn.get(from..to).unwrap_or_default();
+    match real.filter(|_| privacy::on()).and_then(|r| r.lines().nth(i)) {
+        Some(l) if l != drawn && l.len() == drawn.len() => l.get(from..to).unwrap_or_default().into(),
+        Some(l) if l != drawn && (privacy::unmasked(drawn) != l || privacy::splits(drawn, from) || privacy::splits(drawn, to)) => String::new(),
+        Some(l) if l != drawn => privacy::unmasked(part),
+        _ => part.into(),
+    }
+}
+
 fn selected_text(buffer: &Buffer, a: (usize, usize), b: (usize, usize), real: Option<&str>) -> String {
     let end = buffer.lines.last().map_or((0, 0), |l| (buffer.lines.len() - 1, l.text().len()));
     if let Some(real) = real.filter(|_| privacy::on() && a == (0, 0) && b == end) {
@@ -478,10 +487,10 @@ fn selected_text(buffer: &Buffer, a: (usize, usize), b: (usize, usize), real: Op
     }
     let mut out = String::new();
     for (i, l) in buffer.lines.iter().enumerate().skip(a.0).take(b.0 + 1 - a.0) {
-        let t = line_of(real, i, l.text());
+        let t = l.text();
         let from = if i == a.0 { a.1.min(t.len()) } else { 0 };
         let to = if i == b.0 { b.1.min(t.len()) } else { t.len() };
-        out.push_str(t.get(from..to).unwrap_or_default());
+        out.push_str(&part_of(real, i, t, from, to));
         if i != b.0 {
             out.push('\n');
         }
@@ -610,7 +619,6 @@ impl Ui {
             dt: 0.0,
             time: 0.0,
             inputs: Vec::new(),
-            kept_back: Vec::new(),
             access: Vec::new(),
             ring: None,
             ring_held: None,
@@ -899,16 +907,12 @@ impl Ui {
         });
         if privacy::on() {
             for a in &mut self.access {
-                if a.value.as_ref().is_some_and(|v| self.kept_back.contains(v)) {
-                    a.value = Some(privacy::HIDDEN.into());
-                }
                 let hidden = a.value.as_deref().map(|v| if a.role == accesskit::Role::MultilineTextInput { privacy::read(v) } else { privacy::shown(v) });
                 if let Some(std::borrow::Cow::Owned(hidden)) = hidden {
                     a.value = Some(hidden);
                 }
             }
         }
-        self.kept_back.clear();
         self.docs.retain(|_, d| std::mem::take(&mut d.1));
         self.heights.retain(|_, h| std::mem::take(&mut h.used));
         if self.last.len() > (self.cache.len() + self.heights.len()) * 2 {
@@ -1021,7 +1025,6 @@ impl Ui {
 
     pub fn set_input_in(&mut self, input: usize, text: &str, font: Font) {
         self.inputs[input].set_text(&mut self.fonts, text, font);
-        self.inputs[input].given = text.into();
         self.typed_at = self.time;
     }
 
@@ -1124,7 +1127,7 @@ impl Ui {
     pub fn selectable(&mut self, text: &str, pos: Vec2, size: f32, color: [u8; 4], font: Font, wrap: f32, clip: Option<Rect>) -> Vec2 {
         let (key, extent) = self.cached(text, size, font, wrap);
         let clip = clip.unwrap_or(Rect::new(0.0, 0.0, self.size.x, self.size.y));
-        self.select(key, extent, pos, color, clip, Some(text));
+        self.select(key, extent, pos, color, clip, Some(&privacy::unmasked(text)));
         extent
     }
 

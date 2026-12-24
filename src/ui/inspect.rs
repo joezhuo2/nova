@@ -201,7 +201,8 @@ pub fn labels(ui: &mut Ui, tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> Vec<
             *dropped.entry(t.folder.as_os_str()).or_default() += 1;
             continue;
         }
-        let title = if t.title.len() <= 32 && !t.title.contains('\n') { std::borrow::Cow::Borrowed(t.title) } else { short(t.title, 32).into() };
+        let named = crate::privacy::chat(t.id, t.title);
+            let title = if named.len() <= 32 && !named.contains('\n') { std::borrow::Cow::Borrowed(&*named) } else { short(&named, 32).into() };
         let (status, working) = (status_icon(t.status), t.status == Status::Working);
         let tone = status_color(t.status);
         let tw = ui.measure(&title, size, Font::Title);
@@ -249,7 +250,7 @@ pub fn labels(ui: &mut Ui, tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> Vec<
     let small = ui.px(10.5);
     let mut hidden: HashMap<String, usize> = HashMap::new();
     for (folder, n) in dropped {
-        *hidden.entry(crate::config::folder_name(std::path::Path::new(folder)).unwrap_or("no folder".into())).or_default() += n;
+        *hidden.entry(crate::config::folder_shown(std::path::Path::new(folder)).unwrap_or("no folder".into())).or_default() += n;
     }
     for (pos, name) in folders {
         let middle = Rect::new(pos.x - 1.0, pos.y - small * 0.6, 2.0, (small * LINE).round());
@@ -533,7 +534,7 @@ pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Optio
             parts.insert(beside(&parts), (said.clone(), DIM));
         }
         parts.splice(0..0, trouble.clone());
-        parts.splice(0..0, crate::remote::name(&a.folder).map(|n| (format!("on {n}"), TEXT)));
+        parts.splice(0..0, crate::remote::name(&a.folder).map(|n| (format!("on {}", crate::privacy::server(&n)), TEXT)));
         parts
     };
     let (mut full, mut calls) = (true, true);
@@ -606,13 +607,13 @@ fn state_parts(a: &Agent, tone: [u8; 4], pct: f32, tokens: u64) -> Vec<Part> {
 
 pub fn card(ui: &mut Ui, a: &Agent, t: &Touched, subagents: usize, anchor: Vec2, pressed: Option<(bool, f32)>, keys: [&str; 2], always: &mut bool) -> (Rect, Option<bool>) {
     let (title, size, small, pad, margin) = (ui.px(15.0), ui.px(13.0), ui.px(12.0), ui.px(20.0), ui.px(12.0));
-    let folder = crate::config::folder_name(&a.home).unwrap_or("none".into());
+    let folder = crate::config::folder_shown(&a.home).unwrap_or("none".into());
     let effort = a.effort.as_deref().map_or(String::new(), |e| format!(" · {}", effort_label(e)));
     let (tone, pct) = (status_color(a.status), ui.count(&format!("card:{}:ctx", a.id), a.context_pct() as f64) as f32);
     let tokens = ui.count(&format!("card:{}:tokens", a.id), a.tokens as f64).round() as u64;
     let state = state_parts(a, tone, pct, tokens);
     let mut rows = vec![
-        (short(&a.title, 60), TEXT),
+        (short(&crate::privacy::agent(a), 60), TEXT),
         (format!("{}{effort} · {folder}", model_label(&a.model)), DIM),
         (join(&state), tone),
     ];
@@ -2066,10 +2067,10 @@ pub fn team(ui: &mut Ui, a: &Agent, agents: &[Agent], now: u64, scroll: &mut Scr
                 let lead = mark(ui, m.status, label, clip);
                 let model = model_label(&m.model);
                 let mw = right(ui, &model, label);
-                let fitted = ui.fit(m.known_as(), size, Font::Text, (label.w - lead - mw).max(0.0));
+                let fitted = ui.fit(&crate::privacy::chat(&m.id, m.known_as()), size, Font::Text, (label.w - lead - mw).max(0.0));
                 ui.text_in(&fitted, Rect { x: label.x + lead, ..label }, size, TEXT, Font::Text, Some(clip));
-                ui.hint(shown, &format!("{}: {}. Click to open its chat", m.known_as(), m.status.label()));
-                ui.describe(format!("mate:{c}"), accesskit::Role::Button, format!("{}, {model}, {}, opens its chat", m.known_as(), m.status.label()), shown);
+                ui.hint(shown, &format!("{}: {}. Click to open its chat", crate::privacy::chat(&m.id, m.known_as()), m.status.label()));
+                ui.describe(format!("mate:{c}"), accesskit::Role::Button, format!("{}, {model}, {}, opens its chat", crate::privacy::chat(&m.id, m.known_as()), m.status.label()), shown);
                 if ui.clicked(shown) {
                     picked = Some(m.id.clone());
                 }

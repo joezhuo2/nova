@@ -86,6 +86,14 @@ impl Remote {
         PathBuf::from(format!("{}{}{folder}", self.prefix(), if folder.starts_with('~') { "/" } else { "" }))
     }
 
+    pub fn shown(&self) -> String {
+        match self {
+            Remote::Ssh { target, port } if crate::privacy::on() => format!("SSH {}{}", crate::privacy::server(target), port.map_or(String::new(), |p| format!(":{p}"))),
+            Remote::Wsl { distro } if crate::privacy::on() => format!("WSL {}", crate::privacy::server(distro)),
+            _ => self.label(),
+        }
+    }
+
     pub fn label(&self) -> String {
         match self {
             Remote::Ssh { target, port: Some(p) } => format!("SSH {target} port {p}"),

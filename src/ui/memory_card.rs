@@ -82,7 +82,7 @@ impl Shell {
     pub(super) fn nova_line(&mut self, folder: &Path, line: &str) -> bool {
         let level = self.config.unified_instructions.then(|| self.memory_roots(Some(folder))).flatten().and_then(|r| instructions::levels(&r).into_iter().nth(1));
         let Some(l) = level.filter(|l| l.nova.is_file()) else { return false };
-        let (ok, said) = instructions::said(instructions::add_line(&l, line), &format!("Added to {}", l.nova.display()));
+        let (ok, said) = instructions::said(instructions::add_line(&l, line), &format!("Added to {}", crate::privacy::place(&l.nova)));
         (self.notice_ok, self.notice) = (ok, Some(said));
         true
     }
@@ -184,7 +184,7 @@ impl Shell {
             let h = memory::lock(&self.memory);
             (h.want.as_ref().and_then(|r| r.project.clone()), h.found.clone())
         };
-        let place = match (&project, p.folder.as_deref().and_then(crate::config::folder_name)) {
+        let place = match (&project, p.folder.as_deref().and_then(crate::config::folder_shown)) {
             (Some(_), Some(name)) => format!("Project: {name}, the {} folder", if p.tab == 1 { "open chat's" } else { "bar's" }),
             _ => "No project: the scratch folder keeps none. Open a chat or pick a folder in the bar".into(),
         };
@@ -284,7 +284,7 @@ impl Shell {
                         } else if ui.hovered(shown) || lit {
                             ui.fill(shown, ui.px(ROUND), HOVER);
                         }
-                        let asked = format!("memory:{}", e.path.display());
+                        let asked = format!("memory:{}", crate::privacy::place(&e.path));
                         let confirm = self.removing.as_ref().is_some_and(|(n, t)| *n == asked && ui.time - t < CONFIRM_SECS);
                         let nova = matches!(e.kind, Kind::Nova(_));
                         if e.exists && (e.kind == Kind::Note || nova) {
@@ -338,10 +338,10 @@ impl Shell {
                         ui.text_in(&shown_name, text, size, if confirm { RED } else if e.exists { TEXT } else { DIM }, Font::Text, Some(view));
                         let source = gs[g].files.iter().find(|f| matches!(f.kind, Kind::Nova(_))).map(|f| f.path.clone());
                         let where_ = match (e.kind, readers(&e.path)) {
-                            (Kind::Made(Made::Generated), Some(who)) => format!("{}. Read by {who}. Nova writes it from NOVA.md, so a click opens NOVA.md", e.path.display()),
-                            (_, Some(who)) => format!("{}. Read by {who}", e.path.display()),
-                            _ if nova => format!("{}. One file for every CLI: saving it writes the files listed under it", e.path.display()),
-                            _ => e.path.display().to_string(),
+                            (Kind::Made(Made::Generated), Some(who)) => format!("{}. Read by {who}. Nova writes it from NOVA.md, so a click opens NOVA.md", crate::privacy::place(&e.path)),
+                            (_, Some(who)) => format!("{}. Read by {who}", crate::privacy::place(&e.path)),
+                            _ if nova => format!("{}. One file for every CLI: saving it writes the files listed under it", crate::privacy::place(&e.path)),
+                            _ => crate::privacy::place(&e.path),
                         };
                         let row = Rect { w: (right - shown.x).max(0.0), ..shown };
                         ui.hint_row(row, shown, &where_);
@@ -422,7 +422,7 @@ impl Shell {
         let event = match p.file.as_mut() {
             Some(f) => {
                 let home = std::env::home_dir().unwrap_or_default();
-                let title = f.path.strip_prefix(&home).map_or(f.path.display().to_string(), |r| format!("~\\{}", r.display()));
+                let title = f.path.strip_prefix(&home).map_or(crate::privacy::place(&f.path), |r| crate::privacy::place(&Path::new("~").join(r)));
                 f.draw(ui, side, &title, focused, self.config.key("save"), self.config.vim, demo)
             }
             None => {

@@ -311,7 +311,7 @@ impl Shell {
                 Line::Head(h) => {
                     ui.text_in(HEADS[h], Rect { y: r.y + ui.px(4.0), ..label }, small, DIM, Font::Text, Some(view));
                     if let Some(d) = dirs.get(h) {
-                        ui.hint(shown, &d.display().to_string());
+                        ui.hint(shown, &crate::privacy::place(d));
                     }
                     ui.describe(format!("skills-head:{h}"), Role::Heading, HEADS[h], shown);
                 }
@@ -360,7 +360,7 @@ impl Shell {
                     ui.text_in(&fitted, Rect { x: text.x + nw, w: (text.w - nw).max(0.0), ..text }, small, tone, Font::Text, Some(view));
                     let tip = match plugin {
                         Some(_) => format!("{rest}. Comes with the plugin {}, so it is not edited here", s.scope),
-                        None => format!("{rest}. {}. Click to show its files", s.dir.display()),
+                        None => format!("{rest}. {}. Click to show its files", crate::privacy::place(&s.dir)),
                     };
                     ui.hint(shown, tip.trim_start_matches(". "));
                     ui.describe(format!("skill:{}:{}", s.scope, s.name), if plugin.is_some() { Role::Label } else { Role::Button }, format!("Skill {}, {rest}", s.name), shown);
@@ -393,7 +393,7 @@ impl Shell {
                     let rel = path.strip_prefix(&s.dir).map_or(path.display().to_string(), |r| r.display().to_string());
                     let fitted = ui.fit(&rel, small, Font::Mono, nested.w);
                     ui.text_in(&fitted, nested, small, TEXT, Font::Mono, Some(view));
-                    ui.hint(shown, &format!("{}. Click to edit it here", path.display()));
+                    ui.hint(shown, &format!("{}. Click to edit it here", crate::privacy::place(&path)));
                     ui.describe(format!("skill-file:{}:{rel}", s.name), Role::Button, format!("Edit {rel} of {}", s.name), shown);
                     if picked {
                         open = Some(path.clone());
@@ -406,7 +406,7 @@ impl Shell {
                     let (said, tone) = if confirm { (format!("Click again to move {} to the Recycle Bin", s.name), RED) } else { ("Delete this skill…".to_string(), TEXT) };
                     let fitted = ui.fit(&said, size, Font::Text, nested.w);
                     ui.text_in(&fitted, nested, size, tone, Font::Text, Some(view));
-                    ui.hint(shown, &format!("Moves {} to the Recycle Bin", s.dir.display()));
+                    ui.hint(shown, &format!("Moves {} to the Recycle Bin", crate::privacy::place(&s.dir)));
                     ui.describe(format!("skill-delete:{}", s.name), Role::Button, said, shown);
                     if picked && confirm {
                         remove = Some(n);

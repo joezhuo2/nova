@@ -1467,10 +1467,18 @@ pub fn carried_to(folder: &Path, home: &Path) -> PathBuf {
     Some(tree.join(inner)).filter(|d| !inner.as_os_str().is_empty() && d.is_dir()).unwrap_or(tree)
 }
 
+pub fn folder_shown(folder: &Path) -> Option<String> {
+    if !privacy::on() {
+        return folder_name(folder);
+    }
+    folder_name(folder)?;
+    let name = privacy::dir(folder);
+    Some(crate::remote::name(folder).map_or(name.clone(), |r| format!("{name} ({})", privacy::server(&r))))
+}
+
 pub fn folder_name(folder: &Path) -> Option<String> {
     let scratch = folder.parent().is_some_and(|p| p.ends_with("nova/scratch"));
     let name = folder.file_name().filter(|_| !scratch).map(|n| n.to_string_lossy().into_owned())?;
-    privacy::learn(privacy::Kind::Folder, &name);
     Some(crate::remote::name(folder).map_or(name.clone(), |r| format!("{name} ({r})")))
 }
 

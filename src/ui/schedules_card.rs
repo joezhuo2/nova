@@ -1,4 +1,4 @@
-use super::source_card::title;
+use super::source_card::shown as shown_title;
 use super::*;
 
 const NEW: &str = "New chat each time";
@@ -24,7 +24,7 @@ impl Shell {
         while let Some(up) = open.and_then(|a| a.parent.as_deref()).and_then(|id| v.store.get(id)) {
             open = Some(up);
         }
-        let open = open.map(|a| (a.id.clone(), title(a)));
+        let open = open.map(|a| (a.id.clone(), shown_title(a)));
         let mut soonest: Vec<usize> = (0..self.config.schedules.len()).collect();
         soonest.sort_by_key(|&i| self.config.schedules[i].next);
         let under = p.menu.as_ref().is_some_and(|m| ui.input.cursor.is_some_and(|c| m.2.rect.contains(c)));
@@ -56,14 +56,15 @@ impl Shell {
             ui.text_in(&side, tail, small, DIM, Font::Text, Some(tail.intersect(&shown)));
 
             let bound = s.bound();
-            let chat = bound.map(|id| v.store.get(id).map_or_else(|| s.title.clone(), title)).map(|t| if t.is_empty() { "Untitled agent".into() } else { t });
-            let place = s.folder.as_deref().and_then(crate::config::folder_name).unwrap_or("a scratch folder".into());
+            let chat = bound.map(|id| v.store.get(id).map_or_else(|| crate::privacy::chat(id, &s.title).into_owned(), shown_title)).map(|t| if t.is_empty() { "Untitled agent".into() } else { t });
+            let place = s.folder.as_deref().and_then(crate::config::folder_shown).unwrap_or("a scratch folder".into());
             let how = match (&chat, &s.chat) {
                 (Some(t), _) => format!("continues {t}"),
                 (None, Some(_)) => format!("the next run starts the chat it keeps, in {place} with {}", model_label(&s.model)),
                 (None, None) => format!("a new chat each time, in {place} with {}", model_label(&s.model)),
             };
-            let failed = s.failed.as_ref().map_or(String::new(), |e| format!(". Did not run: {e}"));
+            let why = s.failed.as_ref().map(|e| crate::schedule::said(s.folder.as_deref(), e));
+            let failed = why.as_ref().map_or(String::new(), |e| format!(". Did not run: {e}"));
             let whole: String = s.prompt.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(600).collect();
             let hit = Rect { w: kill.x - r.x, ..top }.intersect(&view);
             let about = format!("{whole}\n{}, {next}, {how}{failed}", s.when.label());
@@ -115,14 +116,14 @@ impl Shell {
             let mut x = chip.x + chip.w + ui.px(S8);
             if let Some(t) = &chat {
                 let left = (right - x).max(0.0);
-                let room = s.failed.as_ref().map_or(left, |e| (left - ui.measure(e, small, Font::Text) - ui.px(S12)).max(left * 0.3));
+                let room = why.as_ref().map_or(left, |e| (left - ui.measure(e, small, Font::Text) - ui.px(S12)).max(left * 0.3));
                 let t = ui.fit(t, small, Font::Text, room);
                 ui.text_in(&t, Rect { x, w: room, ..low }, small, TEXT, Font::Text, Some(view));
                 let tw = ui.measure(&t, small, Font::Text);
                 named = Rect { x, w: tw.min(tried - x).max(0.0), ..low }.intersect(&view);
                 x += tw + ui.px(S12);
             }
-            if let Some(e) = &s.failed {
+            if let Some(e) = &why {
                 let room = (right - x).max(0.0);
                 let e = ui.fit(e, small, Font::Text, room);
                 ui.text_in(&e, Rect { x, w: room, ..low }, small, crate::ui::AMBER, Font::Text, Some(view));

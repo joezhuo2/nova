@@ -60,8 +60,8 @@ impl Shell {
         let chat = chat.and_then(|a| a.parent.as_deref().map_or(Some(a), |p| store.get(p))).filter(|a| a.cloud.is_none());
         let lead = self.roles_menu.is_some().then(|| match chat {
             Some(a) => match (self.config.project_of(&a.id), crate::agents::acp::provider(&a.model)) {
-                (Some(p), _) if p.coordinator == a.id => Err(format!("This chat already coordinates {}", p.name)),
-                (Some(p), _) => Err(format!("This chat is a thread of {}, so it cannot coordinate too", p.name)),
+                (Some(p), _) if p.coordinator == a.id => Err(format!("This chat already coordinates {}", crate::privacy::project(&p.name))),
+                (Some(p), _) => Err(format!("This chat is a thread of {}, so it cannot coordinate too", crate::privacy::project(&p.name))),
                 (None, Some((p, _))) => Err(projects::not_claude(p.name)),
                 (None, None) if self.can_lead(store, a) => Ok(None),
                 _ => Err("A chat that another chat started, or that runs over SSH or WSL, cannot coordinate".into()),

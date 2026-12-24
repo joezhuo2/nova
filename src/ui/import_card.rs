@@ -86,8 +86,8 @@ impl Shell {
                 "kiro" => "Kiro",
                 _ => "Claude",
             };
-            let title = if o.title.is_empty() { "Untitled session".to_string() } else { o.title.clone() };
-            let place = crate::config::folder_name(&o.home).unwrap_or_default();
+            let title = if o.title.is_empty() { "Untitled session".to_string() } else { crate::privacy::chat(&o.id, &o.title).into_owned() };
+            let place = crate::config::folder_shown(&o.home).unwrap_or_default();
             let side = format!("{who} · {place} · {} ago", inspect::ago(now.duration_since(o.when).unwrap_or_default().as_secs()));
             let label = Rect { x: r.x + ui.px(8.0), w: r.w - ui.px(16.0), ..r };
             let side_fit = ui.fit(&side, small, Font::Text, label.w * 0.45);

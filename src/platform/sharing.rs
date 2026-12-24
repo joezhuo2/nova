@@ -2,9 +2,9 @@ use std::cell::RefCell;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM};
 use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
-use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EnumWindows, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetMessageW, GetWindowLongW,
+    DispatchMessageW, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, EnumWindows, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetMessageW, GetWindowLongW,
     GetWindowThreadProcessId, InternalGetWindowText, IsWindow, MSG, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_THICKFRAME, WS_VISIBLE,
 };
 
@@ -26,6 +26,7 @@ type Held = (isize, bool, String);
 
 thread_local! {
     static HELD: RefCell<Vec<Held>> = const { RefCell::new(Vec::new()) };
+    static UNNAMED: RefCell<Vec<(isize, HWINEVENTHOOK)>> = const { RefCell::new(Vec::new()) };
     static TELL: RefCell<Option<Box<dyn Fn(Option<String>)>>> = const { RefCell::new(None) };
 }
 
@@ -80,6 +81,31 @@ fn seen(hwnd: HWND) -> Seen {
     }
 }
 
+fn nameless(w: &Seen) -> bool {
+    w.title.is_empty() && sharer(w).is_none() && ["sharing indicator", "sharing control bar"].iter().any(|t| sharer(&Seen { title: (*t).into(), class: w.class.clone(), exe: w.exe.clone(), ..*w }).is_some())
+}
+
+fn await_name(hwnd: HWND, gone: bool) {
+    let waits = !gone && unsafe { GetAncestor(hwnd, GA_ROOT) } == hwnd && nameless(&seen(hwnd));
+    UNNAMED.with_borrow_mut(|list| {
+        list.retain(|(h, hook)| {
+            let keep = if *h == hwnd as isize { waits } else { unsafe { IsWindow(*h as HWND) != 0 } };
+            if !keep {
+                unsafe { UnhookWinEvent(*hook) };
+            }
+            keep
+        });
+        if waits && !list.iter().any(|l| l.0 == hwnd as isize) {
+            let mut pid = 0;
+            let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+            let hook = unsafe { SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, null_mut(), Some(event), pid, thread, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
+            if !hook.is_null() {
+                list.push((hwnd as isize, hook));
+            }
+        }
+    });
+}
+
 fn hold(hwnd: HWND, held: &mut Vec<Held>) {
     if let Some((stays, who)) = Some(hwnd as isize).filter(|h| !held.iter().any(|x| x.0 == *h)).and_then(|_| sharer(&seen(hwnd))) {
         held.push((hwnd as isize, stays, who));
@@ -113,6 +139,7 @@ unsafe extern "system" fn event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, object
         }
         (was, now(held))
     });
+    await_name(hwnd, gone);
     if was != is {
         TELL.with_borrow(|tell| tell.iter().for_each(|t| t(is.clone())));
     }
@@ -154,6 +181,8 @@ mod tests {
         assert_eq!(of("chrome.exe", chrome, "Inbox - Google Chrome", 0x16CF_0000, 0x20_0100), None, "a normal window");
         assert_eq!(of("chrome.exe", chrome, "Picture in picture", 0x160C_0000, 0x20_0088), None, "a floating video has a sizing frame");
         assert_eq!(of("chrome.exe", chrome, "", 0x1608_0000, 0x20_0088), None, "a menu or tooltip");
+        let unnamed = |style: u32, title: &str| nameless(&Seen { class: chrome.into(), title: title.into(), exe: "chrome.exe".into(), style, ex: 0x20_0088 });
+        assert!(unnamed(0x1608_0000, "") && !unnamed(0x16CF_0000, "") && !unnamed(0x1608_0000, "x is sharing"), "a bar may get its title late");
         assert_eq!(of("chrome.exe", chrome, "x is sharing a window.", 0x0608_0000, 0x20_0088), None, "not shown yet");
         assert_eq!(of("obs64.exe", "Qt6111QWindowIcon", "", 0x86CF_0000, 0x100).as_deref(), Some("OBS is open"), "also while it hides in the tray");
         assert_eq!(of("obs64.exe", "Qt6111ClipboardView", "", 0x04C0_0000, 0x100), None);

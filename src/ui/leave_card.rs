@@ -38,7 +38,7 @@ impl Shell {
             (false, _) => "Quitting Nova stops them.",
         };
         let yes = if busy.is_empty() { verb.to_string() } else { format!("{verb} anyway") };
-        let mut names: Vec<String> = busy.iter().take(SHOWN).map(|a| if a.title.is_empty() { "Untitled agent".into() } else { a.title.clone() }).collect();
+        let mut names: Vec<String> = busy.iter().take(SHOWN).map(|a| if a.title.is_empty() { "Untitled agent".into() } else { crate::privacy::agent(a).into_owned() }).collect();
         if busy.len() > SHOWN {
             names.push(format!("and {} more", busy.len() - SHOWN));
         }

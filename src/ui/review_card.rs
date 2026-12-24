@@ -32,7 +32,7 @@ enum Typing {
 
 #[derive(Default)]
 pub struct Card {
-    hub: review::Hub,
+    pub(super) hub: review::Hub,
     kept: Option<review::All>,
     repo: String,
     number: u64,
@@ -110,7 +110,7 @@ pub(super) fn text_box(ui: &mut Ui, input: usize, at: Rect, view: Rect, typing: 
     }
     let node = ui.access.len();
     ui.describe(key, Role::TextInput, ghost, shown);
-    ui.access[node].value = Some(text);
+    ui.access[node].value = Some(ui.spoken(input));
     if inner.within(&view) && typing {
         ui.input_field(input, inner, size);
     } else if shown.h > 0.0 {
@@ -181,7 +181,7 @@ impl Card {
     }
 
     pub(super) fn title(&self) -> String {
-        format!("{} #{}", self.repo, self.number)
+        format!("{} #{}", crate::privacy::repo(&self.repo), self.number)
     }
 
     pub(super) fn typing_key(&self) -> Option<&'static str> {
@@ -261,7 +261,7 @@ impl Card {
                 }
                 None if editing.is_none() && o.path == d.path => d.body = o.body,
                 None => {
-                    self.aside = Some(review::safe(&o.path));
+                    self.aside = Some(review::safe(&crate::privacy::file(&o.path)));
                     self.mine().drafts.push(o);
                 }
             }
@@ -513,7 +513,7 @@ impl Shell {
             }
             let label = Rect { x: r.x + ui.px(S8), w: r.w - ui.px(S16), ..r };
             if let Node::Dir(dir) = &c.tree.nodes[i] {
-                let dir = review::safe(dir);
+                let dir = if dir.is_empty() { String::new() } else { review::safe(&crate::privacy::place(Path::new(dir))) };
                 let name = if dir.is_empty() { "/" } else { dir.as_str() };
                 let mut said = ui.fit(name, small, Font::Text, label.w);
                 if said != name {
@@ -571,7 +571,7 @@ impl Shell {
                 ui.text_in(COMMENT, Rect { x: right - w, w, ..label }, small, if notes > 0 { AMBER } else { DIM }, Font::Icon, Some(view));
                 right -= w + ui.px(S4);
             }
-            let path = review::safe(&f.path);
+            let path = review::safe(&crate::privacy::file(&f.path));
             let name = path.rsplit_once('/').map_or(path.as_str(), |n| n.1);
             let x = tick.x + tick.w + ui.px(S8);
             let said = ui.fit(name, size, Font::Text, (right - x).max(0.0));
@@ -641,7 +641,7 @@ impl Shell {
         }
         let counts = [(format!("+{}", f.added), ADDED), (format!("−{}", f.removed), REMOVED)];
         let cw: f32 = counts.iter().map(|c| ui.measure(&c.0, small, Font::Text) + ui.px(S8)).sum();
-        let path = review::safe(&f.path);
+        let path = review::safe(&crate::privacy::file(&f.path));
         let name = if f.old.is_empty() || f.old == path { path } else { format!("{} → {path}", f.old) };
         let room = split.x - bar.x - ui.px(S16) - cw;
         let mut said = name.clone();
@@ -782,7 +782,8 @@ impl Shell {
                 if t.resolved || t.at.is_none() {
                     let row = Rect { y, h: head, ..inner };
                     let about = [if t.resolved { "Resolved" } else { "" }, if t.outdated || t.at.is_none() { t.lines.as_str() } else { "" }, t.said.first().filter(|_| !open).map_or("", |s| s.author.as_str())];
-                    let said = about.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                    let about = [about[0].into(), about[1].into(), if about[2].is_empty() { "".into() } else { crate::privacy::account(about[2]) }];
+                    let said = about.into_iter().filter(|s: &std::borrow::Cow<str>| !s.is_empty()).collect::<Vec<_>>().join(" · ");
                     let lead = if t.resolved { ui.px(S16) } else { 0.0 };
                     let hit = row.intersect(&view);
                     if t.resolved {
@@ -800,8 +801,8 @@ impl Shell {
                 if !t.resolved || ui.collapse(&format!("review-thread:{}", t.id), open) > 0.0 {
                     for (i, s) in t.said.iter().enumerate() {
                         let from = y;
-                        y += say(ui, &s.author, &source_card::since(now, s.at), &s.text, Rect { y, ..inner }, clip);
-                        ui.describe(format!("review-said:{}:{i}", t.id), Role::Comment, format!("{}: {}", s.author, s.text), Rect { y: from, h: y - from, ..inner }.intersect(&clip));
+                        y += say(ui, &crate::privacy::account(&s.author), &source_card::since(now, s.at), &s.text, Rect { y, ..inner }, clip);
+                        ui.describe(format!("review-said:{}:{i}", t.id), Role::Comment, format!("{}: {}", crate::privacy::account(&s.author), s.text), Rect { y: from, h: y - from, ..inner }.intersect(&clip));
                     }
                     if t.more > 0 {
                         let more = format!("{} more on GitHub", inspect::plural(t.more, "reply").replace("replys", "replies"));
@@ -948,9 +949,9 @@ impl Shell {
         let top = ui.scroll_top(&mut self.code.review.over, view, content);
         let mut y = top;
         let head = ui.px(20.0);
-        let h = ui.wrapped_height(&p.title, head, view.w);
-        ui.selectable(&p.title, Vec2::new(view.x, y), head, TEXT, Font::Title, view.w, Some(view));
-        ui.describe("review-title", Role::Heading, p.title.clone(), Rect { y, h, ..view }.intersect(&view));
+        let h = ui.wrapped_height(&crate::privacy::title(&p.title), head, view.w);
+        ui.selectable(&crate::privacy::title(&p.title), Vec2::new(view.x, y), head, TEXT, Font::Title, view.w, Some(view));
+        ui.describe("review-title", Role::Heading, crate::privacy::title(&p.title), Rect { y, h, ..view }.intersect(&view));
         y += h + ui.px(S8);
         let tone = match p.state {
             "Open" => ADDED,
@@ -958,7 +959,7 @@ impl Shell {
             _ => TEXT,
         };
         let w = ui.text(p.state, Vec2::new(view.x, y), size, tone, Font::Text, Some(view)) + ui.px(S8);
-        let about = format!("{} into {} by {} · {} · +{} −{}", p.head, p.base, p.author, inspect::plural(p.changed, "file"), p.added, p.removed);
+        let about = format!("{} into {} by {} · {} · +{} −{}", crate::privacy::branch(&p.head), crate::privacy::branch(&p.base), crate::privacy::account(&p.author), inspect::plural(p.changed, "file"), p.added, p.removed);
         let h = ui.wrapped_height(&about, size, view.w - w);
         ui.selectable(&about, Vec2::new(view.x + w, y), size, DIM, Font::Text, view.w - w, Some(view));
         ui.describe("review-about", Role::Label, format!("{}, {about}", p.state), Rect { y, h, ..view }.intersect(&view));
@@ -1002,8 +1003,8 @@ impl Shell {
         let now = crate::context::now();
         for (i, (did, s)) in p.reviews.iter().enumerate() {
             let from = y;
-            y += say(ui, &s.author, &format!("{did} {}", source_card::since(now, s.at)), &s.text, Rect { y, ..view }, view);
-            ui.describe(format!("review-by:{i}"), Role::Comment, format!("{} {did}: {}", s.author, s.text), Rect { y: from, h: y - from, ..view }.intersect(&view));
+            y += say(ui, &crate::privacy::account(&s.author), &format!("{did} {}", source_card::since(now, s.at)), &s.text, Rect { y, ..view }, view);
+            ui.describe(format!("review-by:{i}"), Role::Comment, format!("{} {did}: {}", crate::privacy::account(&s.author), s.text), Rect { y: from, h: y - from, ..view }.intersect(&view));
         }
         let mut act = None;
         let gone = |d: &Draft| p.whole && review::file(p, &d.path).is_none();

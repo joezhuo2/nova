@@ -16,16 +16,16 @@ pub struct Code {
 }
 
 impl Code {
-    pub fn learn(&self) {
-        use crate::privacy::{Kind, learn, learn_folder};
-        worktrees_card::lock(&self.trees).learn();
+    pub fn names(&self, each: &mut dyn FnMut(crate::privacy::Name)) {
+        use crate::privacy::{Kind, Name};
+        worktrees_card::lock(&self.trees).names(each);
         for r in &pulls::lock(&self.pulls).rows {
             if let Some((owner, name)) = r.repo.split_once('/') {
-                learn(Kind::Account, owner);
-                learn(Kind::Project, name);
+                each(Name::Text(Kind::Account, "", owner));
+                each(Name::Text(Kind::Project, "", name));
             }
-            learn(Kind::Chat, &r.chat_title);
-            learn_folder(Kind::Folder, &r.home);
+            each(Name::Text(Kind::Chat, &r.chat, &r.chat_title));
+            each(Name::Dir(&r.home));
         }
     }
 }
@@ -187,6 +187,10 @@ pub(super) fn since(now: u64, at: u64) -> String {
     }
 }
 
+pub fn shown(a: &Agent) -> String {
+    a.title.lines().next().filter(|t| !t.is_empty()).map_or("Untitled agent".into(), |t| crate::privacy::chat(&a.id, t).into_owned())
+}
+
 pub fn title(a: &Agent) -> String {
     a.title.lines().next().filter(|t| !t.is_empty()).unwrap_or("Untitled agent").to_string()
 }
@@ -248,12 +252,12 @@ impl Shell {
             .iter()
             .map(|r| {
                 let project = super::super::sessions::group_name(&self.config, &r.home);
-                let chat = v.store.get(&r.chat).map_or(r.chat_title.clone(), title);
+                let chat = v.store.get(&r.chat).map_or_else(|| crate::privacy::chat(&r.chat, &r.chat_title).into_owned(), shown);
                 let what = if r.issue { "Issue" } else { "Pull request" };
                 let about = [r.state.as_str(), &project, &r.did, &chat].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
                 let chat = (!r.chat.is_empty()).then_some((CHATS, "Open chat", "Opens the chat that last worked on it"));
                 let chips = chat.into_iter().chain((!r.issue).then_some((GLOBE, "Open on GitHub", "Opens it in your browser"))).collect();
-                Line { key: format!("pull:{}#{}", r.repo, r.number), text: format!("#{} {}", r.number, if r.title.is_empty() { what } else { &r.title }), about, side: since(now, r.at), tip: format!("{what} in {}. {}", r.repo, if r.issue { "Opens it on GitHub" } else { "Opens it here to read and review" }), click: true, chips, sort: (r.at, project, r.number), ..Line::default() }
+                Line { key: format!("pull:{}#{}", r.repo, r.number), text: format!("#{} {}", r.number, if r.title.is_empty() { what.into() } else { crate::privacy::title(&r.title) }), about, side: since(now, r.at), tip: format!("{what} in {}. {}", crate::privacy::repo(&r.repo), if r.issue { "Opens it on GitHub" } else { "Opens it here to read and review" }), click: true, chips, sort: (r.at, project, r.number), ..Line::default() }
             })
             .collect();
         let note = match &error {

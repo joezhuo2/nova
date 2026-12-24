@@ -5,6 +5,7 @@ use super::{DIM, Font, HOVER, KEY, LINE, Menu, RED, Rect, SELECTED, Scroll, TEXT
 use crate::agents::import::{self, Old};
 use crate::agents::search::{self, Found, Hit};
 use crate::agents::{Agent, Source, Status, Store, relay};
+use crate::privacy::{Kind, Name};
 use crate::config::Config;
 use accesskit::Role;
 use glam::Vec2;
@@ -124,7 +125,7 @@ pub enum Row<'a> {
 
 fn matches(a: &Agent, q: &str) -> bool {
     let cloud = if a.cloud.is_some() { "cloud" } else { "" };
-    q.is_empty() || [a.title.clone(), folder(a), model_label(&a.model), a.kind.clone(), cloud.into()].iter().any(|s| s.to_lowercase().contains(q))
+    q.is_empty() || [a.title.clone(), crate::config::folder_name(&a.home).unwrap_or_default(), model_label(&a.model), a.kind.clone(), cloud.into()].iter().any(|s| s.to_lowercase().contains(q))
 }
 
 type Subs<'a> = HashMap<&'a str, Vec<&'a Agent>>;
@@ -214,8 +215,17 @@ pub fn grouped<'a>(subs: &Subs<'a>, list: &[&'a Agent], rest: &[(&'a Path, Vec<&
     out
 }
 
-pub(super) fn group_name(config: &Config, folder: &Path) -> String {
+fn group_real(config: &Config, folder: &Path) -> String {
     config.projects.iter().find(|p| p.folder == folder && !p.name.is_empty()).map(|p| p.name.clone()).or_else(|| crate::config::folder_name(folder)).unwrap_or_else(|| "No folder".into())
+}
+
+pub(super) fn group_name(config: &Config, folder: &Path) -> String {
+    let project = config.projects.iter().find(|p| p.folder == folder && !p.name.is_empty());
+    match project {
+        _ if folder == Path::new(ACTIVE) || folder == Path::new(super::nest::TEMP) => group_real(config, folder),
+        Some(p) => crate::privacy::project(&p.name).into_owned(),
+        None => crate::config::folder_shown(folder).unwrap_or_else(|| "No folder".into()),
+    }
 }
 
 fn pick(picked: &mut Vec<String>, anchor: &mut Option<String>, order: &[&str], id: &str, ctrl: bool, shift: bool) {
@@ -282,7 +292,7 @@ fn pair(v: &Value) -> Option<Vec2> {
 }
 
 fn folder(a: &Agent) -> String {
-    crate::config::folder_name(&a.home).unwrap_or_default()
+    crate::config::folder_shown(&a.home).unwrap_or_default()
 }
 
 fn urgency(s: Status) -> u8 {
@@ -309,29 +319,28 @@ pub fn listed<'a>(store: &'a Store, query: &str, sort: usize, now: SystemTime) -
     match SORTS[sort] {
         "Status" => list.sort_by_key(|a| (urgency(a.status), recent(a))),
         "Name" => list.sort_by_key(|a| a.title.to_lowercase()),
-        "Folder" => list.sort_by_key(|a| (folder(a).to_lowercase(), recent(a))),
+        "Folder" => list.sort_by_key(|a| (crate::config::folder_name(&a.home).unwrap_or_default().to_lowercase(), recent(a))),
         _ => list.sort_by_key(|a| recent(a)),
     }
     list.sort_by_key(|a| !matches!(a.status, Status::NeedsPermission | Status::Error));
     list
 }
 
-pub fn learn_old(o: &Old) {
-    use crate::privacy::{Kind, learn, learn_folder};
-    learn(Kind::Chat, &o.title);
-    [&o.home, &o.folder].into_iter().for_each(|f| learn_folder(Kind::Folder, f));
+pub fn old_names(o: &Old, each: &mut dyn FnMut(Name)) {
+    each(Name::Text(Kind::Chat, &o.id, &o.title));
+    [&o.home, &o.folder].into_iter().for_each(|f| each(Name::Dir(f)));
 }
 
-fn learn_hit(h: &Hit) {
-    crate::privacy::learn(crate::privacy::Kind::Chat, &h.title);
-    crate::privacy::learn_folder(crate::privacy::Kind::Folder, &h.folder);
+fn hit_names(h: &Hit, each: &mut dyn FnMut(Name)) {
+    each(Name::Text(Kind::Chat, &h.id, &h.title));
+    each(Name::Dir(&h.folder));
 }
 
 impl Sessions {
-    pub fn learn(&self) {
-        self.olds.iter().for_each(learn_old);
-        self.kept.iter().for_each(learn_hit);
-        self.found.iter().for_each(|f| f.lock().unwrap_or_else(|e| e.into_inner()).hits.iter().for_each(learn_hit));
+    pub fn names(&self, each: &mut dyn FnMut(Name)) {
+        self.olds.iter().for_each(|o| old_names(o, each));
+        self.kept.iter().for_each(|h| hit_names(h, each));
+        self.found.iter().for_each(|f| f.lock().unwrap_or_else(|e| e.into_inner()).hits.iter().for_each(|h| hit_names(h, each)));
     }
 
     pub fn new(ui: &mut Ui) -> Self {
@@ -664,7 +673,7 @@ impl Sessions {
         let olds = self.nest.1.clone();
         let known: HashSet<&str> = store.agents.iter().map(|a| a.id.as_str()).chain(hidden.iter().map(String::as_str)).collect();
         let q = query.trim().to_lowercase();
-        let named = |f: &Path| q.is_empty() || group_name(config, f).to_lowercase().contains(&q);
+        let named = |f: &Path| q.is_empty() || group_real(config, f).to_lowercase().contains(&q);
         let wanted = |o: &Old, named: bool| !known.contains(o.id.as_str()) && (named || o.title.to_lowercase().contains(&q));
         let mut rest: Vec<(&Path, Vec<&Old>)> = olds.groups.iter().filter(|_| docked).map(|(f, all)| (f.as_path(), named(f), all)).map(|(f, named, all)| (f, all.iter().filter(|o| wanted(o, named)).collect::<Vec<_>>())).filter(|g| !g.1.is_empty()).collect();
         let kin: Vec<&Old> = olds.kin.iter().filter(|o| docked && wanted(o, named(&o.home))).collect();
@@ -868,7 +877,7 @@ impl Sessions {
             if let Some(Row::Session(a)) = items.get(self.sel) {
                 if ui.key(NamedKey::F2) {
                     (self.renaming, self.searching, self.removing, ui.ring) = (Some(a.id.clone()), false, None, None);
-                    ui.set_input(self.name, &a.title);
+                    ui.set_input(self.name, if crate::privacy::on() { "" } else { &a.title });
                 } else if ui.inputs[self.input].at_end() && ui.key(NamedKey::Delete) {
                     let again = self.removing.as_ref().is_some_and(|(id, t, _)| *id == a.id && ui.time - t < CONFIRM_SECS);
                     (self.did, self.removing) = if again { (Some(Did::Delete(vec![a.id.clone()])), None) } else { (None, Some((a.id.clone(), ui.time, true))) };
@@ -1015,13 +1024,13 @@ impl Sessions {
                 Row::Sub(s) => {
                     let line = Rect { x: line.x + ui.px(S24), w: line.w - ui.px(S24), ..line };
                     mark(ui, s.status, line, view);
-                    let titled = relay::clean(&s.title, relay::NAME);
+                    let titled = crate::privacy::chat(&s.id, &relay::clean(&s.title, relay::NAME)).into_owned();
                     let name = if titled.is_empty() { "Subagent" } else { titled.as_str() };
                     let state = status_word(s.status);
                     let state = state.as_str();
                     let took = if s.busy() { now.duration_since(s.started).map_or(0, |d| d.as_millis() as u64) } else { s.duration_ms };
                     let took = if took > 0 { duration(took) } else { String::new() };
-                    let (writable, writing, to) = (relay::able(store, s), self.messaging.as_deref() == Some(s.id.as_str()), relay::name(s));
+                    let (writable, writing, to) = (relay::able(store, s), self.messaging.as_deref() == Some(s.id.as_str()), crate::privacy::chat(&s.id, &relay::name(s)).into_owned());
                     let offer = hot && writable.is_ok() && !writing;
                     let send = Rect::new(line.x + line.w - ui.px(S24), r.y, ui.px(26.0), row).intersect(&view);
                     let pw = if offer { send.w - ui.px(4.0) } else { ui.measure(&took, small, Font::Text).min(line.w * 0.3) };
@@ -1042,7 +1051,7 @@ impl Sessions {
                         }
                         let node = ui.access.len();
                         ui.describe("subagent-message", Role::TextInput, format!("Message to {to}, the main agent passes it on. Enter sends it, Esc closes"), shown);
-                        ui.access[node].value = Some(ui.inputs[self.name].text());
+                        ui.access[node].value = Some(ui.spoken(self.name));
                         continue;
                     }
                     let fitted = ui.fit(name, size, Font::Text, title.w);
@@ -1163,7 +1172,7 @@ impl Sessions {
                 }
                 Row::Old(o) => {
                     mark(ui, Status::Done, line, view);
-                    let name = if o.title.is_empty() { "Untitled session" } else { o.title.as_str() };
+                    let name = if o.title.is_empty() { "Untitled session" } else { &*crate::privacy::chat(&o.id, &o.title) };
                     let age = ago(now.duration_since(o.when).unwrap_or_default().as_secs());
                     let pw = ui.measure(&age, small, Font::Text);
                     let title = Rect { x: line.x + ui.px(S24), w: line.w - ui.px(S24 + S12) - pw, ..line };
@@ -1172,7 +1181,7 @@ impl Sessions {
                     let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
                     ui.text_in(&age, at, small, DIM, Font::Text, Some(at.intersect(&view)));
                     if !on_back {
-                        ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{name}\nLast used {age} ago · {}", o.folder.display()));
+                        ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{name}\nLast used {age} ago · {}", crate::privacy::place(&o.folder)));
                     }
                     ui.describe(format!("old:{}", o.id), Role::Button, format!("{name}, last used {age} ago. Click to open it"), shown);
                     if picked {
@@ -1181,7 +1190,7 @@ impl Sessions {
                     continue;
                 }
                 Row::Found(h) => {
-                    let name = store.get(&h.id).map_or(h.title.as_str(), |a| a.title.as_str());
+                    let name = &*crate::privacy::chat(&h.id, store.get(&h.id).map_or(h.title.as_str(), |a| a.title.as_str()));
                     let name = if name.is_empty() { "Untitled session" } else { name };
                     ui.text_in(MESSAGE, line, small, DIM, Font::Icon, Some(view));
                     let pw = ui.measure(name, small, Font::Text).min(line.w * 0.3);
@@ -1192,7 +1201,7 @@ impl Sessions {
                     let fitted = ui.fit(name, small, Font::Text, pw);
                     ui.text_in(&fitted, at, small, DIM, Font::Text, Some(at.intersect(&view)));
                     if !on_back {
-                        ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{name}\n{}\n{}", h.line, h.folder.display()));
+                        ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{name}\n{}\n{}", h.line, crate::privacy::place(&h.folder)));
                     }
                     ui.describe(format!("transcript:{}", h.id), Role::Button, format!("{name}: {}", h.line), shown);
                     if picked {
@@ -1211,7 +1220,7 @@ impl Sessions {
                 ui.alpha *= 0.55;
             }
             let place = if starred { format!("{STAR} {}", folder(a)).trim_end().to_string() } else { folder(a) };
-            let name = if a.title.is_empty() { "Untitled session" } else { a.title.as_str() };
+            let name = if a.title.is_empty() { "Untitled session" } else { &*crate::privacy::agent(a) };
             let editing = self.renaming.as_deref() == Some(a.id.as_str());
             let confirm = self.removing.as_ref().is_some_and(|(id, t, _)| *id == a.id && ui.time - t < CONFIRM_SECS);
             let keyed = self.removing.as_ref().is_some_and(|r| r.2);
@@ -1228,14 +1237,17 @@ impl Sessions {
                 if self.searching || (ui.input.pressed && !ui.hovered(shown)) {
                     self.renaming = None;
                 } else if ui.key(NamedKey::Enter) {
-                    self.did = Some(Did::Rename(a.id.clone(), ui.inputs[self.name].text()));
+                    self.did = Some(Did::Rename(a.id.clone(), ui.inputs[self.name].text())).filter(|_| !crate::privacy::on() || !ui.inputs[self.name].text().trim().is_empty());
                     self.renaming = None;
                 }
                 let h = (size * LINE).round();
                 ui.input_field(self.name, Rect::new(title.x, r.y + ((row - h) * 0.5).round(), title.w, h), size);
+                if crate::privacy::on() && ui.inputs[self.name].text().is_empty() {
+                    ui.text_in(name, Rect { x: title.x + ui.caret_room(), ..title }, size, DIM, Font::Text, Some(title.intersect(&view)));
+                }
                 let node = ui.access.len();
                 ui.describe("session-name", Role::TextInput, format!("New name for {name}, Enter saves it, Esc cancels"), shown);
-                ui.access[node].value = Some(ui.inputs[self.name].text());
+                ui.access[node].value = Some(ui.spoken(self.name));
                 continue;
             }
             if confirm {
@@ -1246,7 +1258,7 @@ impl Sessions {
                 ui.text_in(&fitted, title, size, TEXT, Font::Text, Some(title.intersect(&view)));
             }
             if !on_back {
-                let (model, folder) = (model_label(&a.model), if place.is_empty() { "No folder".into() } else { a.folder.display().to_string() });
+                let (model, folder) = (model_label(&a.model), if place.is_empty() { "No folder".into() } else { crate::privacy::place(&a.folder) });
                 let state = if a.cloud.is_some() { "Cloud session on claude.ai/code".into() } else { status_word(a.status) };
                 let about = [state, model, folder].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
                 ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{name}\n{about}"));
@@ -1274,7 +1286,7 @@ impl Sessions {
                     self.did = Some(Did::Hidden);
                 } else if ui.clicked(edit) {
                     (self.renaming, self.searching, self.removing) = (Some(a.id.clone()), false, None);
-                    ui.set_input(self.name, &a.title);
+                    ui.set_input(self.name, if crate::privacy::on() { "" } else { &a.title });
                 } else if ui.clicked(erase) && confirm {
                     (self.did, self.removing) = (Some(Did::Delete(vec![a.id.clone()])), None);
                 } else if ui.clicked(erase) {
