@@ -1506,7 +1506,7 @@ forgets the project (with Undo) and never touches its folder.
 | Pinned files | Files sent as `@path` mentions with the first message of every new chat in the folder; the chat shows that message without them. Click one to preview, edit and save it there |
 | Memory | Every memory file Claude loads there, to edit, create and delete |
 | Settings | Default model, effort and permission mode, and the project's other folders |
-| Design | The project's own design system: a filled field wins over the one in Settings > Behaviour, an empty one uses it. A design file in the project, such as `DESIGN.md`, is read first by agents and wins over the fields. It counts in all folders of the project and their worktrees, also while the switch in Settings is off. **Reset** clears the project's own values (with Undo), and the switch turns the design system off for this project |
+| Design | The project's own design system: a filled field wins over the one in Settings > Behaviour, an empty one uses it. A design file in the project, such as `DESIGN.md`, is read first by agents and wins over the fields; agents are told its full path (in a worktree, the worktree's own copy) once the file is there. It counts in all folders of the project and their worktrees, also while the switch in Settings is off. **Reset** clears the project's own values (with Undo), and the switch turns the design system off for this project |
 | Threads | The coordinator, the threads it started, and other chats in the folder |
 
 ### Coordinator and threads

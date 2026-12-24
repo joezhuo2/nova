@@ -964,15 +964,27 @@ impl Config {
             let over = |f: &&PathBuf| [folder, home.as_deref()].into_iter().flatten().any(|x| under(f, x));
             std::iter::once(&p.folder).chain(&p.folders).filter(over).map(|f| f.components().count()).max()
         };
-        let Some(p) = self.projects.iter().filter_map(|p| Some((near(p)?, p))).max_by_key(|p| p.0).map(|p| p.1) else {
+        let known = [folder, home.as_deref()].into_iter().flatten().find_map(|f| self.project_at(f)).map(|i| &self.projects[i]);
+        let Some(p) = known.or_else(|| self.projects.iter().rev().filter_map(|p| Some((near(p)?, p))).max_by_key(|p| p.0).map(|p| p.1)) else {
             return global.map_or(String::new(), |g| crate::design::text(g, None));
         };
         if p.design_off {
             return String::new();
         }
-        let main = [folder, home.as_deref()].into_iter().flatten().any(|x| under(&p.folder, x));
-        let file = crate::design::inside(&p.folder, &p.design_file).map(|f| if main { f } else { p.folder.join(f).display().to_string() });
+        let file = self.design_path(p, folder.zip(home.as_deref()));
         crate::design::text(&crate::design::merge(global, Some(&p.design)), file.as_deref())
+    }
+
+    fn design_path(&self, p: &Project, chat: Option<(&Path, &Path)>) -> Option<String> {
+        let rel = crate::design::inside(&p.folder, &p.design_file)?;
+        let root = |(folder, home): (&Path, &Path)| folder.ancestors().nth(home.components().count() - p.folder.components().count()).map(Path::to_path_buf);
+        let copy = chat.filter(|c| under(&p.folder, c.1)).and_then(root);
+        let mut roots = copy.into_iter().chain([p.folder.clone()]);
+        if let Some((_, at)) = crate::remote::split(&p.folder) {
+            let at = roots.next().and_then(|r| crate::remote::split(&r)).map_or(at, |r| r.1);
+            return Some(format!("{}/{rel}", at.trim_end_matches('/')));
+        }
+        roots.map(|r| rel.split('/').fold(r, |r, part| r.join(part))).find(|f| in_wsl(f) || f.is_file()).map(|f| f.display().to_string())
     }
 
     pub fn rules(&self) -> String {
@@ -1367,7 +1379,7 @@ pub fn covers(listed: &Path, folder: &Path) -> bool {
     under(listed, folder) || under(listed, &home_of(folder))
 }
 
-fn under(listed: &Path, folder: &Path) -> bool {
+pub fn under(listed: &Path, folder: &Path) -> bool {
     let key = |p: &Path| if cfg!(windows) { PathBuf::from(p.to_string_lossy().to_lowercase()) } else { p.to_path_buf() };
     key(folder).starts_with(key(listed))
 }
@@ -1869,12 +1881,12 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
     #[test]
     fn the_design_system_round_trips_and_a_project_overrides_it_in_all_its_folders() {
         assert_eq!((parse("").design_on, parse("").rules()), (false, String::new()));
-        let base = std::env::temp_dir().join("nova-design");
+        let base = std::env::temp_dir().join(format!("nova-design-{}", std::process::id()));
         let (api, docs) = (base.join("api"), base.join("docs"));
         let odd = "Say \"hi\" \\ ''' \"\"\" $HOME %PATH%\n[projects]\nkey = 1 # 🎨";
         let mut c = Config { design_on: true, ..parse("") };
         (c.design[0], c.design[4], c.design[crate::design::NOTES]) = ("Inter".into(), "not a colour".into(), odd.into());
-        let mut p = Project { name: "api".into(), folder: api.clone(), folders: vec![docs.clone()], design_file: "DESIGN.md".into(), ..Project::default() };
+        let mut p = Project { name: "api".into(), folder: api.clone(), folders: vec![docs.clone()], design_file: "docs/DESIGN.md".into(), ..Project::default() };
         p.design[0] = "Söhne".into();
         c.projects = vec![p];
         let back = parse(&render(&c));
@@ -1884,7 +1896,25 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
         for f in [api.clone(), docs.clone(), docs.join("deep"), api.join(".claude").join("worktrees").join("x")] {
             assert!(at(&c, Some(f.clone())).contains("Heading font: Söhne\n- Notes: Say \"hi\""), "{f:?}");
         }
-        assert!(at(&c, Some(api.clone())).contains("read `DESIGN.md`") && at(&c, Some(docs.clone())).contains(&api.join("DESIGN.md").display().to_string()));
+        let tree = api.join(".claude").join("worktrees").join("x");
+        let file = |root: &Path| root.join("docs").join("DESIGN.md");
+        let tells = |c: &Config, f: &Path, root: &Path| at(c, Some(f.into())).contains(&format!("read `{}`", file(root).display()));
+        assert!(!at(&c, Some(api.clone())).contains("Design file"), "a file that is not there is not sent");
+        std::fs::create_dir_all(api.join("docs")).unwrap();
+        std::fs::create_dir_all(api.join("src")).unwrap();
+        std::fs::write(file(&api), "x").unwrap();
+        assert!([&api, &docs, &api.join("src"), &tree].iter().all(|f| tells(&c, f, &api)), "the project's copy, from any folder");
+        std::fs::create_dir_all(tree.join("docs")).unwrap();
+        std::fs::write(file(&tree), "x").unwrap();
+        assert!(tells(&c, &tree, &tree) && tells(&c, &tree.join("src"), &tree) && tells(&c, &api.join("src"), &api), "a worktree has its own copy");
+        _ = std::fs::remove_dir_all(&base);
+        let mut far = c.clone();
+        (far.projects[0].folder, far.projects[0].folders) = ("ssh://me@box/srv/api".into(), Vec::new());
+        assert!(at(&far, Some("ssh://me@box/srv/api/src".into())).contains("read `/srv/api/docs/DESIGN.md`"));
+        let mut guest = Project { name: "guest".into(), folder: base.join("guest"), folders: vec![api.clone()], ..Project::default() };
+        guest.design[0] = "Guest".into();
+        let shared = Config { projects: vec![c.projects[0].clone(), guest], ..c.clone() };
+        assert!([api.clone(), tree.clone()].into_iter().all(|f| at(&shared, Some(f)).contains("Söhne")), "the folder's own project wins");
         let args = Config { folder: Some(api.clone()), ..c.clone() }.launch_args(None);
         assert_eq!((args.len(), args[1].as_str()), (3, "--append-system-prompt"));
         assert!(args[2].ends_with("key = 1 # 🎨") && !args[2].contains("not a colour"));

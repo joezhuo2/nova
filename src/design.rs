@@ -97,7 +97,8 @@ pub fn colours(k: usize, value: &str) -> Vec<(String, Option<u32>)> {
         depth += (c == '(') as i32 - (c == ')') as i32;
         matches!(c, ',' | ';') && depth <= 0
     });
-    let read = |p: &str| ["#", "rgb", "hsl"].iter().filter_map(|m| p.rfind(m)).find_map(|at| rgb(&p[at..]));
+    let token = |t: &str| rgb(&t[..if t.starts_with('#') { t.find([' ', ':']) } else { t.find(')').map(|i| i + 1) }.unwrap_or(t.len())]);
+    let read = |p: &str| ["#", "rgb", "hsl"].iter().flat_map(|m| p.match_indices(m)).find_map(|(at, _)| token(&p[at..]));
     pieces.map(str::trim).filter(|p| !p.is_empty()).map(|p| (p.into(), read(p))).collect()
 }
 
@@ -107,14 +108,14 @@ pub fn merge(global: Option<&Fields>, own: Option<&Fields>) -> Fields {
 }
 
 pub fn inside(folder: &Path, typed: &str) -> Option<String> {
-    let typed = Path::new(typed.trim());
-    let rel = if typed.is_absolute() { typed.strip_prefix(folder).ok()? } else { typed };
-    let parts: Option<Vec<String>> = rel.components().filter(|c| *c != Component::CurDir).map(|c| if let Component::Normal(n) = c { Some(n.to_string_lossy().into_owned()) } else { None }).collect();
+    let typed = Path::new(typed.trim_matches(|c: char| c.is_whitespace() || c == '"' || c == '\''));
+    let known = if typed.is_absolute() { Some(folder).filter(|f| crate::config::under(f, typed))?.components().count() } else { 0 };
+    let parts: Option<Vec<String>> = typed.components().skip(known).filter(|c| *c != Component::CurDir).map(|c| if let Component::Normal(n) = c { Some(n.to_string_lossy().into_owned()) } else { None }).collect();
     parts.filter(|p| !p.is_empty()).map(|p| p.join("/"))
 }
 
 pub fn text(fields: &Fields, file: Option<&str>) -> String {
-    let mut lines: Vec<String> = file.map(|f| format!("- Design file: read `{f}` in the project before you design anything, if it is there. It wins over the rest of this list.")).into_iter().collect();
+    let mut lines: Vec<String> = file.map(|f| format!("- Design file: read `{f}` before you design anything, if it is there. It wins over the rest of this list.")).into_iter().collect();
     for (k, (f, value)) in FIELDS.iter().zip(fields).enumerate() {
         let value = if f.group == 1 { colours(k, value).into_iter().filter(|c| c.1.is_some()).map(|c| c.0).collect::<Vec<_>>().join(", ") } else { value.replace('\n', "\n  ") };
         if !value.is_empty() {
@@ -155,8 +156,8 @@ mod tests {
     fn only_filled_fields_are_said_and_nothing_at_all_when_empty() {
         assert_eq!(text(&Fields::default(), None), "");
         assert_eq!(text(&filled(&[(4, "sunset"), (7, "nope, also no")]), None), "", "what is not a colour is kept but not sent");
-        let said = text(&filled(&[(1, "Inter"), (7, "ok #22c55e, danger, warn rgb(255, 200, 87)"), (NOTES, "Calm.\nNo \"cards\" 🎨")]), Some("docs/DESIGN.md"));
-        assert_eq!(said.strip_prefix(HEAD).unwrap(), "\n- Design file: read `docs/DESIGN.md` in the project before you design anything, if it is there. It wins over the rest of this list.\n- Body font: Inter\n- More colours: ok #22c55e, warn rgb(255, 200, 87)\n- Notes: Calm.\n  No \"cards\" 🎨");
+        let said = text(&filled(&[(1, "Inter"), (7, "#22c55e ok, danger, warn rgb(255, 200, 87), hsl(0 100% 50%): bad"), (NOTES, "Calm.\nNo \"cards\" 🎨")]), Some("docs/DESIGN.md"));
+        assert_eq!(said.strip_prefix(HEAD).unwrap(), "\n- Design file: read `docs/DESIGN.md` before you design anything, if it is there. It wins over the rest of this list.\n- Body font: Inter\n- More colours: #22c55e ok, warn rgb(255, 200, 87), hsl(0 100% 50%): bad\n- Notes: Calm.\n  No \"cards\" 🎨");
         assert!(text(&Fields::default(), Some("DESIGN.md")).contains("`DESIGN.md`"));
     }
 
@@ -182,7 +183,9 @@ mod tests {
         let folder = std::env::temp_dir().join("api");
         assert_eq!(inside(&folder, " ./docs/DESIGN.md ").as_deref(), Some("docs/DESIGN.md"));
         assert_eq!(inside(&folder, &folder.join("DESIGN.md").to_string_lossy()).as_deref(), Some("DESIGN.md"));
-        for bad in ["", ".", "../DESIGN.md", "a/../../b", &std::env::temp_dir().join("other.md").to_string_lossy()] {
+        assert_eq!(inside(&folder, &format!("\"{}\"", folder.join("docs").join("DESIGN.md").display())).as_deref(), Some("docs/DESIGN.md"), "Copy as path adds quotes");
+        assert_eq!(inside(&folder, &folder.join("DESIGN.md").to_string_lossy().to_uppercase()).is_some(), cfg!(windows));
+        for bad in ["", ".", "\"\"", "../DESIGN.md", "a/../../b", &std::env::temp_dir().join("other.md").to_string_lossy()] {
             assert_eq!(inside(&folder, bad), None, "{bad}");
         }
     }

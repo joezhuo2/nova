@@ -643,11 +643,16 @@ impl State {
 
     fn args_for(&self, a: &agents::Agent) -> Vec<String> {
         let c = &self.config_of(&a.id);
-        Config { model: a.model.clone(), chrome: a.chrome.unwrap_or(c.chrome), add_dirs: c.dirs_for(&a.home), folder: Some(a.home.clone()), ..c.clone() }.launch_args(None)
+        Config { model: a.model.clone(), chrome: a.chrome.unwrap_or(c.chrome), add_dirs: c.dirs_for(&a.home), folder: Some(self.design_folder(a)), ..c.clone() }.launch_args(None)
     }
 
     fn rules_for(&self, a: &agents::Agent) -> String {
-        Config { folder: Some(a.home.clone()), ..self.config_of(&a.id) }.rules()
+        Config { folder: Some(self.design_folder(a)), ..self.config_of(&a.id) }.rules()
+    }
+
+    fn design_folder(&self, a: &agents::Agent) -> PathBuf {
+        let here = a.here();
+        if config::home_of(&here) == a.home { here } else { a.home.clone() }
     }
 
     fn resume(&mut self, from: &str, text: &str) {
