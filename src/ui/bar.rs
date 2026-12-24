@@ -13877,7 +13877,10 @@ mod tests {
         ui.set_input(shell.search_input, "build standards");
         settle(&mut ui, &mut shell);
         let has = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
-        assert!(has(&ui, "standards") && !has(&ui, "standards:spacing") && shell.config.standards().is_empty(), "off shows only the switch");
+        assert!(has(&ui, "standards") && has(&ui, "thread-eco") && has(&ui, "standards:spacing") && shell.config.standards().is_empty(), "coordinators use the rules by default, so they can be edited");
+        click(&mut ui, &mut shell, "thread-eco");
+        settle(&mut ui, &mut shell);
+        assert!(!shell.config.thread_eco && has(&ui, "standards") && !has(&ui, "standards:spacing"), "both off shows only the switches");
         click(&mut ui, &mut shell, "standards");
         settle(&mut ui, &mut shell);
         for g in &crate::standards::GROUPS {

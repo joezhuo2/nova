@@ -212,6 +212,14 @@ rows stay, and so does the thinking orb.
   Feather mode the checks at the end of each group are left out. The rules cost
   time: small test apps took over twice as long and used about half again as
   many tokens. In Eco mode the difference was small.
+- **Coordinators use Eco mode with these rules** (Settings > New agents, on by
+  default) starts a coordinator's threads in Eco mode with the build standards,
+  even while **Build standards** is off: in tests that cost less than a plain
+  chat and left fewer faults. A mode on the bar, a workflow rule's mode or one
+  the coordinator picks wins, and other chats are not changed. The coordinator
+  also gives a thread a specialization that fits, and has another thread check
+  changes you can see or that run in the background. A coordinator that is
+  already running follows a change here once it restarts.
 - **Compact at 40% of a 1M context** (Settings > New agents) shows what will
   really happen: until you click it, it follows Claude Code's own auto-compact
   window (its `settings.json`, the folder's, or its environment variables), and
@@ -377,7 +385,8 @@ rows stay, and so does the thinking orb.
   the caller asks, never with a freer permission mode than its caller or your
   default, and cannot call further. The caller, such as a project's coordinator,
   can pick its mode (fast, persistent, eco, feather or none); otherwise it starts
-  in the workflow rule's mode, or the bar's. One chat may have 20 open at once. Nova
+  in the workflow rule's mode, or the bar's. It can also give it a specialization
+  (all but Ship), at the start or with a later message. One chat may have 20 open at once. Nova
   messages the caller when a called chat finishes, fails or has waited a minute
   for you; messages that come while the caller is busy are sent together. Chats
   already running keep what they started with.
@@ -1353,6 +1362,13 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
   once, on any model, account or folder Nova knows. It must itself run on a
   Claude model.
 - Threads that edit one repository at the same time can each get a git worktree.
+- Threads start in Eco mode with the build standards unless another mode is on
+  or picked, and with a specialization that fits. Once a thread changed something
+  you can see or that runs in the background, the coordinator starts a thread
+  titled `Check: <thread>` in the same folder or worktree. It changes nothing,
+  and clear faults go back to the first thread. Nova reminds the coordinator
+  once when a thread changed files other than docs and has no check. **Settings >
+  New agents > Coordinators use Eco mode with these rules** turns all of this off.
 - Threads are grouped as **Ready for review** (an open pull request), **Waiting
   on you** (a question, a permission or a failure), **Working**, **Landing** (a
   pull request with auto-merge on), **Idle** and **Resolved**.

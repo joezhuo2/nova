@@ -25,6 +25,11 @@ impl Shell {
         }
     }
 
+    pub fn pick_role(&mut self, id: &str, role: &str) {
+        let told = self.roled.get(id).map_or(String::new(), |r| r.1.clone());
+        self.keep_role(id, role, &told);
+    }
+
     pub fn role_note(&self, (role, told): (&str, &str), text: &str) -> Option<String> {
         roles::note(role, told, text, |k| roles::rules(k, [self.config.idle_cpu, self.config.idle_memory]))
     }
@@ -119,10 +124,7 @@ impl Shell {
             Some(i) if i < ROLES.len() => {
                 let role = if ROLES[i].id == on { "" } else { ROLES[i].id };
                 match self.wearer.chat.as_ref().map(|c| c.0.clone()) {
-                    Some(id) => {
-                        let told = self.roled.get(&id).map_or(String::new(), |r| r.1.clone());
-                        self.keep_role(&id, role, &told);
-                    }
+                    Some(id) => self.pick_role(&id, role),
                     None => self.next_role = role.into(),
                 }
             }

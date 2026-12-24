@@ -358,6 +358,7 @@ struct State {
     joining: Option<Join>,
     reports: Vec<calls::Report>,
     owed: HashSet<String>,
+    nudged: HashSet<String>,
     heard: HashSet<String>,
     resets: Vec<(String, u64)>,
     persisting: HashMap<String, modes::Watch>,
@@ -563,6 +564,11 @@ impl State {
         let mut c = self.shell.config.clone();
         if let Some(mode) = self.shell.moded.get(id) {
             c.set_mode(mode);
+        }
+        match self.shell.config.project_of(id).map(|p| p.coordinator == id) {
+            Some(true) => c.as_lead(),
+            Some(false) => c.as_thread(true),
+            None => {}
         }
         c
     }
@@ -1136,7 +1142,7 @@ impl State {
     }
 
     fn deliver(&mut self) {
-        let mut due: Vec<(String, Vec<(String, String)>)> = Vec::new();
+        let mut due: Vec<(String, Vec<(String, String)>, Vec<String>)> = Vec::new();
         for r in std::mem::take(&mut self.reports) {
             let Some(a) = self.store.get(&r.chat).filter(|_| self.store.get(&r.caller).is_some()) else { continue };
             let asks = self.store.agents.iter().any(|x| x.status == Status::NeedsPermission && root_of(&self.store, &x.id) == r.chat);
@@ -1147,15 +1153,19 @@ impl State {
                 self.reports.push(r);
                 continue;
             }
-            let thread = self.shell.config.project_of(&r.chat).and_then(|p| p.threads.iter().find(|t| t.id == r.chat));
-            let said = calls::report(a, thread.map_or(&a.title, |t| &t.title), &r);
-            match due.iter_mut().find(|d| d.0 == r.caller) {
-                Some(d) => d.1.push(said),
-                None => due.push((r.caller, vec![said])),
-            }
+            let project = self.shell.config.project_of(&r.chat);
+            let title = project.and_then(|p| p.threads.iter().find(|t| t.id == r.chat)).map_or(&a.title, |t| &t.title);
+            let said = calls::report(a, title, &r);
+            let ask = self.shell.config.thread_eco && !r.asks && !r.stopped && project.is_some_and(|p| p.coordinator == r.caller && calls::unchecked(a, title, &p.threads)) && self.nudged.insert(r.chat.clone());
+            let i = due.iter().position(|d| d.0 == r.caller).unwrap_or_else(|| {
+                due.push((r.caller, Vec::new(), Vec::new()));
+                due.len() - 1
+            });
+            due[i].1.push(said);
+            due[i].2.extend(ask.then_some(r.chat));
         }
-        for (caller, list) in due {
-            self.send(&caller, &calls::reports(&list));
+        for (caller, list, unchecked) in due {
+            self.send(&caller, &calls::reports(&list, &unchecked));
         }
     }
 
@@ -1218,6 +1228,7 @@ impl State {
         let mut c = self.shell.config.clone();
         c.use_project(i);
         c.worktree = false;
+        c.as_lead();
         if let Some((p, _)) = agents::acp::provider(&c.model) {
             return (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{}: pick a Claude model on the project's Settings tab", ui::bar::projects::not_claude(p.name))));
         }
@@ -2193,7 +2204,10 @@ impl State {
                 Ok(format!("Resolved chat {chat}; send_message opens it again. {}", tidy.unwrap_or_default()).trim_end().into())
             }
             "send_message" | "read_reply" if self.store.get(&chat).is_none() => Err(format!("Chat {chat} is being read from disk: try again in a few seconds. If this repeats, it is gone, so start a new one")),
-            "send_message" => calls::prompt(c.args["prompt"].as_str().unwrap_or_default()).map(|text| {
+            "send_message" => calls::prompt(c.args["prompt"].as_str().unwrap_or_default()).and_then(|text| Ok((text, calls::handed(&c.args)?))).map(|(text, role)| {
+                if let Some(role) = role {
+                    self.shell.pick_role(&chat, role);
+                }
                 let n = self.drivers.len();
                 self.send(&chat, &text);
                 let id = self.drivers.get(n).map_or(chat, |d| d.id.clone());
@@ -2226,8 +2240,15 @@ impl State {
         let text = calls::prompt(args["prompt"].as_str().unwrap_or_default())?;
         let given = |k: &str| args[k].as_str().map(str::trim).filter(|s| !s.is_empty());
         let rule = workflows::routed(&self.shell.config, workflows::Act::NewChat, &text).filter(|_| given("model").is_none()).cloned();
+        let role = calls::handed(args)?;
+        let checked = match given("check") {
+            Some(id) if self.store.called.get(id).is_none_or(|by| by != caller) => return Err(format!("{id} is not a chat you started: use an id start_chat gave you")),
+            Some(id) => Some(self.store.get(id).ok_or_else(|| format!("Chat {id} is gone from Nova"))?),
+            None => None,
+        };
         let mut c = self.shell.config.clone();
-        if let Some(i) = c.projects.iter().position(|p| p.coordinator == caller) {
+        let lead = c.projects.iter().position(|p| p.coordinator == caller);
+        if let Some(i) = lead {
             c.use_project(i);
         }
         let mut c = workflows::apply(c, rule.as_ref());
@@ -2239,6 +2260,9 @@ impl State {
         if c.ultracode {
             c.set_mode(config::NO_MODE);
         }
+        if lead.is_some() {
+            c.as_thread(chosen.is_some());
+        }
         let working = c.mode_on().map_or(String::new(), |i| format!(" in {} mode", config::WORK_MODES[i].0));
         let model = match given("model") {
             Some(m) => calls::pick(m, &c.model_choices()).ok_or_else(|| format!("{m} is not a model you can use: pick one from list_targets"))?.1.clone(),
@@ -2249,15 +2273,20 @@ impl State {
             None => c.account.clone(),
         };
         let mode = calls::mode(given("mode"), &a.mode, &c.mode)?;
-        let folder = calls::folder(given("folder"), &a.folder, &self.folders())?;
+        let folder = match checked {
+            Some(t) => t.here(),
+            None => calls::folder(given("folder"), &a.folder, &self.folders())?,
+        };
         if !self.demo && remote::split(&folder).is_none() && !folder.is_dir() {
             return Err(format!("{} is not a folder", folder.display()));
         }
-        let worktree = args["worktree"].as_bool();
+        let worktree = if checked.is_some() { Some(false) } else { args["worktree"].as_bool() };
         if worktree == Some(true) && (agents::acp::provider(&model).is_some() || !folder.join(".git").exists()) {
             return Err("Only a Claude chat whose folder is the root of a git repository can run in a worktree".into());
         }
-        let config = Config { folder: Some(folder.clone()), model: model.clone(), mode: mode.clone(), account, worktree: worktree.unwrap_or(c.worktree), ..c };
+        let about = checked.map(|t| calls::check_title(self.shell.config.project_of(&t.id).and_then(|p| p.threads.iter().find(|x| x.id == t.id)).map_or(&t.title, |x| &x.title)));
+        let role = role.unwrap_or(if checked.is_some() { "review" } else { "" });
+        let config = Config { folder: Some(folder.clone()), model: model.clone(), mode: mode.clone(), account, worktree: worktree.unwrap_or(c.worktree), role: role.into(), ..c };
         let id = match self.demo {
             true => self.pretend(config, &text),
             false => {
@@ -2267,7 +2296,7 @@ impl State {
                 id.ok_or_else(|| self.shell.notice.clone().unwrap_or_else(|| "Nova could not start the chat".into()))?
             }
         };
-        let title = given("title").map_or_else(|| format!("From {}: {text}", ui::inspect::short(&a.title, 24)), |t| agents::relay::clean(t, agents::relay::NAME));
+        let title = about.as_deref().or(given("title")).map_or_else(|| format!("From {}: {text}", ui::inspect::short(&a.title, 24)), |t| agents::relay::clean(t, agents::relay::NAME));
         let title: String = title.chars().take(60).collect();
         self.store.apply(&id, AgentEvent::Title(title.clone()));
         self.store.called.insert(id.clone(), caller.into());
@@ -2283,7 +2312,8 @@ impl State {
         }
         self.scene.sync(&self.store);
         let ruled = rule.map_or(String::new(), |r| format!(" (picked by the workflow rule {})", r.name));
-        Ok(format!("Started chat {id} on {model}{working}{ruled} in {} with permission mode {mode}. Nova messages you when it finishes, fails or needs the user.", folder.display()))
+        let worn = roles::role(role).map_or(String::new(), |r| format!(" with the {} specialization", r.name));
+        Ok(format!("Started chat {id} on {model}{working}{worn}{ruled} in {} with permission mode {mode}. Nova messages you when it finishes, fails or needs the user.", folder.display()))
     }
 
     fn pretend(&mut self, c: Config, prompt: &str) -> String {
@@ -4058,6 +4088,7 @@ impl ApplicationHandler<UserEvent> for App {
             joining: None,
             reports: Vec::new(),
             owed: HashSet::new(),
+            nudged: HashSet::new(),
             heard: HashSet::new(),
             resets: Vec::new(),
             persisting: HashMap::new(),

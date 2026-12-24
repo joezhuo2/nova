@@ -160,6 +160,7 @@ pub struct Config {
     pub run_size: u32,
     pub auto_ultracode: bool,
     pub build_standards: bool,
+    pub thread_eco: bool,
     pub standards_off: Vec<String>,
     pub idle_cpu: u32,
     pub idle_memory: u32,
@@ -319,6 +320,7 @@ impl Default for Config {
             run_size: RUN_SIZE,
             auto_ultracode: false,
             build_standards: false,
+            thread_eco: true,
             standards_off: Vec::new(),
             idle_cpu: IDLE_CPU,
             idle_memory: 0,
@@ -461,6 +463,7 @@ fn parse(text: &str) -> Config {
     let count = |k: &str| t.get(k).and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(0);
     (c.max_turns, c.max_budget) = (count("max_turns"), count("max_budget"));
     c.build_standards = flag("build_standards", false);
+    c.thread_eco = flag("thread_eco", true);
     c.standards_off = t.get("standards_off").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     (c.idle_cpu, c.idle_memory) = (if t.contains_key("idle_cpu") { count("idle_cpu") } else { IDLE_CPU }, count("idle_memory"));
     c.append_prompt = t.get("append_prompt").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -632,6 +635,7 @@ pub fn render(c: &Config) -> String {
     t.insert("ultracode".into(), Value::Boolean(c.ultracode));
     t.insert("auto_ultracode".into(), Value::Boolean(c.auto_ultracode));
     t.insert("build_standards".into(), Value::Boolean(c.build_standards));
+    t.insert("thread_eco".into(), Value::Boolean(c.thread_eco));
     t.insert("standards_off".into(), Value::Array(c.standards_off.iter().cloned().map(Value::String).collect()));
     t.insert("idle_cpu".into(), Value::Integer(c.idle_cpu.into()));
     t.insert("idle_memory".into(), Value::Integer(c.idle_memory.into()));
@@ -861,6 +865,19 @@ impl Config {
 
     pub fn mode_on(&self) -> Option<usize> {
         self.modes().on()
+    }
+
+    pub fn as_thread(&mut self, chosen: bool) {
+        if self.thread_eco && !chosen && self.mode_on().is_none() {
+            self.set_mode(WORK_MODES[2].1);
+        }
+        self.build_standards |= self.thread_eco && self.eco;
+    }
+
+    pub fn as_lead(&mut self) {
+        if self.thread_eco {
+            self.append_prompt = format!("{}\n\n{}", self.append_prompt.trim(), crate::calls::LEAD).trim_start().into();
+        }
     }
 
     pub fn modes(&self) -> crate::modes::Modes {
@@ -1432,6 +1449,23 @@ hidden_models = [\"claude-fable-5-2\"]");
         let capped = Config { max_turns: 12, max_budget: 5, append_prompt: " Answer in French. ".into(), ..Config::default() };
         assert_eq!(parse(&render(&capped)).launch_args(None), ["--no-chrome", "--max-turns", "12", "--max-budget-usd", "5", "--append-system-prompt", "Answer in French."]);
         assert_eq!((parse("").build_standards, parse("").idle_cpu, parse("").standards()), (false, IDLE_CPU, String::new()));
+        let team = |c: Config, chosen| {
+            let mut c = c;
+            c.as_thread(chosen);
+            (c.eco, c.build_standards)
+        };
+        assert_eq!(team(parse(""), false), (true, true), "a coordinator's thread starts in Eco with the rules");
+        assert_eq!(team(parse(""), true), (false, false), "a mode that was picked stays, none included");
+        assert_eq!(team(parse("eco = true"), true), (true, true), "a resumed Eco thread keeps the rules");
+        assert_eq!((team(parse("feather = true"), false), team(parse("thread_eco = false"), false)), ((false, false), (false, false)));
+        assert_eq!(team(parse("thread_eco = false\nbuild_standards = true"), false), (false, true));
+        let lead = |text: &str| {
+            let mut c = parse(text);
+            c.as_lead();
+            c.append_prompt
+        };
+        assert_eq!((lead(""), lead("thread_eco = false")), (crate::calls::LEAD.to_string(), String::new()));
+        assert!(lead("append_prompt = \"Answer in French.\"").starts_with("Answer in French.\n\n# Threads"));
         let strict = Config { build_standards: true, standards_off: crate::standards::GROUPS.iter().map(|g| g.id.to_string()).filter(|id| id != "performance").collect(), idle_cpu: 0, idle_memory: 300, ..Config::default() };
         let strict = parse(&render(&strict));
         assert!((strict.idle_cpu, strict.idle_memory) == (0, 300) && strict.launch_args(None)[1] == "--append-system-prompt" && strict.launch_args(None)[2] == strict.standards());

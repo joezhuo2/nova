@@ -4,9 +4,12 @@ use crate::standards::{self, GROUPS};
 pub(super) const HEADING: &str = "Build standards";
 const ALL: [&str; 2] = ["Hold agents to build standards", "New and resumed chats are told to keep spacing even, check every state, lose nothing and stay idle when nothing happens, without being asked. It only applies when they build or change an app or page, and a project's own standards win"];
 
+const THREADS: [&str; 2] = ["Coordinators use Eco mode with these rules", "Threads a coordinator starts run in Eco mode with these rules, even while the switch above is off, unless another mode is on or picked. Each gets a specialization that fits, and another thread checks changes you can see or that run in the background. A coordinator that is already running follows this once it restarts"];
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Row {
     All,
+    Threads,
     Group(usize),
     Cpu,
     Memory,
@@ -15,12 +18,13 @@ pub(super) enum Row {
 impl Shell {
     pub(super) fn standard_rows(&self) -> Vec<Row> {
         let more = (0..GROUPS.len()).map(Row::Group).chain([Row::Cpu, Row::Memory]);
-        [Row::All].into_iter().chain(more.filter(|_| self.config.build_standards)).collect()
+        [Row::All, Row::Threads].into_iter().chain(more.filter(|_| self.config.build_standards || self.config.thread_eco)).collect()
     }
 
     pub(super) fn standard_words(&self, row: Row) -> String {
         match row {
             Row::All => format!("{}\t{} rules quality", ALL[0], ALL[1]),
+            Row::Threads => format!("{}\t{} build standards quality", THREADS[0], THREADS[1]),
             Row::Group(k) => format!("{}\tbuild standards rules {}", GROUPS[k].name, GROUPS[k].tip),
             Row::Cpu => NUMBERS[8].join("\t"),
             Row::Memory => NUMBERS[9].join("\t"),
@@ -31,8 +35,9 @@ impl Shell {
         let remote_rows::At { label, r, shown, view, picked, .. } = at;
         let (size, small, node) = (ui.px(14.0), ui.px(12.0), ui.access.len());
         let group = if let Row::Group(k) = row { Some(k) } else { None };
-        let (name, tip) = group.map_or((ALL[0], ALL[1]), |k| (GROUPS[k].name, GROUPS[k].tip));
-        let on = group.map_or(self.config.build_standards, |k| !self.config.standards_off.iter().any(|g| g == GROUPS[k].id));
+        let threads = row == Row::Threads;
+        let [name, tip] = group.map_or(if threads { THREADS } else { ALL }, |k| [GROUPS[k].name, GROUPS[k].tip]);
+        let on = group.map_or(if threads { self.config.thread_eco } else { self.config.build_standards }, |k| !self.config.standards_off.iter().any(|g| g == GROUPS[k].id));
         if ui.hovered(shown) {
             ui.fill(shown, ui.px(ROUND), HOVER);
         }
@@ -41,7 +46,7 @@ impl Shell {
         if track.within(&view) {
             ui.switch(&format!("switch:{name}"), track, on, super::super::KEY);
         }
-        ui.describe(group.map_or("standards".into(), |k| format!("standards:{}", GROUPS[k].id)), Role::CheckBox, name, shown);
+        ui.describe(group.map_or(if threads { "thread-eco" } else { "standards" }.into(), |k| format!("standards:{}", GROUPS[k].id)), Role::CheckBox, name, shown);
         ui.access[node].value = Some(if on { "on" } else { "off" }.into());
         let mut said = tip;
         let mut chosen = None;
@@ -88,7 +93,7 @@ impl Shell {
                 self.config.save();
             }
             _ => {
-                self.config.build_standards ^= true;
+                *(if threads { &mut self.config.thread_eco } else { &mut self.config.build_standards }) ^= true;
                 self.config.save();
             }
         }

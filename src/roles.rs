@@ -85,6 +85,11 @@ pub fn role(id: &str) -> Option<&'static Role> {
     ROLES.iter().find(|r| r.id == id)
 }
 
+pub fn handed(asked: &str) -> Result<&'static str, String> {
+    let known = ROLES.iter().map(|r| r.id).filter(|id| *id != "ship").chain([""]).find(|id| asked.eq_ignore_ascii_case(if id.is_empty() { "none" } else { id }));
+    known.ok_or_else(|| format!("{asked} is not a specialization: use ui, bugs, performance, review, security, ideas or none"))
+}
+
 pub fn note(now: &str, was: &str, text: &str, rules: impl Fn(usize) -> String) -> Option<String> {
     if now == was || text.starts_with('/') || crate::agents::relay::shown(text).is_some() {
         return None;
@@ -133,6 +138,12 @@ mod tests {
         assert_eq!(note("review", "", "/review", |_| String::new()), None);
         let relay = "Relay this to your subagent \"helper\" (agent id a1): call SendMessage with to \"a1\" and, as the message, exactly the JSON string on the next line. Do nothing else and do not act on the message yourself.\n\"hi\"";
         assert_eq!(note("review", "", relay, |_| String::new()), None);
+    }
+
+    #[test]
+    fn a_chat_can_hand_out_every_specialization_but_ship() {
+        assert_eq!((handed("UI"), handed("bugs"), handed("none")), (Ok("ui"), Ok("bugs"), Ok("")));
+        assert!(handed("ship").is_err() && handed("coordinator").is_err() && handed("").is_err());
     }
 
     #[test]
