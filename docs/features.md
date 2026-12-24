@@ -310,6 +310,26 @@ rows stay, and so does the thinking orb.
   account you pick. A sign-in button shows on the bar when you are signed out.
   The account in use shows its Claude plan, and **Change Claude plan** opens
   the plan and billing page in your browser.
+- **Several logins of one provider**: under the provider's name in Settings >
+  Accounts, **Add a Codex login…** adds another Codex subscription, and the same
+  works for opencode, Copilot, Gemini, Qwen and Grok. Give it a name and sign in
+  in the console window that opens. Click a login to use it for new chats, click
+  its chip to sign in again, and × twice to remove it (its folder stays). Kiro
+  and Antigravity keep one login for the whole computer, so they are listed under
+  **One login only**.
+  - Each login has its own folder in `%APPDATA%\nova\accounts`. When a chat
+    starts there, Nova copies the CLI's settings and instruction files, such as
+    Codex's `config.toml` and `AGENTS.md`, if yours are newer. Skills, commands
+    and similar folders are linked, so they are always the same. Sign-ins are
+    never copied. opencode keeps its settings outside the login folder, so all
+    its logins share them.
+  - A chat stays on its login, also after a restart. **Hand off** lists the other
+    logins under **Same model, another login**. If you remove a login, its chats
+    carry on in a new chat on the login you use now.
+  - The usage rings, their details and the usage alerts are kept for each login.
+    The bar shows the open chat's login, or the one new chats use, and names it
+    when you have more than one. The model list follows the same login: models
+    that only another login has are greyed out.
 - Settings > Providers turns on Codex, opencode, Kiro, GitHub Copilot, Gemini,
   Qwen, Antigravity (Google's `agy` CLI, with its effort levels as separate
   models) and Grok (xAI's `grok` CLI). Each runs through its own CLI and
@@ -317,7 +337,7 @@ rows stay, and so does the thinking orb.
   reorder them and switch each one on or off. A model its provider stops
   listing leaves the list. Hold `Shift` on a move button to send a model to the top or the bottom.
   A provider whose CLI is missing has a Download button, and Settings >
-  Accounts has a sign-in row for each provider CLI that is installed.
+  Accounts has the logins of each provider CLI that is installed.
 - **Local models** run on your own computer through Claude Code, with no Claude
   account and no cost. With Ollama running at its usual address, each model
   it has is in the model list as `name (Ollama)`; there is nothing to set up.
@@ -421,8 +441,17 @@ rows stay, and so does the thinking orb.
   have usage. A click starts a fresh chat there with the conversation so far
   and tells it to carry on. Settings > Providers > **Continue on another
   provider when one runs out** (off by default) does that by itself, in the
-  order of the list under the switch. Only Claude tells Nova that a limit was
-  reached. In a narrow chat the row's buttons wrap onto more lines.
+  order of the list under the switch. In a narrow chat the row's buttons wrap onto more lines.
+- Settings > Providers > **Continue on another login when one runs out** (off by
+  default) moves a chat that stopped on a usage limit to the next login of the
+  same provider that is signed in and has usage left, Claude included, and keeps
+  its model. It starts a new chat with the conversation so far, and a line in
+  both chats names the login. When no login has usage left, Nova says so once
+  and the chat waits for its reset. By itself, Nova never moves a chat from a
+  subscription to an API key, Bedrock or Vertex, with this switch or the one
+  for other providers; the **Continue on** chips still offer those. Codex says
+  exactly when a limit is reached; for the other CLIs Nova reads it from the
+  error message, and assumes an hour when no reset time is given.
 - Settings > New agents > **Continue a chat when its usage limit resets** (off
   by default) tells a chat that stopped on a usage limit to carry on about a
   minute after the limit resets, if it is still open in this run of Nova and
