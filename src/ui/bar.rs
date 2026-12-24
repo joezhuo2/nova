@@ -7941,8 +7941,7 @@ impl Shell {
         };
         let body = if p.card() { history } else { agent.map_or(0.0, |a| history + if a.pending_permission.is_some() || failed(a) { ask } else { 0.0 }) };
         let here = p.aim.clone().unwrap_or_default();
-        let chips = if p.card() { Vec::new() } else { draft::chips(&ui.inputs[p.input].text(), &p.pastes) };
-        let strip = if p.card() || (chips.is_empty() && p.outside.is_none() && !self.stashes.contains_key(&here) && !self.queued.contains_key(&here)) { 0.0 } else { ui.px(ROW) };
+        let strip = if p.card() || (draft::chips(&ui.inputs[p.input].text(), &p.pastes).is_empty() && p.outside.is_none() && !self.stashes.contains_key(&here) && !self.queued.contains_key(&here)) { 0.0 } else { ui.px(ROW) };
         let quoted = if p.card() || (p.quotes.is_empty() && p.marks.is_empty()) { 0.0 } else { ui.px(ROW + S4) };
         let thumbs = if p.images.is_empty() { 0.0 } else { ui.px(72.0) } + quoted + strip;
         let pursued = agent.filter(|a| a.parent.is_none() && !p.card()).map_or(0.0, |a| (super::goal_row::height(ui) * ui.collapse(&format!("goal-row:{}", a.id), self.goals.contains_key(&a.id))).round());
@@ -8895,6 +8894,7 @@ impl Shell {
             ui.edit_input(p.input, &back);
         }
         if strip > 0.0 {
+            let chips = draft::chips(&ui.inputs[p.input].text(), &p.pastes);
             action = self.strip(ui, p, Rect::new(x, input_y - strip + ui.px(3.0), inner_w, ui.px(24.0)), &chips, &here).or(action);
         }
         let asking = agent.is_some_and(|a| self.rewind_menu.as_ref().is_some_and(|m| m.0 == a.id && m.4.is_some() && !m.3.closing));
@@ -16583,6 +16583,25 @@ mod tests {
         ui.set_input(p.input, "/goal tests pass and lint is clean");
         shell.edit_goal(&mut ui, &mut p, "a");
         assert_eq!((ui.inputs[p.input].text().as_str(), shell.stashes["a"].text.as_str()), ("/goal tests pass and lint is clean", "my draft"));
+    }
+
+    #[test]
+    fn the_goal_pencil_puts_a_pasted_text_aside_with_the_draft() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.goals.insert("a".into(), crate::goal::Goal::new("tests pass"));
+        shell.open_aimed(&mut ui, "a".into());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "m".into(), mode: "auto".into() });
+        let paste = "line\n".repeat(60);
+        let input = shell.top().input;
+        let token = draft::fold(&mut shell.panels.last_mut().unwrap().pastes, &paste);
+        ui.set_input(input, &token);
+        (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let r = ui.access.iter().find(|a| a.key == "goal-edit:a").map(|a| a.rect).expect("the pencil");
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert_eq!((ui.inputs[input].text().as_str(), shell.stashes["a"].pastes.len()), ("/goal tests pass", 1));
     }
 
     #[test]
