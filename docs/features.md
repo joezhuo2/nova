@@ -665,9 +665,12 @@ rows stay, and so does the thinking orb.
   with the page's address, a CSS selector that finds that one element, its
   text, HTML, size and main styles, a picture of it, and the component or
   source file when a React, Vue or Svelte dev build tells it. The picture is
-  left out when a filled-in field, or a frame from another site, would be in
-  it. Pins go when the page loads anew; the chips stay until you send or
-  remove them. In a frame from another site you can only mark the frame itself.
+  left out when a filled-in field, a frame from another site or an embedded
+  file could be in it, or when Nova cannot tell. Pins go when the page loads
+  anew; the chips stay until you send or remove them, and a note you were still
+  typing becomes a chip. Until you leave the mode, agents cannot click, fill in
+  or open another page in that tab. In a frame from another site you can only
+  mark the frame itself, and SVG and XML files cannot be marked up.
 - **Websites in the preview**: Nova itself asks before an agent uses a page
   that is not a local address or a file, whatever the chat's permission mode.
   Reading a site asks the first time in a chat. **Always allow** saves the
