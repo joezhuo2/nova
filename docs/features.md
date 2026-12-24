@@ -438,7 +438,7 @@ rows stay, and so does the thinking orb.
   project the files are in the project's folder, also for a chat in a worktree,
   and all its chats share facts, failed attempts and blockers in
   `.nova/context/project`; goals, decisions and tests stay with the task. When
-  a chat from before v0.6.12 opens again, its facts, failed attempts and
+  a chat from before v0.6.13 opens again, its facts, failed attempts and
   blockers are copied there, and the old files are kept as `.md.moved`. The agents
   get four tools to search, read, add to and retire entries. Claude chats and
   their subagents are shown the entries when they start, and new ones from

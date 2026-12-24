@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.6.13] - 2026-12-24
+
+- **Shared memory for a whole project.** With shared memory on, all chats of a project now share facts, failed attempts and blockers, so one chat's warning reaches the next. Goals and decisions stay with each task. A new goal strikes the agents' older ones, never yours.
+- Fixed: with **Continue on another login when one runs out** on, a chat could move from a login Nova knew nothing about to one that pays per use, or to a login that was not signed in. It now moves only to a login it knows to be signed in, and to a pay-per-use one only from another (#377).
+- Fixed: a chat that moved to another login could lose the end of a long request, or a message that began like one of Nova's own. Moving twice no longer nests the earlier hand-off (#377).
+- Fixed: one usage limit could move a chat twice, or move a chat you had just stopped (#377).
+- Fixed: a chat opened again could carry on under another login than its own. A default login whose file cannot be read for a moment is kept, and one that is gone falls back to the main login with a message (#377).
+- Fixed: a login could get a name Windows reserves, a new login could take over the folder of a removed one, and a double click removed a login (#377).
+- Fixed: a long shared memory showed new agents only goals and decisions, and never the rest. Blockers and failed attempts now come first, every kind gets a share, and what does not fit follows with your next messages.
+
 ## [0.6.12] - 2026-12-24
 
 - **Several logins for one provider.** Settings > Accounts takes more than one login for Codex, Gemini, Qwen, Copilot, Grok and opencode; choose one per chat or as the default. A new switch in Settings > Providers, off by default, carries a chat on with your next login when one reaches its usage limit, and never moves to a pay-per-use one by itself. Kiro and Antigravity allow only one login (#377).
@@ -10,8 +20,6 @@
 - **Settings.** New agents is split in two: how agents start stays there, and how chats act is in **Behaviour**. Voice has its own section. The build standards are now called quality rules, with plainer words (#394, #397, #398).
 - **`Ctrl+W`** closes the card in focus and **`Ctrl+Shift+W`** closes every open card. Both can be changed in Settings > Hotkeys (#395).
 - **New coordinator** opens the prompt with its own greeting and "New coordinator of" your project, and starts with your first message, instead of looking like a chat that already runs (#399).
-- **Shared memory for a whole project.** With shared memory on, all chats of a project now share facts, failed attempts and blockers, so one chat's warning reaches the next. Goals and decisions stay with each task. A new goal strikes the agents' older ones, never yours.
-- Fixed: a long shared memory showed new agents only goals and decisions, and never the rest. Blockers and failed attempts now come first, every kind gets a share, and what does not fit follows with your next messages.
 - Fixed: in a narrow Console window, a chat beside the Dashboard was squeezed to a strip. The session list now steps aside until there is room (or closes the side card when you ask for the list).
 - Fixed: opening a card changed the mode icon on the bar (#391).
 - Fixed: handing off a chat that had worked in another project's worktree started the new chat there, under another folder in the session list. It now starts in the chat's own folder (#396).
