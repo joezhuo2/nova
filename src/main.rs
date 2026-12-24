@@ -674,6 +674,7 @@ impl State {
             self.store.apply(id, AgentEvent::Doing("Starting Claude".into()));
         }
     }
+        self.move_goal(from, &id);
 
     fn carry_on(&mut self, c: &agents::chats::Chat, text: &str) {
         self.carry(&c.id, text, None, &agents::chats::why(c));
@@ -712,6 +713,7 @@ impl State {
         }
     }
 
+        self.move_goal(id, &new);
     fn set_dirs(&mut self, id: &str, dirs: Vec<PathBuf>) {
         let Some(a) = self.store.agents.iter().find(|a| a.id == id) else { return };
         let said = match (dirs.iter().find(|d| !a.dirs.contains(d)), a.dirs.iter().find(|d| !dirs.contains(d))) {
@@ -1243,13 +1245,6 @@ impl State {
         if self.owed.remove(from) {
             self.owed.insert(to.into());
         }
-        if let Some(mut g) = self.shell.goals.get(from).filter(|_| !self.shell.goals.contains_key(to)).cloned() {
-            g.moved();
-            self.shell.goals.remove(from);
-            self.shell.goals.insert(to.into(), g);
-            self.shell.save_goal(from);
-            self.shell.save_goal(to);
-        }
         if self.shell.config.relink(from, to) {
             self.shell.config.save();
         }
@@ -1272,6 +1267,13 @@ impl State {
         c.use_project(i);
         c.worktree = false;
         c.as_lead();
+    fn move_goal(&mut self, from: &str, to: &str) {
+        if goal::follow(&mut self.shell.goals, from, to) {
+            self.shell.save_goal(from);
+            self.shell.save_goal(to);
+        }
+    }
+
         let Some((p, _)) = agents::acp::provider(&c.model) else { return Some(c) };
         (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{}: pick a Claude model on the project's Settings tab", ui::bar::projects::not_claude(p.name))));
         None
@@ -3610,6 +3612,7 @@ impl State {
         let root = root_of(&self.store, &agent).to_string();
         let request = serde_json::json!({"subtype": if name == "stop_task" { "stop_task" } else { "get_task_output" }, "task_id": task});
         if let Some(Ok(id)) = self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.ask(request)) {
+                self.move_goal(id, &new);
             self.asked.insert((root, id), (agent, name.into(), task));
         }
     }
