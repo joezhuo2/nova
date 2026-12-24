@@ -908,7 +908,7 @@ impl Sessions {
             }
             ui.input_field(self.input, text, size);
         } else {
-            ui.input_text(self.input, text);
+            ui.input_text(self.input, text, size);
         }
         if query.is_empty() {
             let ghost = ui.fit("Search sessions and transcripts", size, Font::Text, text.w + tall - ui.caret_room() - ui.px(8.0));

@@ -1666,7 +1666,7 @@ impl State {
         }
         let Some(i) = at(&self.shell.config) else { return };
         let (name, old) = (self.shell.config.projects[i].name.clone(), self.shell.config.projects[i].coordinator.clone());
-        let was = (!old.is_empty()).then(|| self.store.get(&old).map_or("the old coordinator".to_string(), |o| format!("\"{}\"", ui::inspect::short(&o.title, 40))));
+        let was = (!old.is_empty()).then(|| self.store.get(&old).map_or("the old coordinator".to_string(), |o| format!("\"{}\"", ui::inspect::short(&privacy::agent(o), 40))));
         if !old.is_empty() {
             self.relink(&old, id);
         }
@@ -1688,7 +1688,7 @@ impl State {
         }
         self.restart_idle();
         self.scene.sync(&self.store);
-        (self.shell.notice_ok, self.shell.notice) = (true, Some(ui::bar::projects::promoted(&name, was.as_deref(), made, wait)));
+        (self.shell.notice_ok, self.shell.notice) = (true, Some(ui::bar::projects::promoted(&privacy::project(&name), was.as_deref(), made, wait)));
     }
 
     fn pause(&mut self, folder: &std::path::Path) {

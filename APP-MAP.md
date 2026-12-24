@@ -27,7 +27,7 @@ Orientation: `ui/bar.rs` owns `Shell`, which builds nearly every panel. `Shell::
 | A | Top strip that drags the window (height `CAPTION`) | `main.rs` | `DRAG_STRIP`, `fn pointer`, `fn button` |
 | B | Minimise / maximise / close buttons, top-right | `ui/bar.rs` | `fn chrome` |
 | B sign | Eye with a line through it, left of the window buttons, only while privacy mode hides; tooltip says why, a click opens its setting | `ui/privacy_ui.rs` | `fn privacy_sign` (`chrome:privacy`), `Shell::guard` |
-| everywhere | Stand-ins for names, paths, accounts and keys in all drawn text, tooltips, notifications and screen reader labels while privacy mode hides | `privacy.rs`, `ui/mod.rs`, `platform/sharing.rs` | `fn shown` (interface), `fn read` (message text), `fn grid` (terminal), `fn learn`; `Ui::cached`, `Ui::describe`, `Ui::prose`; `fn watch_sharing` |
+| everywhere | Stand-ins for names, paths, accounts and keys in all drawn text, tooltips, notifications and screen reader labels while privacy mode hides | `privacy.rs`, `ui/mod.rs`, `platform/sharing.rs` | `fn chat`, `fn project`, `fn folder` and the like (a name drawn as such), `fn shown` (names in sentences), `fn read` (message text), `fn grid` (terminal), `fn held` (a draft put back); `Shell::names`; `fn folder_shown`; `Ui::cached`, `Ui::describe`, `Ui::prose`; `fn watch_sharing` |
 | C | Sessions list card | `ui/sessions.rs` | `Sessions::build` (see 5) |
 | D | Space scene | `scene/render.rs`, `scene/scene.wgsl` | see 2 |
 | E | Strand tip labels | `ui/inspect.rs` | `fn labels` |

@@ -501,7 +501,7 @@ impl Shell {
 
     fn issue_made(&mut self, ui: &mut Ui, (repo, number, title): (&str, u64, &str), area: Rect, focused: bool) {
         let (row, size, big) = (ui.px(ROW), ui.px(13.0), ui.px(20.0));
-        let head = format!("#{number} {title}");
+        let head = format!("#{number} {}", crate::privacy::title(title));
         let h = ui.wrapped_height(&head, big, area.w);
         ui.selectable(&head, Vec2::new(area.x, area.y), big, TEXT, Font::Title, area.w, Some(area));
         ui.describe("issue-made", Role::Heading, format!("Created {head} in {repo}"), Rect { h, ..area }.intersect(&area));

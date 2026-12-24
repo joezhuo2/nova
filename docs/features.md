@@ -1186,14 +1186,18 @@ rows stay, and so does the thinking orb.
     the default.
     - Hidden everywhere Nova draws them, in notifications and for screen
       readers: chat titles, project and folder names, paths, email addresses,
-      accounts and organisations, plan names, SSH servers, your user name, keys
-      and tokens. Each name gets a stand-in such as "Chat 3" or "Project 2", the
-      same one until you quit. A file name at the end of a path stays, and a
-      chat title of one plain lowercase word only turns where it stands alone.
-    - Messages stay readable. In them only email addresses, keys, account names
-      and the user name in a path turn into `*`. The same goes for the
-      terminal, where names you have in Nova are starred too.
-    - Copy gives the real text, search still finds real names, and nothing
+      accounts and organisations, plan names, SSH servers and WSL distros,
+      branches, pull request titles, repositories and authors, your user name,
+      keys, passwords and tokens. Each name gets a stand-in such as "Chat 3" or
+      "Project 2", the same one until you quit, also after a rename. A file name
+      at the end of a path stays, and so do shared branch names such as `main`.
+    - Messages stay readable. In them only email addresses, keys, passwords,
+      account names and the user name in a path turn into `*`. The same goes for
+      the terminal, where names you have in Nova are starred too.
+    - A rename starts with an empty field; `Enter` on it keeps the old name. A
+      draft that Nova puts back in a box has its names starred until you click
+      in the box or press a key.
+    - Copy gives the real text (part of a stand-in copies nothing), search still finds real names, and nothing
       saved or sent to an agent changes.
     - An eye with a line through it, left of the window buttons, shows while
       it hides. Point at it for the reason, click it for the setting.

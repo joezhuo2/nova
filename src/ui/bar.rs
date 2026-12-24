@@ -2038,7 +2038,7 @@ pub(super) fn search_bar(ui: &mut Ui, input: usize, field: Rect, typing: bool, g
     if typing {
         ui.input_field(input, text, size);
     } else {
-        ui.input_text(input, text);
+        ui.input_text(input, text, size);
     }
     let query = ui.inputs[input].text();
     if query.is_empty() {
@@ -2177,7 +2177,7 @@ fn connector_field(ui: &mut Ui, input: usize, (area, r, view): (Rect, Rect, Rect
     if focused {
         ui.input_field(input, field, size);
     } else {
-        ui.input_text(input, field);
+        ui.input_text(input, field, size);
     }
 }
 
@@ -6987,7 +6987,7 @@ impl Shell {
             let about = format!("{} · {}", crate::config::folder_shown(&a.home).unwrap_or_default(), a.status.label());
             let shown = match query.trim().is_empty() {
                 true => n < PALETTE_SESSIONS || self.palette_recent.iter().any(|r| r.strip_prefix("chat:") == Some(&a.id)),
-                false => rank(title, &about, query).is_some(),
+                false => rank(&privacy::unmasked(title), &privacy::unmasked(&about), query).is_some(),
             };
             if !shown {
                 continue;
@@ -7046,7 +7046,8 @@ impl Shell {
         let mut hits: Vec<(u8, bool, Command)> = all
             .into_iter()
             .filter_map(|(_, c)| {
-                let (name, about) = c.text.split_once('\t').unwrap_or((c.text.as_str(), ""));
+                let text = privacy::unmasked(&c.text);
+                let (name, about) = text.split_once('\t').unwrap_or((&text, ""));
                 let hit = rank(name.trim_start_matches(|ch: char| ('\u{E000}'..='\u{F8FF}').contains(&ch)).trim_start(), about, query)?;
                 Some((hit, c.off, c))
             })
@@ -7127,7 +7128,7 @@ impl Shell {
             ui.input.keys.retain(|k| !matches!(k, Key::Named(NamedKey::Enter | NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown)));
             ui.input_field(self.palette_input, text, size);
         } else {
-            ui.input_text(self.palette_input, text);
+            ui.input_text(self.palette_input, text, size);
         }
         if ui.inputs[self.palette_input].text().is_empty() {
             ui.text_in("Search sessions, messages, actions and settings", Rect { x: text.x + ui.caret_room(), ..text }, size, DIM, Font::Text, Some(field));
@@ -9402,7 +9403,7 @@ impl Shell {
                 }
                 ui.field(p.input, inner, size, !hidden)
             }
-            (None, _) => ui.input_text(p.input, inner),
+            (None, _) => ui.input_text(p.input, inner, size),
             (Some(_), false) => {}
         }
         if hidden {
@@ -9979,7 +9980,7 @@ impl Shell {
                     if focused {
                         ui.input_field(p.input, field, small);
                     } else {
-                        ui.input_text(p.input, field);
+                        ui.input_text(p.input, field, small);
                     }
                     let typed = ui.inputs[p.input].text();
                     let digits: String = if words { typed.clone() } else if target { typed.chars().filter(|c| c.is_ascii_digit() || ".,".contains(*c)).take(8).collect() } else { typed.chars().filter(char::is_ascii_digit).take(6).collect() };
@@ -10143,7 +10144,7 @@ impl Shell {
                         if focused {
                             ui.input_field(p.input, field, size);
                         } else {
-                            ui.input_text(p.input, field);
+                            ui.input_text(p.input, field, size);
                         }
                         let typed = ui.inputs[p.input].text();
                         ui.describe("model-field", Role::TextInput, format!("Name for {name}, Enter saves, Esc cancels"), shown);
@@ -10288,7 +10289,7 @@ impl Shell {
                         if focused {
                             ui.input_field(p.input, field, size);
                         } else {
-                            ui.input_text(p.input, field);
+                            ui.input_text(p.input, field, size);
                         }
                     } else {
                         if text == CHANGE_PLAN {
@@ -11047,7 +11048,7 @@ impl Shell {
                 if focused {
                     ui.input_field(p.input, field, size);
                 } else {
-                    ui.input_text(p.input, field);
+                    ui.input_text(p.input, field, size);
                 }
                 continue;
             }
@@ -18076,6 +18077,21 @@ mod tests {
         let seen = |word: &str| open.iter().any(|v| v.1.iter().any(|t| t.to_lowercase().contains(word)));
         let unseen: Vec<_> = PRIVATE.iter().filter(|p| !seen(p)).collect();
         assert!(unseen.is_empty(), "the views never draw {unseen:?}, so the test proves nothing about them");
+    }
+
+    #[test]
+    fn the_palette_finds_a_chat_by_its_real_name_and_shows_its_stand_in() {
+        let mut ui = Ui::new();
+        let (mut shell, store) = private_shell(&mut ui, "console", privacy::ALWAYS, NAMES, TALK);
+        shell.open_palette(&mut ui);
+        for keys in [vec![], vec![Key::Text("marmoset".into())], vec![], vec![]] {
+            ui.begin(Vec2::new(1400.0, 1000.0), 1.0, 0.5);
+            ui.input.keys = keys;
+            shell.build(&mut ui, View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+            ui.end();
+        }
+        let rows: Vec<&str> = ui.access.iter().filter(|a| a.key.starts_with("menu:")).map(|a| a.label.as_str()).collect();
+        assert!(rows.first().is_some_and(|r| r.starts_with("Chat\u{A0}")) && !rows.iter().any(|r| r.contains("Marmoset")), "{rows:?}");
     }
 
     #[test]

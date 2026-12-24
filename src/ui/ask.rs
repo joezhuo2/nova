@@ -188,7 +188,7 @@ pub fn card(ui: &mut Ui, p: &Permission, a: &mut Asked, area: Rect, input: usize
                 ui.input_field(input, field, size);
                 a.other[a.page] = ui.inputs[input].text();
             } else {
-                ui.input_text(input, field);
+                ui.input_text(input, field, size);
             }
             if a.other[a.page].trim().is_empty() {
                 let ask = if options.is_empty() { "Type your answer" } else { "Other: type your own answer" };

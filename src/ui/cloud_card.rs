@@ -21,7 +21,7 @@ impl Shell {
         if focused {
             ui.input_field(p.input, text, size);
         } else {
-            ui.input_text(p.input, text);
+            ui.input_text(p.input, text, size);
         }
         let typed = ui.inputs[p.input].text();
         if typed.is_empty() {

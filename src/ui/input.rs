@@ -762,8 +762,13 @@ impl Ui {
         self.reduced || ((self.time - self.typed_at) / BLINK_SECONDS) as u32 % 2 == 0
     }
 
-    pub fn input_text(&mut self, input: usize, rect: Rect) {
+    pub fn input_text(&mut self, input: usize, rect: Rect, size: f32) {
         let color = self.faded(super::DIM);
+        self.inputs[input].editor.with_buffer_mut(|b| {
+            b.set_metrics(Metrics::new(size, (size * super::LINE).round()));
+            b.set_size(Some(rect.w), None);
+        });
+        self.inputs[input].shape(&mut self.fonts);
         let scroll = self.inputs[input].scroll.round();
         let src = self.input_src(input, rect.w);
         self.push_text(src, Vec2::new(rect.x, rect.y - scroll), rect, color);
