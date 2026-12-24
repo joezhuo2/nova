@@ -317,10 +317,6 @@ impl Driver {
         self.ask(request).map(drop)
     }
 
-    pub fn sent(&self) -> &[String] {
-        &self.sent
-    }
-
     pub fn pid(&self) -> Option<u32> {
         held(&self.proc).child.as_ref().map(Child::id)
     }
@@ -438,7 +434,7 @@ mod tests {
         d.set_mode("plan").unwrap();
         d.set_model("opus").unwrap();
         d.interrupt().unwrap();
-        assert!(d.pid().is_none() && seen.try_recv().is_err() && d.sent() == [prompt]);
+        assert!(d.pid().is_none() && seen.try_recv().is_err() && d.sent == [prompt]);
         go.send(()).unwrap();
         assert_eq!(heard.recv_timeout(SOON).unwrap().unwrap()["type"], STARTED);
         let got: Vec<Value> = (0..4).map(|_| seen.recv_timeout(SOON).unwrap()).collect();

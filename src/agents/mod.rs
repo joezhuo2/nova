@@ -313,6 +313,7 @@ pub struct Agent {
     pub retry: Option<(u32, u32, u64, String)>,
     pub pending_permission: Option<Permission>,
     pub error: Option<String>,
+    pub unsent: Option<Vec<(String, String)>>,
     pub remote: Option<String>,
     pub cloud: Option<String>,
     pub chrome: Option<bool>,
@@ -407,6 +408,7 @@ impl Agent {
             retry: None,
             pending_permission: None,
             error: None,
+            unsent: None,
             remote: None,
             cloud: None,
             chrome: None,
@@ -960,6 +962,7 @@ impl Store {
         let Some(mut a) = self.get(from).cloned() else { return };
         (a.id, a.source, a.status, a.since, a.ended, a.pending_permission, a.left) = (to.into(), Source::Spawned, Status::Waiting, SystemTime::now(), None, None, None);
         a.messages.truncate(keep);
+        a.unsent = None;
         (a.steps, a.diffs, a.files, a.todos, a.old_todos, a.tasks, a.steps_total, a.tools) = Default::default();
         a.shots.clear();
         a.web = None;

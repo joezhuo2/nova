@@ -110,6 +110,11 @@ pub fn queued(queue: &str, each: fn(&str) -> Option<String>, between: &str) -> S
     queue.split(BREAK).map(|c| each(c).unwrap_or_else(|| c.into())).collect::<Vec<_>>().join(between)
 }
 
+pub fn typed_only(queue: &str, runs: &[&str]) -> String {
+    let own = |part: &str| runs.iter().find(|r| leads(part, r)).map_or(part.to_string(), |r| part[r.len()..].trim_start().to_string());
+    queue.split(BREAK).map(own).filter(|p| !p.is_empty()).map(|p| typed(&p).unwrap_or(p)).collect::<Vec<_>>().join("\n\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,6 +185,17 @@ mod tests {
         assert_eq!(store.get("a").unwrap().messages.back().map(|m| (m.user, m.text.as_str())), Some((true, "to Echo helper: use the fast path")));
         store.apply_line("a", &serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t2", "content": "launched"}]}, "tool_use_result": {"isAsync": true, "status": "async_launched", "agentId": "a9f", "canContinueAgent": true}}));
         assert_eq!(store.get("t2").unwrap().agent_id, "a9f");
+    }
+
+    #[test]
+    fn a_queue_handed_back_holds_only_what_the_user_typed() {
+        let mut queue = "nightly run".to_string();
+        enqueue(&mut queue, "and this");
+        enqueue_once(&mut queue, "nightly check");
+        enqueue_once(&mut queue, &format!("{LEAD}Echo helper\nmore"));
+        assert_eq!(typed_only("mine", &["nightly run"]), "mine");
+        assert_eq!(typed_only("nightly run", &["nightly run"]), "");
+        assert!(typed_only(&queue, &["nightly run", "nightly check"]).starts_with("and this\n\n"));
     }
 
     #[test]

@@ -10,6 +10,10 @@
 - The idle CPU and memory targets of the quality rules take decimal numbers, such as 0.3 (#402).
 - Messages waiting for a chat now also go out while Nova is hidden in the tray.
 - Fixed: the window froze for a moment when several chats started at once, such as a coordinator's threads.
+- Fixed: when a chat could not start, what you had typed for it could be lost. The chat now stays in the list with your text in its box, and Enter starts it again.
+- Fixed: **Retry last message** could send a message that had already been answered.
+- Fixed: a message Nova could not send goes back to the message box, above what you typed since, and no longer replaces it.
+- Fixed: **Edit and resend**, rename and export could wait until something else happened in Nova.
 - Fixed: a coordinator that had changed folder with `cd` could not start threads in a worktree. `start_chat` now uses the chat's own folder.
 
 ## [0.6.13] - 2026-12-24

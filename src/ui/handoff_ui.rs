@@ -177,7 +177,7 @@ impl Shell {
                 all.push(Fix { label: format!("Continue on {name}"), key: format!("limit-continue:{key}"), tip, to: Some(to) });
             }
         }
-        if a.messages.iter().any(|m| m.user && !m.thinking) {
+        if a.unsent.as_ref().is_none_or(|u| !u.is_empty()) && a.messages.iter().any(|m| m.user && !m.thinking) {
             all.push(Fix { label: "Retry last message".into(), key: "error-retry".into(), tip: "Sends your last message again".into(), to: None });
         }
         all.push(Fix { label: "Show log".into(), key: "error-log".into(), tip: "Opens Nova's error log at this chat's error, or shows its transcript when the log has none".into(), to: None });

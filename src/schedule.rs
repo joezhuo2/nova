@@ -109,6 +109,10 @@ pub fn sent(list: &mut [Schedule], chat: &str, text: &str) -> bool {
     changed
 }
 
+pub fn behind<'a>(list: &'a [Schedule], chat: &str, text: &str) -> Option<&'a Schedule> {
+    list.iter().find(|s| s.bound() == Some(chat) && (s.prompt == text || (s.queued && crate::agents::relay::leads(text, &s.prompt))))
+}
+
 pub fn unsent(list: &mut [Schedule], run: &Schedule, id: &str) -> Option<usize> {
     let same = |s: &Schedule| (&s.prompt, s.when, &s.folder) == (&run.prompt, run.when, &run.folder) && (s.chat == run.chat || s.bound() == Some(id));
     let i = list.iter().position(same)?;
@@ -282,6 +286,17 @@ mod tests {
         let here = std::env::temp_dir();
         assert_eq!((lost(None), lost(Some(&here))), (None, None));
         assert_eq!(lost(Some(&here.join("nova-no-such"))).as_deref(), Some("Its folder nova-no-such is gone"));
+    }
+
+    #[test]
+    fn a_sent_prompt_is_traced_back_to_the_schedule_that_queued_it() {
+        let mut list = vec![one(Some("a"), None)];
+        let prompt = list[0].prompt.clone();
+        let more = format!("{prompt}\n\nand mine");
+        assert!(behind(&list, "a", &prompt).is_some() && behind(&list, "b", &prompt).is_none());
+        assert!(behind(&list, "a", &more).is_none(), "nothing of it was queued");
+        list[0].queued = true;
+        assert!(behind(&list, "a", &more).is_some() && behind(&list, "a", "mine").is_none());
     }
 
     #[test]

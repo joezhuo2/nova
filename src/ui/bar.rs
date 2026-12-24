@@ -845,8 +845,9 @@ pub struct Shell {
     main: Option<Rect>,
     complete: Menu,
     shown: Vec<String>,
-    queued: HashMap<String, String>,
+    pub(crate) queued: HashMap<String, String>,
     drafts: HashMap<String, Draft>,
+    pub(crate) unborn: HashMap<String, crate::Unborn>,
     drafts_file: Option<PathBuf>,
     drafts_saved: Vec<(String, Draft)>,
     drafts_checked: f32,
@@ -2325,6 +2326,7 @@ impl Shell {
             shown: Vec::new(),
             queued: HashMap::new(),
             drafts: HashMap::new(),
+            unborn: HashMap::new(),
             drafts_file: None,
             drafts_saved: Vec::new(),
             drafts_checked: 0.0,
@@ -4056,7 +4058,30 @@ impl Shell {
     fn drafts_now(&self, ui: &Ui) -> Vec<(String, Draft)> {
         let closed = self.drafts.iter().filter_map(|(id, d)| draft::kept(id, d.clone()));
         let open = self.panels.iter().flat_map(Panel::all).filter_map(|p| p.draft_key().and_then(|id| draft::kept(&id, p.draft(ui))));
-        closed.chain(open).collect()
+        let (lost, mut all): (Vec<_>, Vec<_>) = closed.chain(open).partition(|(id, _)| self.unborn.contains_key(id));
+        if !lost.is_empty() {
+            let mut new = all.iter().position(|d| d.0.is_empty()).map(|i| all.remove(i).1).unwrap_or_default();
+            lost.into_iter().for_each(|(_, d)| new.join(d));
+            all.extend(draft::kept("", new));
+        }
+        all
+    }
+
+    pub fn has_draft(&self, ui: &Ui, id: &str) -> bool {
+        self.drafts.get(id).is_some_and(|d| !d.is_empty()) || self.panels.iter().flat_map(Panel::all).any(|p| p.aim.as_deref() == Some(id) && !p.draft(ui).is_empty())
+    }
+
+    pub fn hand_draft(&mut self, ui: &mut Ui, from: &str, to: &str) {
+        let Some(d) = (from != to).then(|| self.drafts.remove(from)).flatten() else { return };
+        match self.panels.iter_mut().find(|p| p.aim.as_deref() == Some(to)) {
+            Some(p) => {
+                let mut now = p.draft(ui);
+                now.join(d);
+                ui.set_input(p.input, &now.text);
+                (p.pastes, p.images, p.quotes) = (now.pastes, now.images, now.quotes);
+            }
+            None => self.drafts.entry(to.into()).or_default().join(d),
+        }
     }
 
     fn keep_drafts(&mut self, ui: &Ui) {
@@ -15205,6 +15230,55 @@ mod tests {
             (ui.input.cursor, ui.input.pressed) = (None, false);
             frame(&mut ui, &mut shell, Vec::new());
         }
+    }
+
+    #[test]
+    fn retry_after_a_failed_start_is_offered_only_for_a_message_that_was_never_sent() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "m".into(), mode: String::new() });
+        store.apply("a", AgentEvent::Text(Message { user: true, text: "answered".into(), id: Some("1".into()), ..Default::default() }));
+        store.apply("a", AgentEvent::Failed("Could not start the agent".into()));
+        store.apply("a", AgentEvent::Status(crate::agents::Status::Error));
+        let mut offered = |unsent| {
+            store.agents[0].unsent = unsent;
+            let a = store.agents[0].clone();
+            shell.fixes(&ui, &store, &a, 0).iter().any(|f| f.key == "error-retry")
+        };
+        assert_eq!([offered(None), offered(Some(Vec::new())), offered(Some(vec![("2".into(), "waiting".into())]))], [true, false, true]);
+    }
+
+    #[test]
+    fn a_draft_in_a_chat_that_never_started_is_kept_for_the_next_run_as_a_new_prompt() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let launch = crate::agents::driver::Launch { folder: "/work".into(), model: None, effort: None, mode: None, resume: None, fork: false, args: Vec::new(), env: Vec::new(), modes: Default::default(), standards: String::new(), login: String::new() };
+        shell.unborn.insert("a".into(), crate::Unborn { launch, token: None, lead: None });
+        shell.set_draft(&mut ui, "a".into(), "prompt A");
+        shell.set_draft(&mut ui, String::new(), "half of prompt B");
+        shell.set_draft(&mut ui, "b".into(), "other");
+        let mut kept: Vec<(String, String)> = shell.drafts_now(&ui).into_iter().map(|(id, d)| (id, d.text)).collect();
+        kept.sort();
+        assert_eq!(kept, [(String::new(), "half of prompt B\n\nprompt A".to_string()), ("b".into(), "other".into())]);
+        assert_eq!(shell.drafts["a"].text, "prompt A", "each stays in its own box while Nova runs");
+        assert!(shell.has_draft(&ui, "a") && !shell.has_draft(&ui, "c"));
+    }
+
+    #[test]
+    fn a_draft_follows_its_chat_back_and_joins_what_is_there() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.set_draft(&mut ui, "fork".into(), "half typed");
+        shell.hand_draft(&mut ui, "fork", "fork");
+        assert_eq!(shell.drafts["fork"].text, "half typed");
+        shell.hand_draft(&mut ui, "fork", "old");
+        assert!(!shell.drafts.contains_key("fork") && shell.drafts["old"].text == "half typed");
+        shell.open_aimed_with(&mut ui, "old".into(), "there");
+        shell.drafts.insert("fork".into(), Draft { text: "more".into(), images: vec!["a.png".into()], ..Draft::default() });
+        shell.hand_draft(&mut ui, "fork", "old");
+        let p = shell.top();
+        assert_eq!((ui.inputs[p.input].text().as_str(), p.images.len()), ("there\n\nmore", 1));
     }
 
     #[test]
