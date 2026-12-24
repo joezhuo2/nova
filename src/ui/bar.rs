@@ -703,6 +703,7 @@ pub struct Shell {
     stack_cells: Vec<Rect>,
     stack_room: usize,
     stack_back: bool,
+    cramped: bool,
     shares: Vec<(f32, Vec<f32>)>,
     sash: Option<((u8, usize, usize), Vec2, [f32; 2])>,
     lift: Option<(String, Vec2)>,
@@ -2119,6 +2120,7 @@ impl Shell {
             stack_cells: Vec::new(),
             stack_room: SIDES,
             stack_back: true,
+            cramped: false,
             shares: Vec::new(),
             sash: None,
             lift: None,
@@ -2534,7 +2536,7 @@ impl Shell {
         }
         let chats: Vec<Vec<String>> = self.grid.iter().map(|c| c.iter().filter(|id| *id != FRESH).cloned().collect()).filter(|c: &Vec<String>| !c.is_empty()).collect();
         self.sessions.keep_grid(&chats);
-        if self.console_t >= 1.0 && self.restore.is_empty() && !self.config.first_run && self.panels.iter().all(|p| p.closing || p.side()) {
+        if self.console_t >= 1.0 && self.restore.is_empty() && !self.config.first_run && self.panels.iter().all(|p| p.closing || (p.side() && !self.cramped)) {
             self.open_prompt(ui, "");
         }
         if !self.open {
@@ -2635,8 +2637,10 @@ impl Shell {
         let column = if swap { 1.0 } else { self.panels.iter().filter(|p| p.side()).map(|p| p.open_t).fold(0.0, f32::max) };
         let mut sashes = Vec::new();
         let mut rest = ui.size.x - edge * 2.0 - if self.sessions.open { (side.w + gap).round() } else { 0.0 };
+        let taken = (ui.px(self.widths[1]).min(rest * 0.6).max(ui.px(300.0)).round() + gap).round();
+        self.cramped = rest - taken < ui.px(300.0);
         if self.panels.iter().any(|p| p.side() && !p.closing) {
-            rest -= (ui.px(self.widths[1]).min(rest * 0.6).max(ui.px(300.0)).round() + gap).round();
+            rest -= taken;
         }
         if self.sessions.shown >= 1.0 {
             sashes.push(((0, 0, 0), Rect::new(side.x + side.w - ui.px(3.0), side.y, gap + ui.px(6.0), side.h), [self.widths[0], 0.0]));
@@ -3079,7 +3083,7 @@ impl Shell {
 
     fn focus_on(&mut self, ui: &mut Ui, text: &str, new: Panel) {
         let from = self.panels.last().filter(|_| self.open).and_then(|p| p.aim.clone().or(p.from.clone()));
-        let beside = self.panels.iter().position(|p| new.side() && self.console() && self.grid.is_empty() && p.fresh() && !p.sent && !p.closing);
+        let beside = self.panels.iter().position(|p| new.side() && !self.cramped && self.console() && self.grid.is_empty() && p.fresh() && !p.sent && !p.closing);
         self.dismiss();
         if let Some(i) = beside {
             self.panels[i].closing = false;
@@ -7814,7 +7818,7 @@ impl Shell {
             ui.outline(glass, ui.px(ROUND_CARD), tone);
             ui.outline(Rect::new(glass.x + one, glass.y + one, glass.w - one * 2.0, glass.h - one * 2.0), ui.px(ROUND_CARD) - one, tone);
         }
-        if greets.is_some() {
+        if greets.is_some_and(|m| wide <= m.w) {
             let alpha = std::mem::replace(&mut ui.alpha, p.open_t * ui.flat);
             ui.text(said, Vec2::new((rect.x + (rect.w - wide) * 0.5).round(), rect.y - ui.px(72.0)), big, TEXT, Font::Title, None);
             ui.alpha = alpha;
@@ -14800,6 +14804,35 @@ mod tests {
         assert!((span - total) * 0.5 > 308.0 && (span + total) * 0.5 < x, "and the bar sits between the list and the card: {span} {total} {x}");
         let narrow = ends(1000.0);
         assert!(narrow.0 < 740.0, "a narrow one ends it above the bar: {narrow:?}");
+    }
+
+    #[test]
+    fn a_side_card_takes_the_new_chats_place_in_a_window_too_narrow_for_both() {
+        let store = Store::default();
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let rest = |ui: &mut Ui, shell: &mut Shell, wide: f32| {
+            for _ in 0..60 {
+                ui.begin(Vec2::new(wide, 800.0), 1.0, 0.016);
+                shell.build(ui, View { store: &store, now: 0, hover: None, live: &|_| false, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                ui.end();
+            }
+        };
+        let fresh = |shell: &Shell| shell.panels.iter().any(|p| p.fresh() && !p.closing);
+        rest(&mut ui, &mut shell, 750.0);
+        assert!(fresh(&shell));
+        shell.toggle_history(&mut ui);
+        rest(&mut ui, &mut shell, 750.0);
+        assert!(!fresh(&shell) && shell.side_cell("history").is_some());
+        rest(&mut ui, &mut shell, 1600.0);
+        assert!(fresh(&shell) && shell.side_cell("history").is_some(), "both show once there is room");
+        rest(&mut ui, &mut shell, 750.0);
+        shell.toggle_history(&mut ui);
+        rest(&mut ui, &mut shell, 750.0);
+        assert!(!fresh(&shell));
+        shell.toggle_history(&mut ui);
+        rest(&mut ui, &mut shell, 750.0);
+        assert!(fresh(&shell) && !shell.panels.iter().any(|p| p.side() && !p.closing), "closing the card leaves the new chat");
     }
 
     #[test]
