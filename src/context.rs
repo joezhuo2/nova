@@ -284,7 +284,9 @@ fn news(dir: &Path, seen: &mut Seen, args: &Value, now: u64) -> String {
     let mut fresh = Vec::new();
     for (k, kind) in NEWS_ORDER.into_iter().enumerate() {
         let mut rank = 0;
-        for (i, e) in entries(dir, kind).iter().enumerate().rev() {
+        let mut all: Vec<(usize, Entry)> = entries(dir, kind).into_iter().enumerate().rev().collect();
+        all.sort_by_key(|(_, e)| Reverse(e.at));
+        for (i, e) in &all {
             let key = |e: &Entry| format!("{kind} {}", line(e));
             match seen.get(&key(e)) {
                 Some(true) => continue,
@@ -629,6 +631,9 @@ mod tests {
         for want in ["blockers#1", "failed#1", "tests#1", "facts#40", "goal#40", "decisions#41", "decisions#1 [human] Never push to main"] {
             assert!(said.contains(want), "{want} is missing: {said}");
         }
+        add(&dir, "facts", "moved here from an older chat", "high", "m", now - 90_000).unwrap();
+        let later: Value = serde_json::from_str(&news(&dir, &mut Seen::new(), &json!({"event": "SubagentStart", "agent": "b"}), now)).unwrap();
+        assert!(!later["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("facts#41"), "newest by time, not by place in the file");
         assert!(said.lines().nth(1).unwrap().starts_with("blockers#1") && said.contains("Not shown yet: "));
         _ = fs::remove_dir_all(&dir);
     }

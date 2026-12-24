@@ -14,7 +14,7 @@ impl Shell {
             let path = context::file(dir, kind);
             Entry { exists: path.is_file(), path, name: title.to_string(), kind: Kind::Level }
         });
-        let about = "Facts, failures and blockers are shared by a project's chats; your edits are saved as yours";
+        let about = "A project's chats share facts, failures and blockers; your edits are saved as yours";
         let group = Group { title: "Task memory", about, files: files.collect(), new_in: None };
         let place = format!("Task: {}", dir.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()));
         let keys = focused && p.file.as_ref().is_some_and(|f| f.focus);
