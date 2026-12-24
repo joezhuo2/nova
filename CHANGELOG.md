@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.11] - 2026-12-23
+
+- **Code card.** The `☰` menu has a **Code** group with Projects, Workflows and Memory, and two new tabs. **Source control** lists the pull requests and issues your agents worked on, sorted by time, project or number. **Worktrees** lists the extra git worktrees of your projects, with their branch, changes and chat, and opens or removes them (#382).
+- **About Nova.** The last row of the `☰` menu shows your version and system, with a button that copies both, and links to the source, releases, privacy page and licence (#383).
+- **Report a bug.** In the `☰` menu, or `/bug TITLE`: Nova shows your versions, a few settings and the end of its log, with paths, names, chat text, emails and keys taken out. **Open issue** copies that text and opens a new issue on GitHub (#384).
+
 ## [0.6.10] - 2026-12-23
 
 - **System** in the bar's `☰` menu shows how busy your computer is: rings for the processor, memory, disk and graphics, and below them what each chat, or each project, is using. Nova measures only while that card or the dashboard's System section is open (#378).
