@@ -128,6 +128,7 @@ fn own(c: &Chat, home: &Path) -> Option<PathBuf> {
         "codex" => {
             let mut files = Vec::new();
             super::import::rollouts(&home.join(".codex").join("sessions"), &mut files);
+            crate::accounts::bases("codex").iter().skip(1).for_each(|b| super::import::rollouts(&b.join("sessions"), &mut files));
             files.into_iter().find(|f| f.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.ends_with(&c.sid)))
         }
         "kiro" => super::kiro::saved(&home.join(".kiro")).into_iter().find(|s| s.0 == c.sid).map(|s| s.4),

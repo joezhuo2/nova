@@ -207,7 +207,7 @@ pub fn tools(calls: bool, computer: bool) -> Value {
     let mut all = json!([
         {
             "name": "list_targets",
-            "description": "List what you can call through Nova: Claude accounts, models (with their provider), folders, and the chats you started with their status.",
+            "description": "List what you can call through Nova: accounts and logins, models (with their provider), folders, and the chats you started with their status.",
             "inputSchema": {"type": "object", "properties": {}}
         },
         {
@@ -217,7 +217,7 @@ pub fn tools(calls: bool, computer: bool) -> Value {
                 "prompt": text("The first message for the new chat"),
                 "title": text("A short title for the chat; defaults to the prompt's start"),
                 "model": text("Model id or name from list_targets; defaults to Nova's default model"),
-                "account": text("Claude account name from list_targets; only for Claude models; defaults to Nova's account"),
+                "account": text("Account or login name from list_targets, of the same provider as the model; defaults to the one Nova uses for that provider"),
                 "folder": text("Folder from list_targets; defaults to your own folder"),
                 "mode": text("Permission mode: plan, manual, acceptEdits or auto; never more permissive than yours"),
                 "work_mode": text("Nova mode: eco (fewer tokens), feather (fewest, low effort), fast (Claude models with a fast mode), persistent (GPT-6.3 Astra, long tasks) or none; defaults to the user's choice"),

@@ -160,10 +160,6 @@ fn rollout(p: &Path) -> bool {
     jsonl(p) && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("rollout-"))
 }
 
-pub fn codex_home() -> Option<PathBuf> {
-    std::env::var_os("CODEX_HOME").map(PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".codex")))
-}
-
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
     Claude(bool),
@@ -192,6 +188,7 @@ pub fn transcripts(roots: &[PathBuf], home: Option<&Path>, chats: Option<&Path>)
     roots.iter().for_each(|r| crate::agents::import::rollouts(&r.join("sessions"), &mut rollouts));
     found.extend(rollouts.into_iter().filter(|p| rollout(p)).map(|p| (p, Kind::Codex)));
     found.extend(home.map(providers::found).unwrap_or_default());
+    found.extend(home.map(|_| crate::accounts::homes()).into_iter().flatten().flat_map(|h| providers::found(&h)));
     found.extend(chats.map(|p| (p.to_path_buf(), Kind::Chats)));
     found
 }

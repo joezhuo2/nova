@@ -64,7 +64,9 @@ pub fn reveal(path: &Path) -> io::Result<()> {
     }
 }
 
-pub fn console(line: &str, powershell: bool) -> io::Result<()> {
+pub fn console(line: &str, powershell: bool, env: &[(String, String)]) -> io::Result<()> {
+    let set: String = env.iter().map(|(k, v)| format!("{k}='{}' ", v.replace('\'', "'\\''"))).collect();
+    let line = &format!("{set}{line}");
     if powershell {
         return Err(io::Error::new(io::ErrorKind::Unsupported, "its installer runs on Windows only, so install it from its website"));
     }

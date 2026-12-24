@@ -1468,7 +1468,7 @@ impl Ui {
             let (lead, name) = lead_icon(name);
             col = col.max(self.measure(name, size, code(name)) + lead.map_or(0.0, |_| self.px(24.0)));
             if !about.is_empty() && !m.tips {
-                need = need.max(self.px(12.0) + self.measure(about, size, Font::Text));
+                need = need.max(self.px(32.0) + self.measure(about, size, Font::Text));
             }
         }
         let pin_w = if m.pins.is_empty() { 0.0 } else { self.px(24.0) };

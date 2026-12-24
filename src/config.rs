@@ -179,7 +179,9 @@ pub struct Config {
     pub append_prompt: String,
     pub add_dirs: Vec<PathBuf>,
     pub account: Option<String>,
+    pub logins: BTreeMap<String, String>,
     pub switch_on_limit: bool,
+    pub switch_login: bool,
     pub provider_order: Vec<String>,
     pub step_text: String,
     pub terminal_shell: String,
@@ -341,7 +343,9 @@ impl Default for Config {
             append_prompt: String::new(),
             add_dirs: Vec::new(),
             account: None,
+            logins: BTreeMap::new(),
             switch_on_limit: false,
+            switch_login: false,
             provider_order: Vec::new(),
             step_text: "auto".into(),
             terminal_shell: String::new(),
@@ -477,7 +481,8 @@ fn parse(text: &str) -> Config {
         c.add_dirs = list.iter().filter_map(Value::as_str).map(PathBuf::from).collect();
     }
     c.account = text_of("account");
-    c.switch_on_limit = flag("switch_on_limit", false);
+    c.logins = t.get("logins").and_then(Value::as_table).into_iter().flatten().filter(|(k, _)| crate::accounts::login(k).is_some()).filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
+    (c.switch_on_limit, c.switch_login) = (flag("switch_on_limit", false), flag("switch_login", false));
     c.provider_order = t.get("provider_order").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.providers = t.get("providers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.hidden_models = t.get("hidden_models").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
@@ -667,7 +672,11 @@ pub fn render(c: &Config) -> String {
     if let Some(a) = &c.account {
         t.insert("account".into(), Value::String(a.clone()));
     }
+    if !c.logins.is_empty() {
+        t.insert("logins".into(), Value::Table(c.logins.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()));
+    }
     t.insert("switch_on_limit".into(), Value::Boolean(c.switch_on_limit));
+    t.insert("switch_login".into(), Value::Boolean(c.switch_login));
     t.insert("provider_order".into(), Value::Array(c.provider_order.iter().cloned().map(Value::String).collect()));
     t.insert("step_text".into(), Value::String(c.step_text.clone()));
     t.insert("terminal_shell".into(), Value::String(c.terminal_shell.clone()));
@@ -1060,6 +1069,24 @@ impl Config {
             true => format!("{model}[1m]"),
             false => model.to_string(),
         }
+    }
+
+    pub fn login_of(&self, provider: &str) -> Option<&str> {
+        if provider == crate::accounts::CLAUDE { self.account.as_deref() } else { self.logins.get(provider).map(String::as_str) }
+    }
+
+    pub fn use_login(&mut self, provider: &str, name: Option<&str>) {
+        let name = name.filter(|n| *n != crate::accounts::main_name(provider)).map(str::to_string);
+        match name {
+            name if provider == crate::accounts::CLAUDE => self.account = name,
+            Some(name) => _ = self.logins.insert(provider.into(), name),
+            None => _ = self.logins.remove(provider),
+        }
+    }
+
+    pub fn login_key(&self, model: &str) -> String {
+        let provider = crate::agents::acp::provider(model).map_or(crate::accounts::CLAUDE, |p| p.0.id);
+        crate::agents::handoff::key(model, self.login_of(provider))
     }
 
     /// env.txt, then the active account's variables, for every agent Nova starts.
@@ -1665,6 +1692,9 @@ bad line
         assert!(!Config::default().estimates && !parse("").estimates && parse(&render(&Config { estimates: true, ..Config::default() })).estimates, "time estimates are off until switched on");
         assert!(!Config::default().unified_instructions && !parse("").unified_instructions, "one instructions file is off until switched on");
         (c.switch_on_limit, c.provider_order) = (true, vec!["codex".into(), "claude/Work key".into(), "claude".into()]);
+        c.switch_login = true;
+        c.use_login("codex", Some("Work"));
+        assert_eq!((c.login_key("codex:gpt-6"), c.login_key("gemini:auto"), c.login_key("claude-opus-5-5")), ("codex/Work".into(), "gemini".into(), "claude/Work key".into()));
         (c.terminal_shell, c.file_editor) = ("cmd".into(), "zed".into());
         c.voice = crate::voice::Setup { mic: "{0.0.1.00000000}.{a1}".into(), voice: "HKEY_LOCAL_MACHINE\\Voices\\DAVID".into(), rate: -3, volume: 50, pause: 2000 };
         assert_eq!(parse("reading_speed = 99\nreading_volume = -5\nspeech_pause_ms = 9000000000").voice, crate::voice::Setup { rate: 10, volume: 10, pause: 3000, ..Default::default() });

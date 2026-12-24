@@ -28,6 +28,7 @@ pub struct Launch {
     pub env: Vec<(String, String)>,
     pub modes: crate::modes::Modes,
     pub standards: String,
+    pub login: String,
 }
 
 pub struct Driver {
@@ -144,7 +145,9 @@ impl Driver {
             let thoughts = launch.args.iter().any(|a| a == "--thinking-display");
             let mcp = crate::calls::acp_servers(&launch.args);
             let early = super::compact::early(&launch.args, &launch.folder, &launch.env);
-            let (mut child, acp) = acp::spawn(p, &id, &launch.folder, (model, mode, thoughts), (launch.modes, launch.standards.clone()), launch.resume.as_deref(), mcp, early, on_line)?;
+            let login = crate::accounts::split(&launch.login).1;
+            login.iter().for_each(|n| crate::accounts::carry(n));
+            let (mut child, acp) = acp::spawn(p, &id, &launch.folder, (model, mode, thoughts), (launch.modes, launch.standards.clone()), launch.resume.as_deref(), mcp, early, crate::accounts::env(login), on_line)?;
             let (stderr, _) = keep_tail(child.stderr.take(), None);
             return Ok(Driver { id, child, stdin: None, acp: Some(acp), requests: 0, sent: Vec::new(), stderr, window: 0 });
         }

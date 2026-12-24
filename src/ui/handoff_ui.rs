@@ -2,7 +2,9 @@ use super::*;
 use crate::agents::acp::provider;
 use crate::agents::handoff::{self, Dest};
 
-const LIMIT_ROW: [&str; 2] = ["Continue on another provider when one runs out", "When a chat stops on a usage limit or the spend cap, Nova starts a new chat on the first provider below that is on, signed in and has usage left, with the chat's last messages"];
+const LIMIT_ROW: [&str; 2] = ["Continue on another provider when one runs out", "When a chat stops on a usage limit or the spend cap, Nova starts a new chat on the first provider below that is on, signed in and has usage left, with the chat's last messages. It never moves from a subscription to an API key, Bedrock or Vertex"];
+const LOGIN_ROW: [&str; 2] = ["Continue on another login when one runs out", "When a chat stops on a usage limit, Nova carries on in a new chat on the next login of the same provider that has usage left. It never moves from a subscription to an API key, Bedrock or Vertex"];
+const LOGIN: &str = "login:";
 
 pub(super) struct Fix {
     pub(super) label: String,
@@ -31,31 +33,118 @@ pub(super) fn fix_spots(ui: &mut Ui, fixes: &[Fix], room: f32) -> (Rect, Vec<Rec
 
 impl Shell {
     pub(super) fn ranking(&self) -> Vec<String> {
-        let accounts: Vec<String> = self.accounts.1.iter().map(|a| a.name.clone()).collect();
-        handoff::ranked(&self.config.provider_order, &self.config.providers, &accounts)
+        let logins: Vec<String> = self.accounts.1.iter().map(|a| a.key()).collect();
+        handoff::ranked(&self.config.provider_order, &self.config.providers, &logins)
+    }
+
+    pub(super) fn login_words(&self) -> String {
+        LOGIN_ROW.join("\t")
+    }
+
+    pub fn saved_logins(&self) -> std::collections::HashMap<String, String> {
+        self.sessions.logins()
+    }
+
+    pub fn keep_login(&mut self, store: &mut Store, id: &str, key: &str) {
+        if store.logins.insert(id.into(), key.into()).as_deref() != Some(key) {
+            self.sessions.keep_login(id, key);
+        }
+    }
+
+    pub fn look_at_logins(&mut self) {
+        *self.login_states.lock().unwrap() = crate::accounts::states();
+    }
+
+    pub(super) fn login_state(&self, key: &str) -> Option<crate::accounts::State> {
+        self.login_states.lock().unwrap().get(key).cloned()
+    }
+
+    pub fn learn_login(&mut self, key: &str, ids: &[String], whole: bool) {
+        let named = ids.iter().filter(|id| provider(id).is_some_and(|p| !p.1.is_empty())).cloned();
+        if whole {
+            self.login_models.insert(key.into(), named.collect());
+        } else if let Some(known) = self.login_models.get_mut(key).filter(|k| !k.is_empty()) {
+            known.extend(named);
+        }
+    }
+
+    pub fn knows_login(&self, key: &str) -> bool {
+        self.login_models.contains_key(key)
+    }
+
+    pub fn known_models(&self, provider: &str) -> Vec<String> {
+        self.login_models.iter().filter(|l| handoff::split(l.0).0 == provider).flat_map(|l| l.1.iter().cloned()).collect()
+    }
+
+    pub(super) fn locked_for(&self, target: Option<&Agent>, model: &str) -> Option<String> {
+        let own = target.and_then(|a| self.saved_logins().remove(&a.id));
+        self.locked_on(own.as_deref(), model)
+    }
+
+    pub(super) fn locked_on(&self, key: Option<&str>, model: &str) -> Option<String> {
+        let Some((p, _)) = provider(model).filter(|_| !crate::make::is(model)) else { return locked(model) };
+        let usual = self.default_key(p.id);
+        let key = key.filter(|k| handoff::split(k).0 == p.id).unwrap_or(&usual);
+        let plan = if key == usual {
+            locked(model)
+        } else {
+            let lacks = |plan: &String| p.id == "codex" && !crate::config::plan_allows(Some(plan), model);
+            self.login_state(key).and_then(|s| s.plan).filter(lacks).map(|plan| format!("Not on your ChatGPT {} plan", crate::config::plan_name(&plan)))
+        };
+        plan.or_else(|| self.login_models.get(key).filter(|l| !l.is_empty() && !l.contains(model)).map(|_| "Not on this login".into()))
+    }
+
+    pub fn has_spare(&self, own: &str) -> bool {
+        self.ranking().iter().any(|k| k != own && handoff::split(k).0 == handoff::split(own).0)
+    }
+
+    pub(super) fn default_key(&self, provider: &str) -> String {
+        handoff::join(provider, self.config.login_of(provider))
     }
 
     pub(super) fn limit_words(&self) -> String {
         LIMIT_ROW.join("\t")
     }
 
-    fn usable(&self, store: &Store, key: &str, now: u64) -> bool {
+    fn usable(&self, store: &Store, a: &Agent, key: &str, now: u64) -> bool {
         let out = |w: &Window| w.used >= 1.0 && w.resets_at > now;
-        match handoff::account(key) {
-            Some(a) => a != self.config.account.as_deref().unwrap_or(crate::accounts::DEFAULT) || !(store.signed_out || store.usage.is_some_and(|u| out(&u.five_hour) || out(&u.seven_day))),
-            None => self.config.providers.iter().any(|p| p == key) && self.signed_in(key) && !store.limits.get(key).is_some_and(|l| l.iter().any(|w| out(&w.1))),
-        }
+        let (p, name) = handoff::split(key);
+        let claude = p == handoff::CLAUDE;
+        let signed = match name {
+            _ if claude && key == self.default_key(p) => !store.signed_out,
+            None => claude || self.signed_in(p),
+            Some(_) => self.login_state(key).is_none_or(|s| s.signed),
+        };
+        let full = match claude {
+            true => store.usage_of(key).is_some_and(|u| out(&u.five_hour) || out(&u.seven_day)),
+            false => store.limits.get(key).is_some_and(|l| l.iter().any(|w| out(&w.1))),
+        };
+        let other = handoff::split(&self.own_key(store, a)).0 != p;
+        let stopped = || store.agents.iter().any(|x| x.id != a.id && (other || x.model == a.model) && x.limited_until.is_some_and(|u| u > now && u != u64::MAX) && self.own_key(store, x) == key);
+        (claude || self.config.providers.iter().any(|x| x == p)) && signed && !full && !stopped()
     }
 
-    pub fn own_key(&self, a: &Agent) -> String {
-        self.handoffs.key_of(&a.id).cloned().unwrap_or_else(|| handoff::key(&a.model, self.config.account.as_deref()))
+    pub fn own_key(&self, store: &Store, a: &Agent) -> String {
+        let known = store.logins.get(&a.id).filter(|_| !crate::local::is(&a.model));
+        known.cloned().unwrap_or_else(|| handoff::key(&a.model, self.config.account.as_deref().filter(|_| crate::local::claude(&a.model))))
     }
 
     pub fn continue_on(&mut self, store: &Store, a: &Agent, now: u64) -> Vec<(String, Dest)> {
         self.refresh_accounts();
-        let (ranked, tried) = (self.ranking(), self.handoffs.tried(&a.id, Some(&self.own_key(a))));
-        let ids: Vec<&str> = models().iter().filter(|m| locked(m.1).is_none()).map(|m| m.1).collect();
-        handoff::next(&ranked, &tried, |k| self.usable(store, k, now)).map(|k| (k.clone(), handoff::dest(k, &a.model, &ids, &self.config.model))).collect()
+        let own = self.own_key(store, a);
+        let (ranked, tried) = (self.ranking(), self.handoffs.tried(&a.id, Some((&own, a.limited_until.unwrap_or(u64::MAX))), now));
+        let ids = |k: &str| models().iter().filter(|m| self.locked_on(Some(k), m.1).is_none()).map(|m| m.1).collect::<Vec<_>>();
+        handoff::next(&ranked, &tried, |k| self.usable(store, a, k, now)).map(|k| (k.clone(), handoff::dest(k, &a.model, &ids(k), &self.config.model))).collect()
+    }
+
+    pub fn moves_to(&mut self, store: &Store, a: &Agent, now: u64) -> Option<(String, Dest)> {
+        let own = self.own_key(store, a);
+        let mut all = self.continue_on(store, a, now);
+        let pays = |k: &str| self.login_state(k).map_or(k.contains('/'), |s| s.pays);
+        all.retain(|(k, _)| handoff::by_itself(&own, k, pays));
+        let same = all.iter().position(|(k, _)| self.config.switch_login && handoff::split(k).0 == handoff::split(&own).0);
+        let at = same.or((self.config.switch_on_limit && !all.is_empty()).then_some(0))?;
+        Some(all.swap_remove(at))
     }
 
     pub(super) fn fixes(&mut self, ui: &Ui, store: &Store, a: &Agent, now: u64) -> Vec<Fix> {
@@ -63,7 +152,8 @@ impl Shell {
         if a.limited_until.is_some_and(|u| u > now) {
             self.refresh_providers(ui);
             for (key, to) in self.continue_on(store, a, now).into_iter().take(2) {
-                let name = handoff::label(&key);
+                let name = handoff::login_label(&key);
+                let name = if self.has_spare(&key) { name } else { handoff::label(&key) };
                 let tip = format!("Starts a new chat on {name} in this folder with this chat's last messages");
                 all.push(Fix { label: format!("Continue on {name}"), key: format!("limit-continue:{key}"), tip, to: Some(to) });
             }
@@ -81,26 +171,31 @@ impl Shell {
         if ui.hovered(shown) {
             ui.fill(shown, ui.px(ROUND), HOVER);
         }
-        let Some(key) = k.checked_sub(1).and_then(|k| ranks.get(k)) else {
-            let on = self.config.switch_on_limit;
-            ui.text_in(LIMIT_ROW[0], label, size, TEXT, Font::Text, Some(view));
+        let Some(key) = k.checked_sub(2).and_then(|k| ranks.get(k)) else {
+            let (words, id, on) = match k {
+                0 => (LOGIN_ROW, "login", &mut self.config.switch_login),
+                _ => (LIMIT_ROW, "limit", &mut self.config.switch_on_limit),
+            };
+            ui.text_in(words[0], label, size, TEXT, Font::Text, Some(view));
             let (tw, th) = (ui.px(30.0), ui.px(16.0));
             let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
             if track.within(&view) {
-                ui.switch("switch:limit", track, on, super::super::KEY);
+                ui.switch(&format!("switch:{id}"), track, *on, super::super::KEY);
             }
-            ui.hint(shown, LIMIT_ROW[1]);
+            ui.hint(shown, words[1]);
             let node = ui.access.len();
-            ui.describe("limit-switch", Role::CheckBox, LIMIT_ROW[0], shown);
-            ui.access[node].value = Some(if on { "on" } else { "off" }.into());
+            ui.describe(format!("{id}-switch"), Role::CheckBox, words[0], shown);
+            ui.access[node].value = Some(if *on { "on" } else { "off" }.into());
             if picked {
-                self.config.switch_on_limit = !on;
+                *on = !*on;
                 self.config.save();
             }
             return;
         };
-        let name = handoff::label(key);
-        ui.text_in(&format!("{k}. {name}"), Rect { x: label.x + ui.px(12.0), w: label.w - ui.px(12.0), ..label }, size, TEXT, Font::Text, Some(view));
+        let k = k - 1;
+        let name = if self.has_spare(key) { handoff::login_label(key) } else { handoff::label(key) };
+        let line = ui.fit(&format!("{k}. {name}"), size, Font::Text, label.w - ui.px(S12 + S8 + 48.0));
+        ui.text_in(&line, Rect { x: label.x + ui.px(12.0), w: label.w - ui.px(12.0), ..label }, size, TEXT, Font::Text, Some(view));
         let (side, far, mut over) = (ui.px(24.0), ui.input.mods.shift_key(), None);
         for (n, up) in [(2.0, true), (1.0, false)] {
             let zone = Rect::new(label.x + label.w - side * n, r.y + ((row - side) * 0.5).round(), side, side);
@@ -178,7 +273,10 @@ impl Shell {
     pub fn can_answer(&self, store: &Store, a: &Agent, now: u64) -> bool {
         let signed = match provider(&a.model) {
             None => !store.signed_out || crate::local::is(&a.model),
-            Some((p, _)) => self.signed_in(p.id),
+            Some((p, _)) => match self.own_key(store, a) {
+                k if k.contains('/') => self.login_state(&k).is_none_or(|s| s.signed),
+                _ => self.signed_in(p.id),
+            },
         };
         signed && !a.limited_until.is_some_and(|u| u > now)
     }
@@ -192,6 +290,8 @@ impl Shell {
         if !list.iter().any(|m| m.1 == own) {
             list.insert(0, (model_label(&own), own.clone()));
         }
+        let mine = self.own_key(store, a);
+        let logins: Vec<String> = self.ranking().into_iter().filter(|k| *k != mine && handoff::split(k).0 == handoff::split(&mine).0).collect();
         let mut groups: Vec<&str> = Vec::new();
         for m in &list {
             if !groups.contains(&name(&m.1)) {
@@ -199,11 +299,17 @@ impl Shell {
             }
         }
         let (mut items, mut ids, mut dim) = (Vec::new(), Vec::new(), Vec::new());
+        if !logins.is_empty() {
+            items.push(format!("{}Same model, another login", super::super::HEAD));
+            ids.push(String::new());
+            items.extend(logins.iter().map(|k| handoff::login_label(k)));
+            ids.extend(logins.iter().map(|k| format!("{LOGIN}{k}")));
+        }
         for g in groups {
             items.push(format!("{}{g}", super::super::HEAD));
             ids.push(String::new());
             for (label, id) in list.iter().filter(|m| name(&m.1) == g) {
-                let why = locked(id);
+                let why = self.locked_on(Some(&mine), id);
                 if why.is_some() {
                     dim.push(items.len());
                 }
@@ -237,7 +343,10 @@ impl Shell {
         match picked {
             Some(i) => {
                 menu.closing = true;
-                let to = (ids[i] != own).then(|| Dest { model: ids[i].clone(), account: None });
+                let to = match ids[i].strip_prefix(LOGIN) {
+                    Some(key) => Some(handoff::dest(key, &own, &[], &self.config.model)),
+                    None => (ids[i] != own).then(|| Dest { model: ids[i].clone(), account: None }),
+                };
                 action = self.hand_to(&id, to);
             }
             None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, anchor)) => menu.closing = true,

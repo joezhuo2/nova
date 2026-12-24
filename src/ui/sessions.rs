@@ -379,6 +379,20 @@ impl Sessions {
         self.cards["modes"].as_array().into_iter().flatten().filter_map(|m| Some((text(&m[0])?, text(&m[1])?))).collect()
     }
 
+    pub fn logins(&self) -> std::collections::HashMap<String, String> {
+        let text = |v: &Value| v.as_str().map(String::from);
+        self.cards["logins"].as_array().into_iter().flatten().filter_map(|l| Some((text(&l[0])?, text(&l[1])?))).collect()
+    }
+
+    pub fn keep_login(&mut self, id: &str, key: &str) {
+        let mut list = self.cards["logins"].as_array().cloned().unwrap_or_default();
+        list.retain(|l| l[0] != id);
+        list.push(json!([id, key]));
+        let over = list.len().saturating_sub(1000);
+        self.cards["logins"] = list.split_off(over).into();
+        save_cards(&self.cards);
+    }
+
     pub fn keep_mode(&mut self, id: &str, mode: &str) {
         let mut list = self.cards["modes"].as_array().cloned().unwrap_or_default();
         list.retain(|m| m[0] != id);

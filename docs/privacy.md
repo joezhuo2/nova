@@ -23,6 +23,16 @@
   makes one, Nova refuses everything it asks to do except use its image and
   video tools.
 - Settings live in `%APPDATA%/nova/config.toml`.
+- An extra login of Codex, opencode, Copilot, Gemini, Qwen or Grok has its own
+  folder in `%APPDATA%/nova/accounts`, where the CLI itself keeps the sign-in.
+  Nova copies your settings and instruction files for that CLI into it and links
+  folders such as skills; a key you wrote into those settings, for example for
+  an MCP server, is copied with them. Nova never copies a sign-in. It reads each
+  login's own files on this PC to see whether it is signed in, on which Codex
+  plan, and whether it is a subscription or an API key, and keeps none of the
+  tokens. For a Claude login it only checks that an account is named in that
+  login's `.claude.json`. Removing a login leaves its folder.
+- `%APPDATA%/nova/cards.json` notes which login each chat runs on.
 - The Devices tab of the Setup card reads the system, processor, memory, disk,
   graphics, uptime and Claude version of this computer and of the remotes you
   added, over the same `ssh` and `wsl.exe` your chats use, and the same kind of

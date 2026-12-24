@@ -1,4 +1,7 @@
-use std::path::PathBuf;
+use crate::agents::acp::{self, PROVIDERS, Provider};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 pub const DEFAULT: &str = "Claude subscription";
 pub const KINDS: [&str; 4] = ["Claude login", "API key", "Bedrock", "Vertex"];
@@ -15,6 +18,200 @@ pub const STORE: &str = "the system keyring";
 pub struct Account {
     pub name: String,
     pub kind: String,
+}
+
+impl Account {
+    pub fn provider(&self) -> &'static str {
+        PROVIDERS.iter().find(|p| self.kind == login_kind(p)).map_or(CLAUDE, |p| p.id)
+    }
+
+    pub fn key(&self) -> String {
+        join(self.provider(), Some(&self.name))
+    }
+}
+
+pub const CLAUDE: &str = "claude";
+
+pub struct Login {
+    id: &'static str,
+    var: &'static str,
+    dir: &'static str,
+    inside: &'static str,
+    files: &'static [&'static str],
+    folders: &'static [&'static str],
+}
+
+const LOGINS: [Login; 6] = [
+    Login { id: "codex", var: "CODEX_HOME", dir: ".codex", inside: "", files: &["config.toml", "AGENTS.md", "AGENTS.override.md", "hooks.json"], folders: &["skills", "prompts", "rules", "agents"] },
+    Login { id: "gemini", var: "GEMINI_CLI_HOME", dir: "", inside: ".gemini", files: &[SETTINGS, "GEMINI.md", "trustedFolders.json"], folders: &["skills", "commands", "extensions", "policies", "agents"] },
+    Login { id: "qwen", var: "QWEN_HOME", dir: ".qwen", inside: "", files: &[SETTINGS, "QWEN.md", "output-language.md"], folders: &["skills", "commands", "extensions", "agents"] },
+    Login { id: "copilot", var: "COPILOT_HOME", dir: ".copilot", inside: "", files: &[SETTINGS, "mcp-config.json", "copilot-instructions.md"], folders: &["skills", "agents", "instructions", "hooks", "installed-plugins"] },
+    Login { id: "grok", var: "GROK_HOME", dir: ".grok", inside: "", files: &["config.toml", "AGENTS.md"], folders: &["skills", "commands", "agents", "installed-plugins"] },
+    Login { id: "opencode", var: "XDG_DATA_HOME", dir: ".local/share", inside: "", files: &[], folders: &[] },
+];
+const SETTINGS: &str = "settings.json";
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct State {
+    pub signed: bool,
+    pub pays: bool,
+    pub plan: Option<String>,
+}
+
+pub fn join(provider: &str, account: Option<&str>) -> String {
+    match account.filter(|a| *a != main_name(provider)) {
+        Some(a) => format!("{provider}/{a}"),
+        None => provider.into(),
+    }
+}
+
+pub fn split(key: &str) -> (&str, Option<&str>) {
+    key.split_once('/').map_or((key, None), |(p, a)| (p, Some(a)))
+}
+
+pub fn main_name(provider: &str) -> String {
+    PROVIDERS.iter().find(|p| p.id == provider).map_or(DEFAULT.into(), |p| format!("{} main login", p.name))
+}
+
+pub fn login_kind(p: &Provider) -> String {
+    format!("{} login", p.name)
+}
+
+pub fn login(provider: &str) -> Option<&'static Login> {
+    LOGINS.iter().find(|l| l.id == provider)
+}
+
+pub fn find(name: &str) -> Option<(&'static str, String)> {
+    let mains = PROVIDERS.iter().filter(|p| login(p.id).is_some()).map(|p| (p.id, main_name(p.id)));
+    list().into_iter().map(|a| (a.provider(), a.name)).chain(mains).find(|a| a.1.eq_ignore_ascii_case(name))
+}
+
+pub fn exists(name: &str) -> bool {
+    file(name).is_some_and(|f| f.is_file())
+}
+
+pub fn main_base(provider: &str, home: &Path) -> Option<PathBuf> {
+    let l = login(provider)?;
+    let own = std::env::var_os(l.var).filter(|v| !v.is_empty() && std::env::home_dir().as_deref() == Some(home));
+    Some(own.map_or_else(|| home.join(l.dir), PathBuf::from))
+}
+
+pub fn base(provider: &str, name: &str) -> Option<PathBuf> {
+    let l = login(provider)?;
+    env(Some(name)).into_iter().rev().find(|(k, _)| k == l.var).map(|(_, v)| PathBuf::from(v))
+}
+
+pub fn bases(provider: &str) -> Vec<PathBuf> {
+    let extra = list().into_iter().filter(|a| a.provider() == provider).filter_map(|a| base(provider, &a.name));
+    std::env::home_dir().and_then(|h| main_base(provider, &h)).into_iter().chain(extra).collect()
+}
+
+pub fn homes() -> Vec<PathBuf> {
+    list().into_iter().filter(|a| a.provider() != CLAUDE).filter_map(|a| Some(dir()?.join(a.name))).collect()
+}
+
+pub fn carry(name: &str) {
+    let Some(a) = list().into_iter().find(|a| a.name == name) else { return };
+    let (Some(l), Some(home)) = (login(a.provider()), std::env::home_dir()) else { return };
+    if let (Some(from), Some(to)) = (main_base(l.id, &home), base(l.id, name)) {
+        share(l, &from, &to);
+    }
+}
+
+fn share(l: &Login, from: &Path, to: &Path) {
+    _ = std::fs::create_dir_all(to);
+    let (from, to) = (from.join(l.inside), to.join(l.inside));
+    if from == to || l.files.is_empty() {
+        return;
+    }
+    _ = std::fs::create_dir_all(&to);
+    let when = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    for f in l.files {
+        let (src, dst) = (from.join(f), to.join(f));
+        if when(&src).is_none_or(|s| when(&dst).is_some_and(|d| d >= s)) {
+            continue;
+        }
+        if *f == SETTINGS && matches!(l.id, "gemini" | "qwen") {
+            if let Some(kept) = keep_auth(&json(&src), &json(&dst)) {
+                _ = std::fs::write(&dst, kept);
+            }
+        } else {
+            _ = std::fs::copy(&src, &dst);
+        }
+    }
+    for d in l.folders {
+        let (src, dst) = (from.join(d), to.join(d));
+        if src.is_dir() && dst.symlink_metadata().is_err() {
+            _ = link(&src, &dst);
+        }
+    }
+}
+
+fn keep_auth(main: &Value, own: &Value) -> Option<String> {
+    let mut kept = main.clone();
+    let o = kept.as_object_mut()?;
+    match own["security"]["auth"].is_object() {
+        true => {
+            if !o.get("security").is_some_and(Value::is_object) {
+                o.insert("security".into(), serde_json::json!({}));
+            }
+            o["security"]["auth"] = own["security"]["auth"].clone();
+        }
+        false => _ = o.get_mut("security").and_then(Value::as_object_mut).map(|s| s.remove("auth")),
+    }
+    serde_json::to_string_pretty(&kept).ok()
+}
+
+pub fn json(path: &Path) -> Value {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let kept: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
+    serde_json::from_str(&kept.join("\n")).unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn link(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(src, dst)
+}
+
+#[cfg(windows)]
+fn link(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let plain = |p: &Path| p.display().to_string().replace('/', "\\");
+    let line = format!("/d /c mklink /J \"{}\" \"{}\"", plain(dst), plain(src));
+    std::process::Command::new("cmd").raw_arg(line).creation_flags(0x0800_0000).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(drop)
+}
+
+fn paid(vars: &[(String, String)]) -> bool {
+    vars.iter().any(|(k, v)| !v.is_empty() && v != "0" && (k.ends_with("_API_KEY") || k.ends_with("_AUTH_TOKEN") || k.starts_with("CLAUDE_CODE_USE_")))
+}
+
+fn state(a: &Account) -> State {
+    let vars = env(Some(&a.name));
+    let has = |k: &str| vars.iter().rev().find(|v| v.0 == k).map(|v| PathBuf::from(&v.1));
+    match PROVIDERS.iter().find(|p| p.id == a.provider()) {
+        Some(p) => base(p.id, &a.name).map_or(State::default(), |b| State { pays: paid(&vars) || acp::pays(p, &b), ..of(p, &b) }),
+        None if a.name == DEFAULT => State { signed: true, ..State::default() },
+        None if a.kind == KINDS[0] => {
+            let known = has("CLAUDE_CONFIG_DIR").and_then(|d| std::fs::read_to_string(d.join(".claude.json")).ok());
+            State { signed: known.is_some_and(|t| t.contains("\"oauthAccount\"")), pays: paid(&vars), plan: None }
+        }
+        None => State { signed: true, pays: true, plan: None },
+    }
+}
+
+fn of(p: &Provider, base: &Path) -> State {
+    State { signed: acp::signed_at(p, base), pays: acp::pays(p, base), plan: (p.id == "codex").then(|| acp::codex_plan(base)).flatten() }
+}
+
+pub fn states() -> HashMap<String, State> {
+    let home = std::env::home_dir().unwrap_or_default();
+    let mains = PROVIDERS.iter().filter_map(|p| Some((p.id.to_string(), of(p, &main_base(p.id, &home)?))));
+    let mut all: HashMap<String, State> = list().iter().map(|a| (a.key(), state(a))).chain(mains).collect();
+    let set: Vec<_> = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"].iter().filter_map(|k| Some((k.to_string(), std::env::var(k).ok()?))).chain(crate::config::launch_env()).collect();
+    if paid(&set) {
+        all.iter_mut().filter(|s| split(s.0).0 == CLAUDE).for_each(|s| s.1.pays = true);
+    }
+    all
 }
 
 fn dir() -> Option<PathBuf> {
@@ -41,6 +238,7 @@ fn kind_of(text: &str) -> String {
 /// The default subscription first, then every account file by name.
 pub fn list() -> Vec<Account> {
     let mut found: Vec<Account> = dir()
+        .filter(|_| !cfg!(test))
         .and_then(|d| std::fs::read_dir(d).ok())
         .into_iter()
         .flatten()
@@ -52,7 +250,7 @@ pub fn list() -> Vec<Account> {
             Some(Account { kind: kind_of(&std::fs::read_to_string(&path).ok()?), name })
         })
         .collect();
-    found.sort_by_key(|a| a.name.to_lowercase());
+    found.sort_by_key(|a| (PROVIDERS.iter().position(|p| p.id == a.provider()).map_or(0, |k| k + 1), a.name.to_lowercase()));
     found.insert(0, Account { name: DEFAULT.into(), kind: "Subscription".into() });
     found
 }
@@ -86,7 +284,11 @@ fn template(kind: &str, name: &str) -> Option<String> {
         "Claude login" => format!("CLAUDE_CONFIG_DIR={}\n", dir()?.join(name).display()),
         "API key" => format!("# The key is kept in {STORE} as {KEY_TARGET}{name}\n"),
         "Bedrock" => "CLAUDE_CODE_USE_BEDROCK=1\nAWS_REGION=us-east-1\nAWS_PROFILE=default\n".into(),
-        _ => "CLAUDE_CODE_USE_VERTEX=1\nCLOUD_ML_REGION=us-east5\nANTHROPIC_VERTEX_PROJECT_ID=your-project-id\n".into(),
+        "Vertex" => "CLAUDE_CODE_USE_VERTEX=1\nCLOUD_ML_REGION=us-east5\nANTHROPIC_VERTEX_PROJECT_ID=your-project-id\n".into(),
+        _ => {
+            let l = login(PROVIDERS.iter().find(|p| login_kind(p) == kind)?.id)?;
+            format!("{}={}\n", l.var, dir()?.join(name).join(l.dir).display())
+        }
     };
     Some(format!("{HEAD}{kind}\n{body}"))
 }
@@ -94,11 +296,12 @@ fn template(kind: &str, name: &str) -> Option<String> {
 /// Writes a new account file; a name already taken gets a number after it.
 pub fn create(kind: &str, name: &str) -> Result<(String, PathBuf), String> {
     let base = Some(clean(name)).filter(|n| !n.is_empty() && n != DEFAULT).unwrap_or_else(|| kind.to_string());
-    let taken: Vec<String> = list().into_iter().map(|a| a.name.to_lowercase()).collect();
+    let taken: Vec<String> = list().into_iter().map(|a| a.name).chain(PROVIDERS.iter().map(|p| main_name(p.id))).map(|n| n.to_lowercase()).collect();
     let name = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} {n}") }).find(|n| !taken.contains(&n.to_lowercase())).unwrap_or(base);
     let (Some(path), Some(text)) = (file(&name), template(kind, &name)) else { return Err(crate::config::DIR_UNSET.into()) };
     _ = path.parent().map(std::fs::create_dir_all);
     std::fs::write(&path, text).map_err(|e| format!("Could not save the account: {e}"))?;
+    carry(&name);
     Ok((name, path))
 }
 
@@ -310,6 +513,65 @@ mod tests {
         assert_eq!(kind_of("FOO=1"), "Env profile");
         assert!(template("Claude login", "Work").unwrap().contains("CLAUDE_CONFIG_DIR="));
         assert!(env(Some(DEFAULT)).is_empty() && env(None).is_empty());
+    }
+
+    #[test]
+    fn each_provider_login_gets_its_own_folder_variable_and_the_rest_have_none() {
+        let line = |id: &str| {
+            let p = PROVIDERS.iter().find(|p| p.id == id).unwrap();
+            template(&login_kind(p), "Work").map(|t| t.lines().last().unwrap().replace('\\', "/"))
+        };
+        for (id, var, end) in [("codex", "CODEX_HOME", "Work/.codex"), ("gemini", "GEMINI_CLI_HOME", "Work"), ("qwen", "QWEN_HOME", "Work/.qwen"), ("copilot", "COPILOT_HOME", "Work/.copilot"), ("grok", "GROK_HOME", "Work/.grok"), ("opencode", "XDG_DATA_HOME", "Work/.local/share")] {
+            let line = line(id).unwrap();
+            assert!(line.starts_with(&format!("{var}=")) && line.trim_end_matches('/').ends_with(end), "{line}");
+        }
+        assert_eq!((line("kiro"), line("antigravity")), (None, None), "these keep one login for the whole computer");
+        let a = |kind: &str| Account { name: "Work".into(), kind: kind.into() }.key();
+        assert_eq!((a("Codex login"), a("Claude login"), a("API key")), ("codex/Work".into(), "claude/Work".into(), "claude/Work".into()));
+        assert_eq!((join("codex", Some("Codex main login")), join(CLAUDE, Some(DEFAULT)), split("codex/Work")), ("codex".into(), "claude".into(), ("codex", Some("Work"))));
+    }
+
+    #[test]
+    fn a_new_login_takes_the_settings_and_instructions_but_never_the_sign_in() {
+        let root = std::env::temp_dir().join(format!("nova-login-share-{}", std::process::id()));
+        let (from, to) = (root.join("main"), root.join("own"));
+        std::fs::create_dir_all(from.join("skills/review")).unwrap();
+        for (f, text) in [("config.toml", "model = \"gpt-6\""), ("AGENTS.md", "Be brief."), ("auth.json", "{\"tokens\": 1}"), ("skills/review/SKILL.md", "x")] {
+            std::fs::write(from.join(f), text).unwrap();
+        }
+        let codex = login("codex").unwrap();
+        share(codex, &from, &to);
+        let read = |f: &str| std::fs::read_to_string(to.join(f)).ok();
+        assert_eq!((read("config.toml").as_deref(), read("AGENTS.md").as_deref(), read("skills/review/SKILL.md").as_deref(), read("auth.json")), (Some("model = \"gpt-6\""), Some("Be brief."), Some("x"), None));
+        let at = |p: &Path, secs: u64| std::fs::File::options().write(true).open(p).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+        std::fs::write(to.join("config.toml"), "own").unwrap();
+        (at(&from.join("config.toml"), 1000), at(&to.join("config.toml"), 2000));
+        share(codex, &from, &to);
+        assert_eq!(read("config.toml").as_deref(), Some("own"), "a change made on the login stays until the main file changes");
+        at(&from.join("config.toml"), 3000);
+        share(codex, &from, &to);
+        assert_eq!(read("config.toml").as_deref(), Some("model = \"gpt-6\""));
+        _ = std::fs::remove_dir_all(&to);
+        assert!(from.join("skills/review/SKILL.md").exists(), "removing the login folder leaves the shared skills");
+        _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_login_keeps_its_own_way_to_sign_in_when_the_settings_are_carried_over() {
+        let main = serde_json::json!({"ui": {"theme": "x"}, "security": {"auth": {"selectedType": "gemini-api-key"}, "folderTrust": true}});
+        let kept = |own: Value| serde_json::from_str::<Value>(&keep_auth(&main, &own).unwrap()).unwrap();
+        assert_eq!(kept(Value::Null), serde_json::json!({"ui": {"theme": "x"}, "security": {"folderTrust": true}}));
+        assert_eq!(kept(serde_json::json!({"security": {"auth": {"selectedType": "oauth-personal"}}}))["security"]["auth"]["selectedType"], "oauth-personal");
+        assert_eq!(keep_auth(&Value::Null, &main), None, "an unreadable file changes nothing");
+    }
+
+    #[test]
+    fn a_key_or_a_cloud_account_counts_as_pay_per_use() {
+        let vars = |k: &str, v: &str| paid(&[(k.to_string(), v.to_string())]);
+        assert!(vars("ANTHROPIC_API_KEY", "x") && vars("CLAUDE_CODE_USE_BEDROCK", "1") && vars("CLAUDE_CODE_USE_VERTEX", "1") && vars("ANTHROPIC_AUTH_TOKEN", "x"));
+        assert!(!vars("CLAUDE_CONFIG_DIR", "/w") && !vars("CODEX_HOME", "/w") && !vars("CLAUDE_CODE_USE_BEDROCK", "0"));
+        let of = |kind: &str| state(&Account { name: "nova-no-such-account".into(), kind: kind.into() }).pays;
+        assert!(of("API key") && of("Bedrock") && of("Vertex") && of("Env profile") && !of("Claude login"));
     }
 
     #[test]

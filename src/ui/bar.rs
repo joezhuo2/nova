@@ -66,6 +66,9 @@ mod standard_rows;
 mod voice_rows;
 #[path = "handoff_ui.rs"]
 mod handoff_ui;
+#[path = "login_rows.rs"]
+mod login_rows;
+pub use login_rows::provider_name;
 #[path = "rules_card.rs"]
 mod rules_card;
 #[path = "leave_card.rs"]
@@ -503,7 +506,7 @@ struct SettingRows {
     rules: Vec<standard_rows::Row>,
     items: usize,
     known: usize,
-    logins: Vec<usize>,
+    logins: Vec<login_rows::Row>,
     accounts_end: usize,
     rings_row: usize,
     switch_row: usize,
@@ -633,7 +636,8 @@ pub enum Action {
     Teleport(String),
     Handoff(String, Option<crate::agents::handoff::Dest>),
     Provider(&'static str),
-    SignIn(&'static str),
+    SignIn(&'static str, Option<String>),
+    UseLogin(&'static str, Option<String>),
     ChooseFolder,
     AddDir,
     AddRemoteFolder,
@@ -862,6 +866,8 @@ pub struct Shell {
     account_slot: Arc<Mutex<Option<(Vec<crate::accounts::Account>, Option<PathBuf>)>>>,
     clis: (f32, [bool; PROVIDERS.len()]),
     signed: (f32, Arc<Mutex<[bool; PROVIDERS.len()]>>),
+    login_states: Arc<Mutex<HashMap<String, crate::accounts::State>>>,
+    login_models: HashMap<String, HashSet<String>>,
     versions: (bool, Arc<Mutex<[(Option<String>, Option<String>); PROVIDERS.len()]>>),
     pub cli_jobs: crate::setup::Clis,
     removing: Option<(String, f32)>,
@@ -2293,6 +2299,8 @@ impl Shell {
             sample: None,
             clis: (f32::MIN, [false; PROVIDERS.len()]),
             signed: (f32::MIN, Arc::default()),
+            login_states: Arc::default(),
+            login_models: HashMap::new(),
             versions: (false, Arc::default()),
             cli_jobs: Default::default(),
             removing: None,
@@ -3459,6 +3467,7 @@ impl Shell {
     pub fn check_cli(&mut self) {
         (self.versions.0, self.clis.0) = (false, f32::MIN);
         if self.repos.demo.is_none() {
+            crate::setup::lock(&self.setup).codex = self.config.logins.get("codex").cloned();
             crate::setup::check(&self.setup, self.config.agent_env());
         }
     }
@@ -3569,7 +3578,7 @@ impl Shell {
 
     fn read_usage(&self) {
         if self.repos.demo.is_none() {
-            let roots = self.roots.iter().cloned().chain(crate::usage::codex_home()).collect();
+            let roots = self.roots.iter().cloned().chain(crate::accounts::bases("codex")).collect();
             return crate::usage::refresh(&self.history.hub, roots, std::env::home_dir(), crate::usage::cache_path());
         }
         crate::usage::show_demo(&self.history.hub);
@@ -4293,7 +4302,7 @@ impl Shell {
             if shortcut(ui, self.config.key(hotkey)) {
                 let (list, now) = (what.choices(), self.setting(what, target));
                 let at = list.iter().position(|c| c.1 == now).map_or(list.len() - 1, |i| i);
-                let next = (1..=list.len()).map(|k| (at + k) % list.len()).find(|&i| what != Pick::Model || locked(list[i].1).is_none()).unwrap_or(at);
+                let next = (1..=list.len()).map(|k| (at + k) % list.len()).find(|&i| what != Pick::Model || self.locked_for(target, list[i].1).is_none()).unwrap_or(at);
                 action = self.choose(what, list[next].1, target).or(action);
             }
         }
@@ -4391,7 +4400,8 @@ impl Shell {
         let (alpha, cursor) = (ui.alpha, ui.input.cursor);
         let mute = self.pane.as_deref().and_then(|id| v.store.get(id)).is_some_and(|a| a.cloud.is_some() || (a.parent.is_some() && crate::agents::relay::able(v.store, a).is_err()));
         self.seat_role(v.store);
-        action = self.bar(ui, (v.store.usage, &v.store.limits), v.now, (target, ran, mute), v.store.signed_out, tasks, &needs).or(action);
+        let (usage, limits, names) = self.in_use(v.store, target);
+        action = self.bar(ui, (usage, &limits, &names), v.now, (target, ran, mute), v.store.signed_out, tasks, &needs).or(action);
         self.lane = None;
         (ui.alpha, ui.input.cursor) = (alpha, cursor);
         if self.field.is_some_and(|f| f.2 > 0.5) {
@@ -4423,7 +4433,7 @@ impl Shell {
         }
         self.sessions_top |= self.sessions.open && !listed;
         let menu_keys = self.handoff_keys(ui);
-        if self.config.switch_on_limit {
+        if self.config.switch_on_limit || self.config.switch_login {
             self.refresh_providers(ui);
         }
         let over = self.sessions.rect.filter(|_| self.sessions_top);
@@ -4970,12 +4980,13 @@ impl Shell {
             }
         }
         if ui.time - self.signed.0 > RECHECK_SECS * 4.0 && self.repos.demo.is_none() && !cfg!(test) {
-            let (out, installed, home) = (self.signed.1.clone(), self.clis.1, std::env::home_dir());
+            let (out, installed, home, states) = (self.signed.1.clone(), self.clis.1, std::env::home_dir(), self.login_states.clone());
             self.signed.0 = ui.time;
             std::thread::spawn(move || {
                 let signed: [bool; PROVIDERS.len()] = std::array::from_fn(|k| installed[k] && home.as_deref().is_some_and(|h| crate::agents::acp::signed_in(&PROVIDERS[k], h)));
                 crate::workflows::signed(PROVIDERS.iter().zip(signed).filter(|p| !p.1).map(|p| p.0.id).collect());
                 *out.lock().unwrap() = signed;
+                *states.lock().unwrap() = crate::accounts::states();
             });
         }
         if !self.versions.0 && self.repos.demo.is_none() && !cfg!(test) {
@@ -5236,7 +5247,7 @@ impl Shell {
             Some(Do::Get(id)) if !demo => return Some(Action::Provider(id)),
             Some(Do::Update(id)) if !demo => self.update_cli(id),
             Some(Do::UpdateAll) if !demo => all.into_iter().for_each(|id| self.update_cli(id)),
-            Some(Do::SignIn(id)) if !demo => return Some(Action::SignIn(id)),
+            Some(Do::SignIn(id)) if !demo => return Some(Action::SignIn(id, None)),
             Some(Do::Plan(url)) => self.plan_page(url),
             Some(Do::Open) if !demo => _ = s.url.as_deref().map(crate::platform::browse),
             Some(Do::Paste) if p.adding.is_none() => {
@@ -7062,8 +7073,9 @@ impl Shell {
                 other => {
                     let now = self.setting(other, target);
                     let now = now.trim_end_matches("[1m]");
-                    menu.locked = other.choices().iter().enumerate().filter(|(_, c)| other == Pick::Model && locked(c.1).is_some()).map(|(i, _)| other.row(i)).collect();
-                    let mut rows: Vec<String> = other.choices().iter().map(|c| format!("{}{}{}{}", c.0, if c.1 == "max" { format!(" {MAX_WARNING}") } else { String::new() }, if c.1 == now { format!(" {CHECK}") } else { String::new() }, locked(c.1).filter(|_| other == Pick::Model).map_or(String::new(), |why| format!("\t{why}")))).collect();
+                    let whys: Vec<Option<String>> = other.choices().iter().map(|c| self.locked_for(target, c.1).filter(|_| other == Pick::Model)).collect();
+                    menu.locked = whys.iter().enumerate().filter(|w| w.1.is_some()).map(|(i, _)| other.row(i)).collect();
+                    let mut rows: Vec<String> = other.choices().iter().zip(whys).map(|(c, why)| format!("{}{}{}{}", c.0, if c.1 == "max" { format!(" {MAX_WARNING}") } else { String::new() }, if c.1 == now { format!(" {CHECK}") } else { String::new() }, why.map_or(String::new(), |why| format!("\t{why}")))).collect();
                     if let Some(m) = other.makers() {
                         rows.insert(m, format!("{}{}", super::HEAD, crate::make::HEAD));
                     }
@@ -7240,7 +7252,7 @@ impl Shell {
         action
     }
 
-    fn bar(&mut self, ui: &mut Ui, (usage, limits): (Option<Usage>, &BTreeMap<String, Limits>), now: u64, (target, ran, mute): (Option<&Agent>, Option<(String, String)>, bool), signed_out: bool, tasks: usize, needs: &[(String, String)]) -> Option<Action> {
+    fn bar(&mut self, ui: &mut Ui, (usage, limits, names): (Option<Usage>, &BTreeMap<String, Limits>, &BTreeMap<String, String>), now: u64, (target, ran, mute): (Option<&Agent>, Option<(String, String)>, bool), signed_out: bool, tasks: usize, needs: &[(String, String)]) -> Option<Action> {
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(ROW_HEAD), ui.px(S8), ui.px(S4));
         let usage = usage.map(|mut u| {
             (u.five_hour.used, u.seven_day.used) = (ui.count("ring:5h", u.five_hour.used), ui.count("ring:7d", u.seven_day.used));
@@ -7252,7 +7264,8 @@ impl Shell {
             windows.iter_mut().for_each(|w| w.1.used = ui.count(&format!("ring:{id}:{}", w.0), w.1.used));
         }
         let limits = &limits;
-        let sets = ring_sets(&self.config.providers, usage, limits, now);
+        let mut sets = ring_sets(&self.config.providers, usage, limits, now);
+        login_rows::name_sets(&mut sets, names);
         let cycle = self.config.usage_rings == "cycle" && sets.len() > 1;
         let shown = sets.iter().position(|s| s.0 == self.config.rings_shown).unwrap_or(0);
         let drawn = if cycle { &sets[shown..=shown] } else { &sets[..] };
@@ -9433,13 +9446,13 @@ impl Shell {
         let rules = self.standard_rows();
         let items = limits + 6 + away.len() + rules.len();
         self.refresh_accounts();
-        let known = self.accounts.1.len();
+        let known = self.accounts.1.iter().filter(|a| a.provider() == crate::accounts::CLAUDE).count();
         self.refresh_providers(ui);
-        let logins: Vec<usize> = (0..PROVIDERS.len()).filter(|&k| self.clis.1[k]).collect();
-        let accounts_end = items + known + ACCOUNT_ADDS.len() + logins.len() + 1;
+        let logins = self.login_rows(known);
+        let accounts_end = items + known + ACCOUNT_ADDS.len() + logins.len();
         let rings_row = accounts_end + PROVIDERS.len();
         let (switch_row, ranks) = (rings_row + 1, self.ranking());
-        let (models_at, model_rows) = (switch_row + 1 + ranks.len(), self.config.model_rows());
+        let (models_at, model_rows) = (switch_row + 2 + ranks.len(), self.config.model_rows());
         let servers_at = models_at + model_rows.len();
         let servers = servers_at..=servers_at + crate::local::all(&self.config.servers).len();
         let bar_rows = [TrayEvent::UsageNumbers, TrayEvent::UsageLetters].map(toggle_at);
@@ -9472,6 +9485,9 @@ impl Shell {
                 let name = ui.inputs[p.input].text();
                 p.adding = None;
                 ui.set_input(p.input, "");
+                if let Some(k) = j.checked_sub(login_rows::ADD) {
+                    return self.add_login(k, &name);
+                }
                 match crate::accounts::KINDS.get(j).map(|kind| crate::accounts::create(kind, &name)) {
                     None => self.add_server(&name),
                     Some(Ok((name, path))) => {
@@ -9538,7 +9554,7 @@ impl Shell {
         };
         let over_picker = self.picker.as_ref().is_some_and(|k| ui.input.cursor.is_some_and(|c| k.rect.contains(c)));
         let (name_h, apart) = (ui.px(S24), ui.px(S16));
-        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits, limits + 6 + away.len()], [accounts_end, rings_row, switch_row, models_at, servers_at]).filter(|_| !searching)).collect();
+        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits, limits + 6 + away.len()], [accounts_end, rings_row, switch_row, models_at, servers_at]).or_else(|| if i == items && logins.len() > 1 { Some("Claude") } else { self.login_head(&logins, i.checked_sub(items + known + ACCOUNT_ADDS.len())?) }).filter(|_| !searching)).collect();
         let mut tall = 0.0;
         let head_h: Vec<f32> = heads.iter().enumerate().map(|(k, h)| h.map_or(0.0, |_| name_h + if k > 0 { apart } else { 0.0 })).collect();
         let tops: Vec<f32> = head_h.iter().map(|h| (tall += h + row, tall - row).1).collect();
@@ -9906,47 +9922,22 @@ impl Shell {
                 if ui.hovered(shown) || k.checked_sub(known).is_some_and(|j| p.adding == Some(j)) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
-                if let Some(a) = self.accounts.1.get(k).cloned() {
-                    let removable = k > 0;
+                if let Some(a) = self.accounts.1.get(k).filter(|_| k < known).cloned() {
                     let current = self.config.account.as_deref().filter(|n| self.accounts.1.iter().any(|x| x.name == *n)).unwrap_or(crate::accounts::DEFAULT);
                     let active = current == a.name;
-                    let cross = Rect::new(label.x + label.w - ui.px(24.0), r.y, ui.px(24.0), row);
-                    let confirm = self.removing.as_ref().is_some_and(|(n, t)| *n == a.name && ui.time - t < CONFIRM_SECS);
-                    if confirm {
-                        ui.text_in(&format!("Click × again to remove {}", a.name), label, size, RED, Font::Text, Some(view));
-                    } else {
-                        let w = ui.text_in(&a.name, label, size, TEXT, Font::Text, Some(view));
-                        if active {
-                            ui.text_in(CHECK, Rect { x: label.x + w + ui.px(8.0), ..label }, small, TEXT, Font::Icon, Some(view));
+                    let login = active && (a.kind == "Subscription" || a.kind == crate::accounts::KINDS[0]);
+                    let chip = crate::setup::lock(&self.setup).plan.clone().filter(|_| login).map_or(a.kind.clone(), |p| format!("Claude {}", crate::config::plan_name(&p)));
+                    let line = login_rows::Line { name: &a.name, chip: &chip, sign: None, active, removable: k > 0, whose: "agents" };
+                    match self.account_row(ui, line, item_key(i, color_rows.len()), (label, r, view), (hit, picked)) {
+                        login_rows::Did::Remove => {
+                            crate::accounts::remove(&a.name);
+                            if active {
+                                self.use_account(None);
+                            }
+                            self.accounts.0 = true;
                         }
-                        let right = label.x + label.w - if removable { ui.px(S32) } else { 0.0 };
-                        let login = active && (a.kind == "Subscription" || a.kind == crate::accounts::KINDS[0]);
-                        let chip = crate::setup::lock(&self.setup).plan.clone().filter(|_| login).map_or(a.kind.clone(), |p| format!("Claude {}", crate::config::plan_name(&p)));
-                        let cw = ui.measure(&chip, small, Font::Text) + ui.px(16.0);
-                        let key = Rect::new(right - cw, r.y + ui.px(S4), cw, row - ui.px(S8));
-                        ui.fill(key.intersect(&view), ui.px(ROUND), super::KEY);
-                        ui.text_in(&chip, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
-                    }
-                    let on_cross = removable && ui.hovered(cross);
-                    if removable {
-                        let w = ui.measure(CROSS, small, Font::Icon);
-                        ui.text_in(CROSS, Rect { x: cross.x + (cross.w - w) * 0.5, ..cross }, small, if confirm || on_cross { RED } else { DIM }, Font::Icon, Some(view));
-                    }
-                    let tip = if on_cross { "Remove this account" } else if active { "New agents use this account" } else { "Click to use this account for new agents" };
-                    ui.hint(shown, tip);
-                    ui.describe(item_key(i, color_rows.len()), Role::RadioButton, format!("{}, {}", a.name, a.kind), shown);
-                    ui.access[node].value = Some(if active { "in use" } else { "not in use" }.into());
-                    if hit && on_cross && confirm {
-                        crate::accounts::remove(&a.name);
-                        self.removing = None;
-                        if active {
-                            self.use_account(None);
-                        }
-                        self.accounts.0 = true;
-                    } else if hit && on_cross {
-                        self.removing = Some((a.name.clone(), ui.time));
-                    } else if picked && !active {
-                        self.use_account(Some(a.name.clone()));
+                        login_rows::Did::Use => self.use_account(Some(a.name.clone())),
+                        _ => {}
                     }
                 } else if let Some(&(text, tip)) = ACCOUNT_ADDS.get(k - known) {
                     let j = k - known;
@@ -9981,31 +9972,8 @@ impl Shell {
                             ui.set_input(p.input, "");
                         }
                     }
-                } else if let Some(&j) = logins.get(k - known - ACCOUNT_ADDS.len()) {
-                    let provider = &PROVIDERS[j];
-                    let text = format!("Sign in to {}…", provider.name);
-                    let line = std::iter::once(provider.cmd).chain(provider.login.iter().copied()).collect::<Vec<_>>().join(" ");
-                    let w = ui.text_in(&text, label, size, TEXT, Font::Text, Some(view));
-                    let signed = self.signed.1.lock().unwrap()[j];
-                    let plan = crate::setup::lock(&self.setup).codex_plan.clone().filter(|_| provider.id == "codex").map(|p| crate::config::plan_name(&p));
-                    let state = plan.clone().unwrap_or_else(|| "Signed in".into());
-                    if signed {
-                        ui.text_in(&state, Rect { x: label.x + w + ui.px(S12), w: (label.w - w - ui.px(S12)).max(0.0), ..label }, small, DIM, Font::Text, Some(view));
-                    }
-                    ui.hint(shown, &if provider.login.is_empty() { format!("Opens {line} in a console window, where it asks you to sign in") } else { format!("Opens {line} in a console window") });
-                    ui.describe(format!("signin:{}", provider.id), Role::Button, text.trim_end_matches('…'), shown);
-                    ui.access[node].value = signed.then(|| plan.map_or("signed in".into(), |p| format!("signed in, {p} plan")));
-                    if picked {
-                        action = Some(Action::SignIn(provider.id));
-                    }
-                } else {
-                    ui.text_in("Open the accounts folder…", label, size, TEXT, Font::Text, Some(view));
-                    ui.hint(shown, "Each account is a .env file of variables: edit one to change it");
-                    ui.describe(item_key(i, color_rows.len()), Role::Button, "Open the accounts folder", shown);
-                    if let Some(dir) = crate::accounts::folder().filter(|_| picked) {
-                        _ = std::fs::create_dir_all(&dir);
-                        _ = crate::platform::open(&dir);
-                    }
+                } else if let Some(&at) = logins.get(k - known - ACCOUNT_ADDS.len()) {
+                    action = self.login_row(ui, p, at, (i, label, r, view), (focused, hit, picked)).or(action);
                 }
             } else if i >= launch {
                 let k = i - launch;
@@ -10361,10 +10329,10 @@ impl Shell {
         self.picker = Some(k);
     }
 
-    fn setting_words(&self, i: usize, [colors, launch, items]: [usize; 3], color_rows: &[(String, String)], logins: &[usize], models: &[(String, String, bool)]) -> String {
+    fn setting_words(&self, i: usize, [colors, launch, items]: [usize; 3], color_rows: &[(String, String)], logins: &[login_rows::Row], models: &[(String, String, bool)]) -> String {
         let k = i.saturating_sub(launch);
         let dirs = self.config.add_dirs.len();
-        let known = self.accounts.1.len();
+        let known = self.accounts.1.iter().filter(|a| a.provider() == crate::accounts::CLAUDE).count();
         let adds = known + ACCOUNT_ADDS.len();
         let voice = colors - voice_rows::ROWS.len();
         match HOTKEYS.get(i) {
@@ -10405,13 +10373,13 @@ impl Shell {
             None => match i - items {
                 a if a < known => format!("{}\t{}", self.accounts.1[a].name, self.accounts.1[a].kind),
                 a if a < adds => format!("{}\t{}", ACCOUNT_ADDS[a - known].0, ACCOUNT_ADDS[a - known].1),
-                a if a < adds + logins.len() => format!("Sign in to {}\tlogin account", PROVIDERS[logins[a - adds]].name),
-                a if a == adds + logins.len() => "Open the accounts folder".into(),
+                a if a < adds + logins.len() => self.login_row_words(logins[a - adds]),
                 a => {
-                    let (j, ranks) = (a - adds - logins.len() - 1, self.ranking());
-                    match (PROVIDERS.get(j), j.checked_sub(PROVIDERS.len() + 2)) {
+                    let (j, ranks) = (a - adds - logins.len(), self.ranking());
+                    match (PROVIDERS.get(j), j.checked_sub(PROVIDERS.len() + 3)) {
                         (Some(p), _) => format!("{}\tprovider models", p.name),
                         _ if j == PROVIDERS.len() => format!("{}\t{} usage {}", RINGS_ROW[0], RINGS_ROW[1], RINGS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
+                        _ if j == PROVIDERS.len() + 1 => self.login_words(),
                         (None, None) => self.limit_words(),
                         (None, Some(k)) => match ranks.get(k) {
                             Some(key) => format!("Continue on {}\tprovider order when one runs out", crate::agents::handoff::label(key)),
@@ -13365,7 +13333,7 @@ mod tests {
         click(&mut ui, &mut shell, "setup-provider:codex-button");
         assert_eq!(shell.notice.take().as_deref(), Some("The demo changes nothing"));
         let demo = shell.repos.demo.take();
-        assert!(matches!(click(&mut ui, &mut shell, "setup-provider:codex-button"), Some(Action::SignIn("codex"))));
+        assert!(matches!(click(&mut ui, &mut shell, "setup-provider:codex-button"), Some(Action::SignIn("codex", None))));
         assert!(matches!(click(&mut ui, &mut shell, "setup-provider:kiro-button"), Some(Action::Provider("kiro"))));
         *shell.signed.1.lock().unwrap() = std::array::from_fn(|k| PROVIDERS[k].id == "codex");
         settle(&mut ui, &mut shell);
@@ -13998,7 +13966,100 @@ mod tests {
         shell.signed.1.lock().unwrap()[0] = true;
         frame(&mut ui, &mut shell, Vec::new());
         assert_eq!(node(&ui, "signin:codex").1.as_deref(), Some("signed in"));
-        assert!(matches!(click(&mut ui, &mut shell, "signin:codex"), Some(Action::SignIn("codex"))));
+        assert!(matches!(click(&mut ui, &mut shell, "signin:codex"), Some(Action::SignIn("codex", None))));
+    }
+
+    #[test]
+    fn accounts_settings_groups_each_providers_logins_picks_one_and_asks_before_removing() {
+        use crate::accounts::{Account, State};
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { providers: vec!["codex".into()], ..Config::default() });
+        let long = "A login with a very long name that would never fit beside its plan and its remove button";
+        let extra = |n: &str| Account { name: n.into(), kind: "Codex login".into() };
+        let settle = |ui: &mut Ui, shell: &mut Shell| {
+            for _ in 0..12 {
+                shell.accounts = (false, vec![Account { name: crate::accounts::DEFAULT.into(), kind: "Subscription".into() }, extra(long), extra("Work")]);
+                shell.clis = (ui.time, PROVIDERS.each_ref().map(|p| p.id == "codex" || p.id == "kiro"));
+                frame(ui, shell, Vec::new());
+            }
+        };
+        shell.login_states.lock().unwrap().insert("codex/Work".into(), State { signed: true, pays: false, plan: Some("plus".into()) });
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
+        settle(&mut ui, &mut shell);
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+5".into())]);
+        settle(&mut ui, &mut shell);
+        let value = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).unwrap_or_else(|| panic!("{key} is not on screen")).value.clone();
+        let rows = shell.login_rows(1);
+        assert_eq!((rows.len(), shell.login_head(&rows, 5)), (6, Some("One login only")), "Kiro has no way to keep a second login");
+        for head in ["heading:Claude", "heading:Codex"] {
+            assert!(ui.access.iter().any(|a| a.key == head), "{head}");
+        }
+        assert_eq!((value(&ui, "login:codex").as_deref(), value(&ui, "login:codex/Work").as_deref()), (Some("in use"), Some("not in use")));
+        assert_eq!((value(&ui, "signin:codex/Work").as_deref(), value(&ui, &format!("signin:codex/{long}"))), (Some("signed in, plus plan"), None));
+        assert!(matches!(click(&mut ui, &mut shell, "signin:codex/Work"), Some(Action::SignIn("codex", Some(n))) if n == "Work"));
+        settle(&mut ui, &mut shell);
+        let r = ui.access.iter().find(|a| a.key == "login:codex/Work").unwrap().rect;
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + ui.px(40.0), r.y + r.h * 0.5)), true);
+        let action = frame(&mut ui, &mut shell, Vec::new());
+        assert!(matches!(action, Some(Action::UseLogin("codex", Some(n))) if n == "Work"));
+        shell.use_login("codex", Some("Work".into()));
+        settle(&mut ui, &mut shell);
+        assert_eq!((value(&ui, "login:codex/Work").as_deref(), shell.config.login_key("codex:gpt-6").as_str()), (Some("in use"), "codex/Work"));
+        assert_eq!(shell.ranking(), ["claude".to_string(), "codex".into(), format!("codex/{long}"), "codex/Work".into()]);
+    }
+
+    #[test]
+    fn a_chat_on_another_login_is_offered_the_models_of_that_login() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { providers: vec!["codex".into()], ..Config::default() });
+        let ids = |l: &[&str]| l.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+        shell.learn_login("codex", &ids(&["codex:gpt-6"]), true);
+        assert_eq!(shell.locked_on(Some("codex/Work"), "codex:gpt-6"), None, "nothing is locked before the login's models are known");
+        shell.learn_login("codex/Work", &ids(&["codex:gpt-6", "codex:gpt-6-pro"]), true);
+        shell.learn_login("copilot/Work", &ids(&["copilot:"]), true);
+        assert_eq!(shell.locked_on(Some("codex/Work"), "codex:gpt-6-pro"), None);
+        assert_eq!(shell.locked_on(None, "codex:gpt-6-pro").as_deref(), Some("Not on this login"));
+        assert_eq!(shell.locked_on(Some("copilot/Work"), "copilot:gpt-6"), None, "a CLI that lists no models locks none");
+        assert_eq!(shell.known_models("codex").len(), 3);
+    }
+
+    #[test]
+    fn a_used_up_login_moves_the_chat_to_the_next_free_one_and_leaves_the_others_alone() {
+        use crate::accounts::{Account, State};
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { providers: vec!["codex".into()], switch_login: true, ..Config::default() });
+        let kinds = [(crate::accounts::DEFAULT, "Subscription"), ("Home", "Claude login"), ("Key", "API key"), ("Spare", "Codex login"), ("Work", "Codex login")];
+        shell.accounts = (false, kinds.map(|(n, k)| Account { name: n.into(), kind: k.into() }).to_vec());
+        for (key, pays) in [("claude", false), ("claude/Home", false), ("claude/Key", true), ("codex", false), ("codex/Spare", true), ("codex/Work", false)] {
+            shell.login_states.lock().unwrap().insert(key.into(), State { signed: true, pays, plan: None });
+        }
+        let mut store = Store::default();
+        let full = |at| vec![("5h".to_string(), Window { used: 1.0, resets_at: at })];
+        for (id, model, key) in [("a", "codex:gpt-6", "codex"), ("b", "claude-opus-5-5", "claude")] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: model.into(), mode: String::new() });
+            store.logins.insert(id.into(), key.into());
+            store.apply(id, AgentEvent::Limited(Some(900)));
+        }
+        store.limits.insert("codex".into(), full(900));
+        let next = |shell: &mut Shell, store: &Store, id: &str| shell.moves_to(store, store.get(id).unwrap(), 100);
+        let (key, to) = next(&mut shell, &store, "a").unwrap();
+        assert_eq!((key.as_str(), to.model.as_str(), to.account.as_deref()), ("codex/Work", "codex:gpt-6", Some("Work")), "the API key login is passed over");
+        assert_eq!(next(&mut shell, &store, "b").unwrap().0, "claude/Home");
+        let shown = shell.in_use(&store, store.get("a")).1;
+        shell.config.use_login("codex", Some("Work"));
+        assert_eq!((shown["codex"][0].1.used, shell.in_use(&store, None).1.get("codex")), (1.0, None), "the rings follow the login in use");
+        store.limits.insert("codex/Work".into(), full(900));
+        assert!(next(&mut shell, &store, "a").is_none(), "every login is used up, so the chat stops");
+        let logged = |store: &mut Store, id: &str, used: f64| store.apply(id, AgentEvent::Windows(Window { used, resets_at: 900 }, Window { used: 0.1, resets_at: 900 }));
+        store.apply("c", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "claude-opus-5-5".into(), mode: String::new() });
+        store.logins.insert("c".into(), "claude/Home".into());
+        logged(&mut store, "c", 1.0);
+        logged(&mut store, "b", 0.2);
+        assert_eq!((store.usage_of("claude").unwrap().five_hour.used, store.usage_of("claude/Home").unwrap().five_hour.used), (0.2, 1.0));
+        assert!(next(&mut shell, &store, "b").is_none(), "only the API key is left, and Nova never takes that by itself");
+        shell.config.switch_login = false;
+        store.limits.clear();
+        assert!(next(&mut shell, &store, "a").is_none(), "off, nothing moves");
     }
 
     #[test]
