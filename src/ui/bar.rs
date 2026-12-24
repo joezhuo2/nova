@@ -876,6 +876,7 @@ pub struct Shell {
     clis: (f32, [bool; PROVIDERS.len()]),
     signed: (f32, Arc<Mutex<[bool; PROVIDERS.len()]>>),
     login_states: Arc<Mutex<HashMap<String, crate::accounts::State>>>,
+    folds: std::collections::HashSet<u64>,
     login_models: HashMap<String, HashSet<String>>,
     versions: (bool, Arc<Mutex<[(Option<String>, Option<String>); PROVIDERS.len()]>>),
     pub cli_jobs: crate::setup::Clis,
@@ -1103,7 +1104,6 @@ struct Panel {
     beam: f32,
     recall: Option<usize>,
     search: String,
-    thoughts: std::collections::HashSet<u64>,
     copied: Option<(u64, f32)>,
     images: Vec<PathBuf>,
     strip: Scroll,
@@ -2033,6 +2033,22 @@ fn current_step(a: &Agent, kind: &str) -> Option<String> {
     Some(text.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty())
 }
 
+pub(super) fn row_name(ui: &mut Ui, name: &str, label: Rect, until: f32, color: [u8; 4], view: Rect) -> f32 {
+    let (size, right) = (ui.px(14.0), (until - ui.px(S12)).min(label.x + label.w));
+    let words = ui.fit(name, size, Font::Text, (right - label.x).max(0.0));
+    if words != name {
+        ui.hint(label.intersect(&view), name);
+    }
+    ui.text_in(&words, label, size, color, Font::Text, Some(view))
+}
+
+pub(super) fn row_note(ui: &mut Ui, note: &str, after: f32, until: f32, label: Rect, view: Rect) {
+    let (x, small) = (label.x + after + ui.px(S8), ui.px(12.0));
+    if x + ui.measure(note, small, Font::Text) + ui.px(S12) <= until {
+        ui.text_in(note, Rect { x, ..label }, small, DIM, Font::Text, Some(view));
+    }
+}
+
 fn choice_chip(ui: &mut Ui, value: &str, label: Rect, r: Rect, view: Rect) -> Rect {
     let small = ui.px(12.0);
     let cw = ui.measure(value, small, Font::Text) + ui.px(S8 * 3.0 + 10.0);
@@ -2334,6 +2350,7 @@ impl Shell {
             clis: (f32::MIN, [false; PROVIDERS.len()]),
             signed: (f32::MIN, Arc::default()),
             login_states: Arc::default(),
+            folds: Default::default(),
             login_models: HashMap::new(),
             versions: (false, Arc::default()),
             cli_jobs: Default::default(),
@@ -8309,7 +8326,7 @@ impl Shell {
                 } else if let Some(dir) = task.as_deref().filter(|_| on_task) {
                     self.context_tab(ui, p, dir, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused);
                 } else if p.tab == inspect::TEAM_TAB + task.is_some() as usize {
-                    if let Some(id) = inspect::team(ui, a, &v.store.agents, v.now, &mut p.scroll, &mut p.thoughts, view, slide * ui.px(28.0)) {
+                    if let Some(id) = inspect::team(ui, a, &v.store.agents, v.now, &mut p.scroll, &mut self.folds, view, slide * ui.px(28.0)) {
                         action = Some(Action::Open(id));
                     }
                 } else if p.tab == 2 && p.file.is_some() {
@@ -8350,7 +8367,7 @@ impl Shell {
                     ui.quoting.now = ui.quoting.on && focused && shortcut(ui, self.config.key("quote"));
                     ui.quoting.key = self.config.key("quote").to_string();
                     p.scroll.target += ui.px(-self.apps.wheels.remove(&a.id).unwrap_or(0.0));
-                    let picked = inspect::history(ui, a, &touched, p.tab, merged, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
+                    let picked = inspect::history(ui, a, &touched, p.tab, merged, v.now, &mut p.scroll, &mut self.folds, &mut p.copied, view, slide * ui.px(28.0), mark);
                     if std::mem::take(&mut ui.quoting.now) {
                         (self.notice_ok, self.notice) = (false, Some("Select text in one of the agent's messages first".into()));
                     }
@@ -9683,12 +9700,12 @@ impl Shell {
                 if let Some(f) = self.flash.filter(|f| f.0 == id) {
                     ui.fill(shown, ui.px(ROUND), veil(super::MARKED, super::MARKED[3] * f.1));
                 }
-                ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                 let cap = if capturing { "Press keys" } else { chord.as_str() };
                 let cw = ui.measure(cap, small, Font::Text) + ui.px(16.0);
                 let key = Rect::new(label.x + label.w - cw, r.y + ui.px(S4), cw, row - ui.px(S8));
                 ui.fill(key.intersect(&view), ui.px(ROUND), super::KEY);
                 ui.text_in(cap, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
+                row_name(ui, name, label, key.x, TEXT, view);
                 if !capturing {
                     ui.hint(shown, "Click, then press the new keys");
                 }
@@ -9702,7 +9719,7 @@ impl Shell {
                 if changed && ui.hovered(shown) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
-                ui.text_in("Restore default hotkeys", label, size, if changed { TEXT } else { DIM }, Font::Text, Some(view));
+                row_name(ui, "Restore default hotkeys", label, f32::INFINITY, if changed { TEXT } else { DIM }, view);
                 ui.describe(item_key(i, color_rows.len()), Role::Button, if changed { "Restore default hotkeys" } else { "Hotkeys are at their defaults" }, shown);
                 if picked && changed {
                     self.config.hotkeys.clear();
@@ -9716,14 +9733,25 @@ impl Shell {
                 if ui.hovered(shown) || p.typing == Some(i) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
-                let named = ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
+                let said = if hours { self.config.quiet_hours.clone() } else { self.config.append_prompt.clone() };
+                let value = match (words && !said.is_empty(), n) {
+                    (true, _) => ui.fit(&said, small, Font::Text, label.w * 0.5),
+                    (false, 0.0) => zero.to_string(),
+                    (false, n) => format!("{n}{unit}"),
+                };
+                let w = match p.typing == Some(i) {
+                    true if hours => ui.px(110.0),
+                    true if words => (label.w * 0.62).round(),
+                    true => ui.px(84.0),
+                    false => ui.measure(&value, small, Font::Text) + ui.px(16.0),
+                };
+                let key = Rect::new(label.x + label.w - w, r.y + ui.px(S4), w, row - ui.px(S8));
+                let named = row_name(ui, name, label, key.x, TEXT, view);
                 if i == zoom_row && !self.console() {
-                    ui.text_in(CONSOLE_ONLY, Rect { x: label.x + named + ui.px(8.0), ..label }, small, DIM, Font::Text, Some(view));
+                    row_note(ui, CONSOLE_ONLY, named, key.x, label, view);
                 }
                 if p.typing == Some(i) {
                     let enter = focused && ui.key(NamedKey::Enter);
-                    let w = if hours { ui.px(110.0) } else if words { (label.w * 0.62).round() } else { ui.px(84.0) };
-                    let key = Rect::new(label.x + label.w - w, r.y + ui.px(S4), w, row - ui.px(S8));
                     ui.fill(key.intersect(&view), ui.px(ROUND), super::KEY);
                     let h = (small * LINE).round();
                     let field = Rect::new(key.x + ui.px(8.0), key.y + ((key.h - h) * 0.5).round(), w - ui.px(16.0), h);
@@ -9746,11 +9774,11 @@ impl Shell {
                         p.typing = None;
                     } else if enter && hours && !digits.trim().is_empty() && crate::toast::hours(&digits).is_none() {
                         (self.notice_ok, self.notice) = (false, Some("Type quiet hours like 22-7 or 22:30-07:00".into()));
-                    } else if enter && target && crate::standards::target(&digits).is_none() {
+                    } else if enter && target && crate::standards::target(&digits, which == 9).is_none() {
                         (self.notice_ok, self.notice) = (false, Some("Type a number like 2 or 0.3".into()));
                     } else if enter {
                         let n = digits.parse().unwrap_or(0);
-                        let aim = crate::standards::target(&digits).unwrap_or(0.0);
+                        let aim = crate::standards::target(&digits, which == 9).unwrap_or(0.0);
                         match which {
                             0 => {
                                 self.config.fade_minutes = n;
@@ -9780,14 +9808,6 @@ impl Shell {
                         ui.set_input(p.input, "");
                     }
                 } else {
-                    let said = if hours { self.config.quiet_hours.clone() } else { self.config.append_prompt.clone() };
-                    let value = match (words && !said.is_empty(), n) {
-                        (true, _) => ui.fit(&said, small, Font::Text, label.w * 0.5),
-                        (false, 0.0) => zero.to_string(),
-                        (false, n) => format!("{n}{unit}"),
-                    };
-                    let cw = ui.measure(&value, small, Font::Text) + ui.px(16.0);
-                    let key = Rect::new(label.x + label.w - cw, r.y + ui.px(S4), cw, row - ui.px(S8));
                     ui.fill(key.intersect(&view), ui.px(ROUND), super::KEY);
                     ui.text_in(&value, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
                     ui.hint(shown, tip);
@@ -9802,9 +9822,8 @@ impl Shell {
                 if ui.hovered(shown) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
-                ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
-                let (tw, th) = (ui.px(30.0), ui.px(16.0));
-                let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
+                let track = switch_track(ui, label.x + label.w, r);
+                row_name(ui, name, label, track.x, TEXT, view);
                 if track.within(&view) {
                     ui.switch(&format!("switch:{name}"), track, self.config.auto_ultracode, super::KEY);
                 }
@@ -9819,13 +9838,13 @@ impl Shell {
                 if ui.hovered(shown) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
-                ui.text_in("Remotes", label, size, TEXT, Font::Text, Some(view));
                 let names: Vec<&str> = self.config.remotes.iter().map(|h| h.name.as_str()).collect();
                 let value = if names.is_empty() { "None".to_string() } else { ui.fit(&names.join(", "), small, Font::Text, label.w * 0.5) };
                 let cw = ui.measure(&value, small, Font::Text) + ui.px(16.0);
                 let key = Rect::new(label.x + label.w - cw, r.y + ui.px(S4), cw, row - ui.px(S8));
                 ui.fill(key.intersect(&view), ui.px(ROUND), super::KEY);
                 ui.text_in(&value, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
+                row_name(ui, "Remotes", label, key.x, TEXT, view);
                 ui.hint(shown, "SSH machines and WSL distros agents can run on");
                 ui.describe("settings-remotes", Role::Button, format!("Remotes {value}, click to add or change them"), shown);
                 self.want_remotes |= picked;
@@ -9839,11 +9858,11 @@ impl Shell {
                 if ui.hovered(shown) || busy {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
-                let named = ui.text_in(head[0], label, size, TEXT, Font::Text, Some(view));
-                if i == theme_row && !self.console() {
-                    ui.text_in(CONSOLE_ONLY, Rect { x: label.x + named + ui.px(8.0), ..label }, small, DIM, Font::Text, Some(view));
-                }
                 let anchor = choice_chip(ui, list[at].0, label, r, view);
+                let named = row_name(ui, head[0], label, anchor.x, TEXT, view);
+                if i == theme_row && !self.console() {
+                    row_note(ui, CONSOLE_ONLY, named, anchor.x, label, view);
+                }
                 if !busy {
                     ui.hint(shown, head[1]);
                 }
@@ -9865,8 +9884,8 @@ impl Shell {
                 if ui.hovered(shown) || busy {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
-                ui.text_in(RINGS_ROW[0], label, size, TEXT, Font::Text, Some(view));
                 let anchor = choice_chip(ui, RINGS[at].0, label, r, view);
+                row_name(ui, RINGS_ROW[0], label, anchor.x, TEXT, view);
                 if !busy {
                     ui.hint(shown, RINGS_ROW[1]);
                 }
@@ -9915,7 +9934,7 @@ impl Shell {
                             ui.set_input(p.input, "");
                         }
                     } else {
-                        ui.text_in(&name, label, size, if on { TEXT } else { DIM }, Font::Text, Some(view));
+                        row_name(ui, &name, label, label.x + label.w - ui.px(30.0 + S8 + 48.0), if on { TEXT } else { DIM }, view);
                         ui.describe(format!("model:{id}"), Role::Button, format!("{name}, click to rename"), shown);
                         ui.access[node].value = Some(if on { "on" } else { "off" }.into());
                         let (tw, th, side) = (ui.px(30.0), ui.px(16.0), ui.px(24.0));
@@ -9975,9 +9994,9 @@ impl Shell {
                 if ui.hovered(shown) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
-                ui.text_in(provider.name, label, size, TEXT, Font::Text, Some(view));
+                let cw = if installed { ui.px(30.0) } else { ui.measure("Download", small, Font::Text) + ui.px(16.0) };
+                row_name(ui, provider.name, label, label.x + label.w - cw, TEXT, view);
                 let state = if !installed {
-                    let cw = ui.measure("Download", small, Font::Text) + ui.px(16.0);
                     let key = Rect::new(label.x + label.w - cw, r.y + ui.px(S4), cw, row - ui.px(S8));
                     ui.fill(key.intersect(&view), ui.px(ROUND), super::KEY);
                     ui.text_in("Download", Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
@@ -10005,11 +10024,12 @@ impl Shell {
                 if let Some(a) = self.accounts.1.get(k).filter(|_| k < known).cloned() {
                     let current = self.config.account.as_deref().filter(|n| self.accounts.1.iter().any(|x| x.name == *n)).unwrap_or(crate::accounts::DEFAULT);
                     let active = current == a.name;
-                    let login = active && (a.kind == "Subscription" || a.kind == crate::accounts::KINDS[0]);
                     let own = a.kind == "Subscription" || a.kind == crate::accounts::KINDS[0];
-                    let told = || self.login_state(&a.key()).and_then(|s| s.plan).filter(|_| own);
-                    let chip = crate::setup::lock(&self.setup).plan.clone().filter(|_| login).or_else(told).map_or(a.kind.clone(), |p| format!("Claude {}", crate::config::plan_name(&p)));
-                    let line = login_rows::Line { name: &a.name, chip: &chip, sign: None, active, removable: k > 0, whose: "agents" };
+                    let said = crate::setup::lock(&self.setup).plan.clone().filter(|_| active);
+                    let (words, signed) = login_rows::claude_words(said, self.login_state(&a.key()).unwrap_or_default());
+                    let chip = if own { words } else { a.kind.clone() };
+                    let sign = (own && !signed).then(|| (format!("signin:{}", a.key()), "Opens Claude's sign-in".to_string()));
+                    let line = login_rows::Line { name: &a.name, chip: &chip, sign, active, removable: k > 0, whose: "agents" };
                     match self.account_row(ui, line, item_key(i, color_rows.len()), (label, r, view), (hit, picked)) {
                         login_rows::Did::Remove => {
                             crate::accounts::remove(&a.name);
@@ -10019,7 +10039,11 @@ impl Shell {
                             self.accounts.0 = true;
                         }
                         login_rows::Did::Use => self.use_account(Some(a.name.clone())),
-                        _ => {}
+                        login_rows::Did::Sign => {
+                            self.use_account(Some(a.name.clone()));
+                            action = Some(Action::Slash(None, "login".into(), String::new()));
+                        }
+                        login_rows::Did::Nothing => {}
                     }
                 } else if let Some(&(text, tip)) = ACCOUNT_ADDS.get(k - known) {
                     let j = k - known;
@@ -10042,7 +10066,7 @@ impl Shell {
                         }
                     } else {
                         if text == CHANGE_PLAN {
-                            ui.text_in(text, label, size, TEXT, Font::Text, Some(view));
+                            row_name(ui, text, label, f32::INFINITY, TEXT, view);
                         } else {
                             add_row(ui, text, text, label, r, view);
                         }
@@ -10069,8 +10093,8 @@ impl Shell {
                 if k == MERGE_ROW {
                     let (methods, (name, tip)) = (crate::pr::METHODS, LAUNCH[k]);
                     let at = methods.iter().position(|m| m.1 == self.config.merge_method).unwrap_or(0);
-                    ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
                     let anchor = choice_chip(ui, methods[at].0, label, r, view);
+                    row_name(ui, name, label, anchor.x, TEXT, view);
                     if !busy {
                         ui.hint(shown, tip);
                     }
@@ -10089,9 +10113,8 @@ impl Shell {
                     let (mut tip, own) = (Cow::Borrowed(tip), self.own_compaction(ui.time).clone());
                     let c = &self.config;
                     let on = [c.thinking, c.worktree, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset, c.compact_early.unwrap_or(own.early()), c.artifacts, c.computer, c.timeline, c.estimates][k];
-                    ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
-                    let (tw, th) = (ui.px(30.0), ui.px(16.0));
-                    let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
+                    let track = switch_track(ui, label.x + label.w, r);
+                    let mut until = track.x;
                     if k == COMPACT_ROW {
                         let said = own.said();
                         tip = match c.compact_early {
@@ -10101,8 +10124,10 @@ impl Shell {
                         let from = if c.compact_early.is_some() { "Set in Nova" } else { said.as_str() };
                         let from = ui.fit(from, small, Font::Text, label.w * 0.5);
                         let w = ui.measure(&from, small, Font::Text);
-                        ui.text_in(&from, Rect { x: track.x - w - ui.px(S12), ..label }, small, DIM, Font::Text, Some(view));
+                        until = track.x - w - ui.px(S12);
+                        ui.text_in(&from, Rect { x: until, ..label }, small, DIM, Font::Text, Some(view));
                     }
+                    row_name(ui, name, label, until, TEXT, view);
                     if track.within(&view) {
                         ui.switch(&format!("switch:{name}"), track, on, super::KEY);
                     }
@@ -10148,7 +10173,7 @@ impl Shell {
                         self.removed(format!("Removed the extra folder {path}"), Undo::Folder(k - LAUNCH.len(), dir));
                     }
                 } else if k == LAUNCH.len() + dirs {
-                    ui.text_in("Add a folder agents can use…", label, size, TEXT, Font::Text, Some(view));
+                    row_name(ui, "Add a folder agents can use…", label, f32::INFINITY, TEXT, view);
                     ui.hint(shown, "New agents get this folder with --add-dir");
                     ui.describe(item_key(i, color_rows.len()), Role::Button, "Add a folder agents can use", shown);
                     if picked {
@@ -10159,11 +10184,11 @@ impl Shell {
                         self.env_seen = (ui.time, crate::config::launch_env().len());
                     }
                     let value = format!("{} set", self.env_seen.1);
-                    ui.text_in("Environment variables", label, size, TEXT, Font::Text, Some(view));
                     let cw = ui.measure(&value, small, Font::Text) + ui.px(16.0);
                     let key = Rect::new(label.x + label.w - cw, r.y + ui.px(S4), cw, row - ui.px(S8));
                     ui.fill(key.intersect(&view), ui.px(ROUND), super::KEY);
                     ui.text_in(&value, Rect { x: key.x + ui.px(8.0), ..key }, small, TEXT, Font::Text, Some(view));
+                    row_name(ui, "Environment variables", label, key.x, TEXT, view);
                     ui.hint(shown, "Opens env.txt: one KEY=value per line for every new agent");
                     ui.describe(item_key(i, color_rows.len()), Role::Button, format!("Environment variables, {value}"), shown);
                     if let Some(path) = crate::config::env_path().filter(|_| picked) {
@@ -10253,9 +10278,8 @@ impl Shell {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
                 let muted = !self.config.notifications && alert_kind(event);
-                ui.text_in(name, label, size, if muted { DIM } else { TEXT }, Font::Text, Some(view));
-                let (tw, th) = (ui.px(30.0), ui.px(16.0));
-                let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
+                let track = switch_track(ui, label.x + label.w, r);
+                row_name(ui, name, label, track.x, if muted { DIM } else { TEXT }, view);
                 if track.within(&view) {
                     ui.switch(&format!("switch:{name}"), track, on, super::KEY);
                 }
@@ -11028,6 +11052,43 @@ mod tests {
 
     fn frame(ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>) -> Option<Action> {
         frame_with(ui, shell, keys, &Store::default(), true)
+    }
+
+    #[test]
+    fn a_settings_name_too_long_for_its_row_ends_before_the_control() {
+        let mut ui = Ui::new();
+        ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+        let label = Rect::new(10.0, 0.0, 300.0, 32.0);
+        let mut width = |name: &str, until: f32| row_name(&mut ui, name, label, until, TEXT, label);
+        let longest = TOGGLES.iter().map(|t| t.0).max_by_key(|n| n.len()).unwrap();
+        assert!(width(longest, 160.0) <= 138.0 && width(longest, 160.0) > 100.0);
+        assert!(width(longest, f32::INFINITY) <= label.w);
+        assert_eq!(width("Zoom", 160.0), width("Zoom", f32::INFINITY));
+    }
+
+    #[test]
+    fn a_row_opened_by_hand_is_still_open_after_another_chat_was_on_screen() {
+        use crate::agents::{Message, Step};
+        let mut store = Store::default();
+        for id in ["a", "b"] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "claude-opus-5-6".into(), mode: String::new() });
+            store.apply(id, AgentEvent::Text(Message { text: "done".into(), ..Default::default() }));
+            store.apply(id, AgentEvent::Step(Step { tool: "Bash".into(), arg: "ls".into(), id: format!("{id}1"), ..Default::default() }));
+        }
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { expand_steps: false, ..Config::default() });
+        let show = |ui: &mut Ui, shell: &mut Shell, id: &str| {
+            shell.open_aimed_with(ui, id.into(), "");
+            (0..60).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
+            ui.access.iter().find(|n| n.key.starts_with("stretch:")).map(|n| (n.label.clone(), n.rect)).expect("a folded row")
+        };
+        let (label, at) = show(&mut ui, &mut shell, "a");
+        assert_eq!(label, "Show 1 tool call");
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(at.x + 4.0, at.y + at.h * 0.5)), true);
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        (ui.input.cursor, ui.input.pressed) = (None, false);
+        assert_eq!(show(&mut ui, &mut shell, "b").0, "Show 1 tool call", "another chat has rows of its own");
+        assert_eq!(show(&mut ui, &mut shell, "a").0, "Hide 1 tool call");
     }
 
     #[test]
@@ -14175,7 +14236,7 @@ mod tests {
         assert!(!shell.config.estimates && click(&mut ui, &mut shell, "launch:19").is_none() && shell.config.estimates, "time estimates, off until switched on");
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+6 opens Accounts with the default first");
+        let default = ui.access.iter().find(|a| a.label == "Claude subscription, Sign in").expect("Ctrl+6 opens Accounts with the default first");
         assert_eq!(default.value.as_deref(), Some("in use"));
         for add in ["Add a Claude login", "Add an API key", "Add a Bedrock profile", "Add a Vertex profile"] {
             assert!(ui.access.iter().any(|a| a.label == add), "{add} is offered");
@@ -14239,11 +14300,19 @@ mod tests {
             }
         };
         shell.login_states.lock().unwrap().insert("codex/Work".into(), State { signed: true, pays: Some(false), plan: Some("plus".into()) });
+        shell.login_states.lock().unwrap().insert("kiro".into(), State { signed: true, pays: None, plan: Some("student".into()) });
+        shell.signed.1.lock().unwrap()[PROVIDERS.iter().position(|p| p.id == "kiro").unwrap()] = true;
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);
         settle(&mut ui, &mut shell);
         let value = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).unwrap_or_else(|| panic!("{key} is not on screen")).value.clone();
+        assert!(matches!(click(&mut ui, &mut shell, "signin:claude"), Some(Action::Slash(None, name, _)) if name == "login"), "a Claude login that is not signed in offers it like the others");
+        for (plan, words) in [(Some("max"), "Claude Max"), (None, "Signed in")] {
+            shell.login_states.lock().unwrap().insert("claude".into(), State { signed: true, pays: Some(false), plan: plan.map(String::from) });
+            settle(&mut ui, &mut shell);
+            assert!(ui.access.iter().any(|a| a.label == format!("{}, {words}", crate::accounts::DEFAULT)) && !ui.access.iter().any(|a| a.key == "signin:claude"), "{words}");
+        }
         let rows = shell.login_rows(1);
         assert_eq!((rows.len(), shell.login_head(&rows, 5)), (6, Some("One login only")), "Kiro has no way to keep a second login");
         for head in ["heading:Claude", "heading:Codex"] {
@@ -14269,6 +14338,9 @@ mod tests {
         };
         assert!(cross(&mut ui, &mut shell, false) && cross(&mut ui, &mut shell, true), "the second click of a double click still asks");
         assert!(!cross(&mut ui, &mut shell, false), "a click of its own removes it");
+        shell.panels.last_mut().unwrap().scroll.target = 9999.0;
+        (0..10).for_each(|_| settle(&mut ui, &mut shell));
+        assert_eq!(value(&ui, "signin:kiro").as_deref(), Some("signed in, kiro student"));
     }
 
     #[test]

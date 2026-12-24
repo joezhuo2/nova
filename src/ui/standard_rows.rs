@@ -33,7 +33,7 @@ impl Shell {
 
     pub(super) fn standard_row(&mut self, ui: &mut Ui, row: Row, at: remote_rows::At) {
         let remote_rows::At { label, r, shown, view, picked, .. } = at;
-        let (size, small, node) = (ui.px(14.0), ui.px(12.0), ui.access.len());
+        let node = ui.access.len();
         let group = if let Row::Group(k) = row { Some(k) } else { None };
         let threads = row == Row::Threads;
         let [name, tip] = group.map_or(if threads { THREADS } else { ALL }, |k| [GROUPS[k].name, GROUPS[k].tip]);
@@ -41,8 +41,8 @@ impl Shell {
         if ui.hovered(shown) {
             ui.fill(shown, ui.px(ROUND), HOVER);
         }
-        let named = ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
         let track = switch_track(ui, label.x + label.w, r);
+        let mut until = track.x;
         if track.within(&view) {
             ui.switch(&format!("switch:{name}"), track, on, super::super::KEY);
         }
@@ -62,11 +62,12 @@ impl Shell {
                 if ui.hovered(chip.intersect(&view)) {
                     (said, chosen) = (about, Some(j));
                 }
-                right = chip.x - ui.px(S8);
+                (until, right) = (chip.x, chip.x - ui.px(S8));
             }
-            if self.standards_seen.1[k] {
-                ui.text_in("Edited", Rect { x: label.x + named + ui.px(S8), ..label }, small, DIM, Font::Text, Some(view));
-            }
+        }
+        let named = row_name(ui, name, label, until, TEXT, view);
+        if group.is_some_and(|k| self.standards_seen.1[k]) {
+            row_note(ui, "Edited", named, until, label, view);
         }
         ui.hint(shown, said);
         match (group, chosen.filter(|_| ui.input.pressed)) {
