@@ -9982,11 +9982,12 @@ impl Shell {
                 if let Some(a) = self.accounts.1.get(k).filter(|_| k < known).cloned() {
                     let current = self.config.account.as_deref().filter(|n| self.accounts.1.iter().any(|x| x.name == *n)).unwrap_or(crate::accounts::DEFAULT);
                     let active = current == a.name;
-                    let login = active && (a.kind == "Subscription" || a.kind == crate::accounts::KINDS[0]);
                     let own = a.kind == "Subscription" || a.kind == crate::accounts::KINDS[0];
-                    let told = || self.login_state(&a.key()).and_then(|s| s.plan).filter(|_| own);
-                    let chip = crate::setup::lock(&self.setup).plan.clone().filter(|_| login).or_else(told).map_or(a.kind.clone(), |p| format!("Claude {}", crate::config::plan_name(&p)));
-                    let line = login_rows::Line { name: &a.name, chip: &chip, sign: None, active, removable: k > 0, whose: "agents" };
+                    let said = crate::setup::lock(&self.setup).plan.clone().filter(|_| active);
+                    let (words, signed) = login_rows::claude_words(said, self.login_state(&a.key()).unwrap_or_default());
+                    let chip = if own { words } else { a.kind.clone() };
+                    let sign = (own && !signed).then(|| (format!("signin:{}", a.key()), "Opens Claude's sign-in".to_string()));
+                    let line = login_rows::Line { name: &a.name, chip: &chip, sign, active, removable: k > 0, whose: "agents" };
                     match self.account_row(ui, line, item_key(i, color_rows.len()), (label, r, view), (hit, picked)) {
                         login_rows::Did::Remove => {
                             crate::accounts::remove(&a.name);
@@ -9996,7 +9997,11 @@ impl Shell {
                             self.accounts.0 = true;
                         }
                         login_rows::Did::Use => self.use_account(Some(a.name.clone())),
-                        _ => {}
+                        login_rows::Did::Sign => {
+                            self.use_account(Some(a.name.clone()));
+                            action = Some(Action::Slash(None, "login".into(), String::new()));
+                        }
+                        login_rows::Did::Nothing => {}
                     }
                 } else if let Some(&(text, tip)) = ACCOUNT_ADDS.get(k - known) {
                     let j = k - known;
@@ -13983,7 +13988,7 @@ mod tests {
         assert!(!shell.config.estimates && click(&mut ui, &mut shell, "launch:19").is_none() && shell.config.estimates, "time estimates, off until switched on");
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
-        let default = ui.access.iter().find(|a| a.label == "Claude subscription, Subscription").expect("Ctrl+6 opens Accounts with the default first");
+        let default = ui.access.iter().find(|a| a.label == "Claude subscription, Sign in").expect("Ctrl+6 opens Accounts with the default first");
         assert_eq!(default.value.as_deref(), Some("in use"));
         for add in ["Add a Claude login", "Add an API key", "Add a Bedrock profile", "Add a Vertex profile"] {
             assert!(ui.access.iter().any(|a| a.label == add), "{add} is offered");
@@ -14054,6 +14059,12 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);
         settle(&mut ui, &mut shell);
         let value = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).unwrap_or_else(|| panic!("{key} is not on screen")).value.clone();
+        assert!(matches!(click(&mut ui, &mut shell, "signin:claude"), Some(Action::Slash(None, name, _)) if name == "login"), "a Claude login that is not signed in offers it like the others");
+        for (plan, words) in [(Some("max"), "Claude Max"), (None, "Signed in")] {
+            shell.login_states.lock().unwrap().insert("claude".into(), State { signed: true, pays: Some(false), plan: plan.map(String::from) });
+            settle(&mut ui, &mut shell);
+            assert!(ui.access.iter().any(|a| a.label == format!("{}, {words}", crate::accounts::DEFAULT)) && !ui.access.iter().any(|a| a.key == "signin:claude"), "{words}");
+        }
         let rows = shell.login_rows(1);
         assert_eq!((rows.len(), shell.login_head(&rows, 5)), (6, Some("One login only")), "Kiro has no way to keep a second login");
         for head in ["heading:Claude", "heading:Codex"] {

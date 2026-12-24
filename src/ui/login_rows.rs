@@ -35,6 +35,12 @@ pub fn provider_name(id: &str) -> &'static str {
     PROVIDERS.iter().find(|p| p.id == id).map_or("Claude", |p| p.name)
 }
 
+pub(super) fn claude_words(said: Option<String>, state: accounts::State) -> (String, bool) {
+    let signed = state.signed || said.is_some();
+    let pays = state.pays.filter(|_| said.is_none());
+    (plan_words("Claude", signed, &accounts::State { pays, plan: said.or(state.plan), signed }), signed)
+}
+
 fn plan_words(name: &str, signed: bool, state: &accounts::State) -> String {
     match &state.plan {
         _ if !signed => "Sign in".into(),
