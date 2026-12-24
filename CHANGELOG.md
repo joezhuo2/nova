@@ -10,6 +10,8 @@
 - **Settings.** New agents is split in two: how agents start stays there, and how chats act is in **Behaviour**. Voice has its own section. The build standards are now called quality rules, with plainer words (#394, #397, #398).
 - **`Ctrl+W`** closes the card in focus and **`Ctrl+Shift+W`** closes every open card. Both can be changed in Settings > Hotkeys (#395).
 - **New coordinator** opens the prompt with its own greeting and "New coordinator of" your project, and starts with your first message, instead of looking like a chat that already runs (#399).
+- **Shared memory for a whole project.** With shared memory on, all chats of a project now share facts, failed attempts and blockers, so one chat's warning reaches the next. Goals and decisions stay with each task. A new goal strikes the agents' older ones, never yours.
+- Fixed: a long shared memory showed new agents only goals and decisions, and never the rest. Blockers and failed attempts now come first, every kind gets a share, and what does not fit follows with your next messages.
 - Fixed: in a narrow Console window, a chat beside the Dashboard was squeezed to a strip. The session list now steps aside until there is room (or closes the side card when you ask for the list).
 - Fixed: opening a card changed the mode icon on the bar (#391).
 - Fixed: handing off a chat that had worked in another project's worktree started the new chat there, under another folder in the session list. It now starts in the chat's own folder (#396).

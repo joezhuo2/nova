@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -8,16 +8,21 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const ENV: &str = "NOVA_CONTEXT";
+pub const HELPER: &str = "NOVA_CONTEXT_HELPER";
 pub const HUMAN: &str = "human";
 pub const CAP: usize = 280;
 const OLD: u64 = 86_400;
 const MOST: usize = 20;
 const NEWS: &str = "context_news";
 const NEWS_CHARS: usize = 6_000;
-const NEWS_ORDER: [&str; 6] = ["goal", "decisions", "failed", "blockers", "facts", "tests"];
+const NEWS_ORDER: [&str; 6] = ["blockers", "failed", "facts", "goal", "decisions", "tests"];
+const PROJECT: &str = "project";
+const SHARED: [&str; 3] = ["facts", "failed", "blockers"];
+const REPLACED: &str = "a newer goal replaced it";
+const SAME_GOAL: u64 = 600;
 static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(Mutex::default);
 
-type Seen = HashMap<String, HashSet<String>>;
+type Seen = HashMap<String, HashMap<String, bool>>;
 
 const MEMBERS: &str = ".chats";
 const SURE: [&str; 3] = ["high", "medium", "low"];
@@ -62,11 +67,36 @@ pub fn root(folder: &Path) -> PathBuf {
 }
 
 pub fn project(folder: &Path) -> PathBuf {
-    root(folder).join("project")
+    root(folder).join(PROJECT)
+}
+
+fn shared(dir: &Path) -> Option<PathBuf> {
+    let all = dir.parent().filter(|p| p.ends_with("context"))?.join(PROJECT);
+    all.is_dir().then_some(all)
 }
 
 pub fn file(dir: &Path, kind: &str) -> PathBuf {
-    dir.join(format!("{kind}.md"))
+    let home = shared(dir).filter(|_| SHARED.contains(&kind));
+    home.as_deref().unwrap_or(dir).join(format!("{kind}.md"))
+}
+
+fn gather(dir: &Path) {
+    let Some(all) = shared(dir).filter(|all| all != dir) else { return };
+    for kind in SHARED {
+        let own = dir.join(format!("{kind}.md"));
+        let kept = Some(own.with_extension("md.moved")).filter(|k| !k.exists()).unwrap_or_else(|| own.with_extension(format!("{}.moved", now())));
+        if !own.is_file() || fs::rename(&own, &kept).is_err() {
+            continue;
+        }
+        let known = entries(&all, kind);
+        let moved = fs::read_to_string(&kept).map_err(|e| e.to_string()).and_then(|text| {
+            let new: Vec<&str> = text.lines().filter(|l| parse(l).is_some_and(|e| !known.iter().any(|k| k.text.eq_ignore_ascii_case(&e.text)))).collect();
+            if new.is_empty() { Ok(()) } else { append(&all, kind, &new.join("\n")) }
+        });
+        if moved.is_err() {
+            _ = fs::rename(&kept, &own);
+        }
+    }
 }
 
 pub fn line(e: &Entry) -> String {
@@ -223,6 +253,12 @@ pub fn retire(dir: &Path, kind: &str, n: usize, reason: &str, model: &str, now: 
     Ok(said)
 }
 
+fn renew(dir: &Path, model: &str, now: u64) -> usize {
+    let past = |e: &Entry| e.retired.is_none() && e.model != HUMAN && e.at.is_some_and(|t| t + SAME_GOAL < now);
+    let old: Vec<usize> = entries(dir, "goal").iter().enumerate().filter(|(_, e)| past(e)).map(|(i, _)| i + 1).collect();
+    old.into_iter().filter(|n| retire(dir, "goal", *n, REPLACED, model, now).is_ok()).count()
+}
+
 pub fn by_human(old: &str, new: &str) -> String {
     human_edit(old, new, now())
 }
@@ -243,31 +279,48 @@ fn news(dir: &Path, seen: &mut Seen, args: &Value, now: u64) -> String {
     }
     let first = !seen.contains_key(s("agent"));
     let seen = seen.entry(s("agent").into()).or_default();
+    let asked = s("event") == "UserPromptSubmit";
     let (own, reason) = ([trim(s("text")).0, trim(s("correction")).0], squash(s("reason")));
     let mut fresh = Vec::new();
-    for kind in NEWS_ORDER {
-        for (i, e) in entries(dir, kind).iter().enumerate().rev() {
+    for (k, kind) in NEWS_ORDER.into_iter().enumerate() {
+        let mut rank = 0;
+        let mut all: Vec<(usize, Entry)> = entries(dir, kind).into_iter().enumerate().rev().collect();
+        all.sort_by_key(|(_, e)| Reverse(e.at));
+        for (i, e) in &all {
             let key = |e: &Entry| format!("{kind} {}", line(e));
-            if !seen.insert(key(e)) {
-                continue;
+            match seen.get(&key(e)) {
+                Some(true) => continue,
+                Some(false) if !asked => continue,
+                _ => {}
             }
             let wanted = match &e.retired {
-                Some(why) => seen.contains(&key(&Entry { retired: None, ..e.clone() })) && (reason.is_empty() || !why.ends_with(&reason)),
+                Some(why) => seen.get(&key(&Entry { retired: None, ..e.clone() })) == Some(&true) && !why.ends_with(REPLACED) && (reason.is_empty() || !why.ends_with(&reason)),
                 None => !own.contains(&e.text),
             };
-            if wanted {
-                fresh.push(show(kind, i + 1, e, now));
+            if !wanted {
+                seen.insert(key(e), true);
+                continue;
             }
+            rank += 1;
+            fresh.push((if e.model == HUMAN { 0 } else { rank }, k, rank, key(e), show(kind, i + 1, e, now)));
         }
     }
     if fresh.is_empty() {
         return "{}".into();
     }
+    fresh.sort_by_key(|f| (f.0, f.1, f.2));
     let mut room = NEWS_CHARS;
-    let fits = fresh.iter().take_while(|l| room.checked_sub(l.chars().count() + 1).inspect(|left| room = *left).is_some()).count();
-    let head = if first { "Shared memory so far, newest first in each kind:" } else { "New in the shared memory since you last looked:" };
-    let more = if fits < fresh.len() { format!("\n{} more: use context_search", fresh.len() - fits) } else { String::new() };
-    json!({"hookSpecificOutput": {"hookEventName": s("event"), "additionalContext": format!("{head}\n{}{more}", fresh[..fits].join("\n"))}}).to_string()
+    let fits = fresh.iter().take_while(|f| room.checked_sub(f.4.chars().count() + 1).inspect(|left| room = *left).is_some()).count();
+    for (i, f) in fresh.iter().enumerate() {
+        seen.insert(f.3.clone(), i < fits);
+    }
+    let left: Vec<String> = NEWS_ORDER.iter().enumerate().map(|(k, kind)| (fresh[fits..].iter().filter(|f| f.1 == k).count(), kind)).filter(|(n, _)| *n > 0).map(|(n, kind)| format!("{n} {kind}")).collect();
+    let more = if left.is_empty() { String::new() } else { format!("\nNot shown yet: {}. Use context_search", left.join(", ")) };
+    fresh.truncate(fits);
+    fresh.sort_by_key(|f| (f.1, f.2));
+    let head = if first { "Shared memory so far, newest first in each kind:" } else { "New in the shared memory, or not shown to you before:" };
+    let lines: Vec<&str> = fresh.iter().map(|f| f.4.as_str()).collect();
+    json!({"hookSpecificOutput": {"hookEventName": s("event"), "additionalContext": format!("{head}\n{}{more}", lines.join("\n"))}}).to_string()
 }
 
 pub fn hooks(args: &mut Vec<String>) {
@@ -289,7 +342,7 @@ pub fn tidy(dir: &Path) -> Option<String> {
     let live = KINDS.iter().flat_map(|k| entries(dir, k.0)).filter(|e| e.retired.is_none()).count();
     (live > 0).then(|| {
         format!(
-            "Now tidy the shared memory ({live} live entries): retire what this chat's work made wrong or outdated and what only it needed, but never the user's entries. \
+            "Now tidy the shared memory ({live} live entries): retire goals that are reached, what this chat's work made wrong or outdated and what only it needed, but never the user's entries. \
 If no other chat is still working, also save what a future session would need where the user's instructions keep long-term notes; if they name no such place, skip that."
         )
     })
@@ -297,11 +350,16 @@ If no other chat is still working, also save what a future session would need wh
 
 pub fn call(dir: &Path, tool: &str, args: &Value, now: u64) -> Result<String, String> {
     let s = |k: &str| args[k].as_str().unwrap_or_default();
+    gather(dir);
     match tool {
         "context_search" => search(dir, s("query"), Some(s("kind")).filter(|k| !k.trim().is_empty()), now),
         "context_read" => read(dir, s("kind"), now),
         NEWS => Ok(news(dir, &mut SEEN.lock().unwrap_or_else(|e| e.into_inner()), args, now)),
-        "context_add" => add(dir, s("kind"), s("text"), s("confidence"), s("model"), now),
+        "context_add" => {
+            let said = add(dir, s("kind"), s("text"), s("confidence"), s("model"), now)?;
+            let old = if s("kind").trim() == "goal" && !helper() { renew(dir, &model_name(s("model"))?, now) } else { 0 };
+            Ok(if old > 0 { format!("{said}; retired {old} earlier: {REPLACED}") } else { said })
+        }
         "context_retire" => {
             let n = args["entry"].as_u64().or_else(|| s("entry").rsplit('#').next()?.trim().parse().ok()).ok_or("Give the entry number, the n in kind#n")?;
             let mut said = retire(dir, s("kind"), n as usize, s("reason"), s("model"), now)?;
@@ -315,19 +373,25 @@ pub fn call(dir: &Path, tool: &str, args: &Value, now: u64) -> Result<String, St
     }
 }
 
+fn helper() -> bool {
+    std::env::var_os(HELPER).is_some()
+}
+
 pub fn guide(dir: &Path, pushed: bool) -> String {
+    let goal = if helper() { "The goal belongs to the chat that started you: do not add one." } else { "If no goal fits this task, add one with what success means; it retires older goals." };
     let start = if pushed {
-        "- Nova shows you these entries at the start, and new ones from other agents after your tool calls: do not read them again. If there is no goal, add it and what success means."
+        format!("- Nova shows you these entries at the start, and new ones from other agents after your tool calls: do not read them again. {goal}")
     } else {
-        "- Your first tool call is context_read goal; if empty, add the goal and what success means."
+        format!("- Your first tool call is context_read goal. {goal}")
     };
     let hand = if pushed { "it sees these entries and can add its own" } else { "give it this folder, tell it to search first and record findings" };
+    let all = if shared(dir).is_some() { "\n- Every chat in this project shares facts, failed and blockers." } else { "" };
     let others = dir.parent().map_or(String::new(), |p| p.display().to_string());
     format!(
         "Shared memory for this task, its subagents and later chats: {} (goal, decisions, facts, failed, tests, blockers .md). Use context_search, context_read, context_add, context_retire.\n\
 {start}\n\
 - Search before trying an approach; never retry a failed entry without new evidence.\n\
-- Record decisions, facts, constraints, failures with why, tests and blockers as they happen. Terse.\n\
+- Record decisions, facts, constraints, failures with why, tests and blockers as they happen. Terse.{all}\n\
 - Confirm entries marked old before acting. Weigh by model and confidence; human entries win.\n\
 - Retire wrong entries with a reason; never delete.\n\
 - Before starting a subagent, record what you know; {hand}.\n\
@@ -354,7 +418,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "context_add",
-            "description": format!("Record one entry as soon as you learn or decide it. One terse line, no filler: Nova trims entries to {CAP} characters and stamps the time."),
+            "description": format!("Record one entry as soon as you learn or decide it. One terse line, no filler: Nova trims entries to {CAP} characters and stamps the time. A new goal retires the agents' older goals, so subagents add none."),
             "inputSchema": {"type": "object", "properties": {"kind": kinds, "text": text("The entry"), "confidence": sure, "model": model}, "required": ["kind", "text", "confidence", "model"]}
         },
         {
@@ -385,12 +449,16 @@ pub fn find(folder: &Path, id: &str) -> Option<PathBuf> {
     dirs.flatten().map(|d| d.path()).find(|d| fs::read_to_string(d.join(MEMBERS)).is_ok_and(|t| t.lines().any(|l| l == id)))
 }
 
-pub fn join(dir: &Path, id: &str) -> std::io::Result<()> {
+pub fn join(dir: &Path, id: &str, projects: &[crate::config::Project]) -> std::io::Result<()> {
     if !dir.exists() {
         fs::create_dir_all(dir)?;
         if let Some(folder) = dir.ancestors().nth(3) {
             exclude(folder);
         }
+    }
+    if let Some(p) = projects.iter().find(|p| dir.parent() == Some(&root(&p.folder))) {
+        fs::create_dir_all(project(&p.folder))?;
+        gather(dir);
     }
     let path = dir.join(MEMBERS);
     if !fs::read_to_string(&path).unwrap_or_default().lines().any(|l| l == id) {
@@ -524,7 +592,7 @@ mod tests {
         add(&dir, "facts", "Port 80 is taken", "high", "m", now).unwrap();
         add(&dir, "decisions", "Use port 81", "high", "m", now).unwrap();
         let start = hear("sub", "SubagentStart", json!({}));
-        assert_eq!(start.lines().map(|l| l.split(' ').next().unwrap()).collect::<Vec<_>>(), ["Shared", "goal#1", "decisions#1", "facts#1"], "{start}");
+        assert_eq!(start.lines().map(|l| l.split(' ').next().unwrap()).collect::<Vec<_>>(), ["Shared", "facts#1", "goal#1", "decisions#1"], "{start}");
         assert!(hear("", "PostToolUse", json!({})).starts_with("New in the shared memory") && hear("", "PostToolUse", json!({})).is_empty());
         retire(&dir, "facts", 1, "it is free", "m", now).unwrap();
         assert!(hear("sub", "PostToolUse", json!({"reason": "it is free"})).is_empty());
@@ -535,7 +603,86 @@ mod tests {
             add(&dir, "facts", &format!("{n} {}", "word ".repeat(60)), "low", "m", now).unwrap();
         }
         let long = hear("", "PostToolUse", json!({}));
-        assert!(long.chars().count() < NEWS_CHARS + 120 && long.contains("facts#61") && long.ends_with("more: use context_search"), "{long}");
+        assert!(long.chars().count() < NEWS_CHARS + 120 && long.contains("facts#61") && long.ends_with(" facts. Use context_search"), "{long}");
+        assert!(hear("", "PostToolUse", json!({})).is_empty(), "what did not fit waits for the user's next message");
+        let next = hear("", "UserPromptSubmit", json!({}));
+        assert!(next.starts_with("New in the shared memory") && !next.contains("facts#61 "), "{next}");
+        let heard = long.lines().chain(next.lines()).filter(|l| l.starts_with("facts#")).collect::<std::collections::HashSet<_>>();
+        assert_eq!(heard.len(), long.lines().chain(next.lines()).filter(|l| l.starts_with("facts#")).count(), "nothing is told twice");
+        _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_full_memory_still_shows_every_kind_and_the_users_entries() {
+        let dir = temp("full");
+        let now = 2_000_000_000;
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(file(&dir, "decisions"), "# Decisions\n\n- Never push to main\n").unwrap();
+        for n in 0..40 {
+            for kind in ["goal", "decisions", "facts"] {
+                add(&dir, kind, &format!("{kind} {n} {}", "word ".repeat(50)), "high", "m", now + n).unwrap();
+            }
+        }
+        for kind in ["failed", "blockers", "tests"] {
+            add(&dir, kind, "Defender blocks debug builds", "high", "m", now).unwrap();
+        }
+        let said = news(&dir, &mut Seen::new(), &json!({"event": "SubagentStart", "agent": "a"}), now);
+        let said = serde_json::from_str::<Value>(&said).unwrap()["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string();
+        for want in ["blockers#1", "failed#1", "tests#1", "facts#40", "goal#40", "decisions#41", "decisions#1 [human] Never push to main"] {
+            assert!(said.contains(want), "{want} is missing: {said}");
+        }
+        add(&dir, "facts", "moved here from an older chat", "high", "m", now - 90_000).unwrap();
+        let later: Value = serde_json::from_str(&news(&dir, &mut Seen::new(), &json!({"event": "SubagentStart", "agent": "b"}), now)).unwrap();
+        assert!(!later["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("facts#41"), "newest by time, not by place in the file");
+        assert!(said.lines().nth(1).unwrap().starts_with("blockers#1") && said.contains("Not shown yet: "));
+        _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chats_of_a_project_share_facts_failures_and_blockers_but_not_goals() {
+        let folder = temp("shared");
+        let projects = [crate::config::Project { folder: folder.clone(), ..Default::default() }];
+        let (a, b, lead) = (root(&folder).join("task-a"), root(&folder).join("task-b"), project(&folder));
+        add(&a, "facts", "Port 80 is taken", "high", "m", 1).unwrap();
+        add(&a, "facts", "Known to all", "high", "m", 1).unwrap();
+        retire(&a, "facts", 1, "it is free", "m", 2).unwrap();
+        fs::write(a.join("failed.md"), "a note of mine\n- Redis\n").unwrap();
+        add(&lead, "facts", "known to all", "high", "m", 1).unwrap();
+        fs::remove_dir_all(&lead).unwrap();
+        assert!(entries(&b, "facts").is_empty(), "nothing is shared outside a project");
+        join(&a, "chat-1", &[]).unwrap();
+        assert!(!lead.exists());
+        add(&lead, "facts", "known to all", "high", "m", 1).unwrap();
+        join(&a, "chat-1", &projects).unwrap();
+        join(&b, "chat-2", &projects).unwrap();
+        assert_eq!(entries(&b, "facts").iter().map(|e| (e.text.as_str(), e.retired.is_some())).collect::<Vec<_>>(), [("known to all", false), ("Port 80 is taken", true)], "moved once, as they were");
+        assert_eq!((entries(&b, "failed")[0].text.as_str(), entries(&b, "failed")[0].model.as_str()), ("Redis", HUMAN));
+        assert!(fs::read_to_string(a.join("failed.md.moved")).unwrap().contains("a note of mine") && !a.join("failed.md").exists(), "the old file is kept");
+        fs::write(a.join("failed.md"), "- Postgres\n").unwrap();
+        join(&a, "chat-1", &projects).unwrap();
+        assert!(entries(&b, "failed").len() == 2 && fs::read_to_string(a.join("failed.md.moved")).unwrap().contains("a note of mine"), "a later move keeps the first copy");
+        let say = |dir: &Path, kind: &str, text: &str| call(dir, "context_add", &json!({"kind": kind, "text": text, "confidence": "high", "model": "m"}), 3).unwrap();
+        say(&b, "blockers", "No staging key");
+        say(&b, "goal", "Ship b");
+        assert_eq!((entries(&a, "blockers").len(), entries(&lead, "blockers").len()), (1, 1));
+        assert!(entries(&a, "goal").is_empty() && entries(&lead, "goal").is_empty() && entries(&b, "goal").len() == 1);
+        assert!(guide(&a, true).contains("Every chat in this project shares") && !guide(&temp("alone"), true).contains("Every chat"));
+        _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_new_goal_retires_the_agents_older_ones_and_never_the_users() {
+        let dir = temp("goals");
+        let now = 2_000_000_000;
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(file(&dir, "goal"), "# Goal\n\n- Keep it small\n- 2026-12-12T05:02Z human: Ship by Friday\n").unwrap();
+        add(&dir, "goal", "Build 1", "high", "m", now - 90_000).unwrap();
+        add(&dir, "goal", "Build 2, part one", "high", "m", now - 60).unwrap();
+        let said = call(&dir, "context_add", &json!({"kind": "goal", "text": "Build 2, part two", "confidence": "high", "model": "m"}), now).unwrap();
+        assert_eq!(said, format!("Added goal#5; retired 1 earlier: {REPLACED}"));
+        let left: Vec<String> = entries(&dir, "goal").into_iter().filter(|e| e.retired.is_none()).map(|e| e.text).collect();
+        assert_eq!(left, ["Keep it small", "Ship by Friday", "Build 2, part one", "Build 2, part two"]);
+        assert!(fs::read_to_string(file(&dir, "goal")).unwrap().contains("Build 1~~ retired"), "marked, not deleted");
         _ = fs::remove_dir_all(&dir);
     }
 
@@ -576,10 +723,10 @@ mod tests {
         fs::write(repo.join(".git").join("info").join("exclude"), "# git ls-files\n*.log").unwrap();
         let a = pick(true, None, &repo, None).unwrap();
         assert!(a.starts_with(root(&repo)) && !a.exists(), "picking writes nothing");
-        join(&a, "chat-1").unwrap();
-        join(&a, "chat-1").unwrap();
+        join(&a, "chat-1", &[]).unwrap();
+        join(&a, "chat-1", &[]).unwrap();
         let b = pick(true, None, &repo, None).unwrap();
-        join(&b, "chat-2").unwrap();
+        join(&b, "chat-2", &[]).unwrap();
         assert_eq!(fs::read_to_string(repo.join(".git").join("info").join("exclude")).unwrap(), "# git ls-files\n*.log\n.nova/\n");
         assert_eq!(fs::read_to_string(a.join(MEMBERS)).unwrap(), "chat-1\n");
         assert_eq!(pick(true, None, &repo, Some("chat-2")), Some(b.clone()), "a resumed chat finds its task again");
@@ -590,7 +737,7 @@ mod tests {
         fs::create_dir_all(&tree).unwrap();
         fs::write(tree.join(".git"), format!("gitdir: {}\n", repo.join(".git").join("worktrees").join("w").display())).unwrap();
         fs::write(repo.join(".git").join("info").join("exclude"), "").unwrap();
-        join(&pick(true, None, &tree, None).unwrap(), "chat-3").unwrap();
+        join(&pick(true, None, &tree, None).unwrap(), "chat-3", &[]).unwrap();
         assert_eq!(fs::read_to_string(repo.join(".git").join("info").join("exclude")).unwrap(), ".nova/\n", "a worktree writes the main repo's exclude");
         _ = (fs::remove_dir_all(&repo), fs::remove_dir_all(&tree));
     }
