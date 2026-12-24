@@ -143,8 +143,10 @@ fn mentions(text: &str) -> bool {
 
 pub fn carried(title: &str, provider: &str, why: &str, said: &[(bool, &str)], text: &str) -> String {
     let (mut earlier, mut said) = (String::new(), said.to_vec());
-    if let Some((before, new)) = said.iter_mut().find(|m| m.0).and_then(|m| { let (before, new) = handed(m.1)?; m.1 = new; Some((before, new)) }) {
-        earlier = before;
+    if let Some(first) = said.iter_mut().find(|m| m.0)
+        && let Some((before, new)) = handed(first.1)
+    {
+        (earlier, first.1) = (before, new);
     }
     said.retain(|(user, t)| !t.trim().is_empty() && !(*user && [CARRY_ON, RESET, PROMPT].iter().any(|own| t.trim() == *own)));
     let (from, asked) = (said.len().saturating_sub(CARRIED), said.iter().rposition(|m| m.0));
