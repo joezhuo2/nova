@@ -530,8 +530,8 @@ impl Ui {
     pub(super) fn sideways(&mut self, s: &mut Scroll, view: Rect, all: f32) -> f32 {
         let over = (all - view.w).max(0.0);
         let wheel = if over > 0.0 && self.hovered(view) { std::mem::take(&mut self.input.scroll) + std::mem::take(&mut self.input.pan) } else { 0.0 };
-        s.target = if all > s.content { over } else { super::wheeled(s.pos, s.target, -wheel * self.px(60.0)).clamp(0.0, over) };
-        s.content = all;
+        s.target = if all > s.content || view.w < s.wide { over } else { super::wheeled(s.pos, s.target, -wheel * self.px(60.0)).clamp(0.0, over) };
+        (s.content, s.wide) = (all, view.w);
         super::ease(&mut s.pos, s.target, super::SCROLL_RATE, self.dt);
         s.pos.min(over).round()
     }
@@ -610,6 +610,26 @@ mod tests {
         assert_eq!(parts("> q1\n\nfirst\n\n> q2\n>\n> more\n\nsecond"), (vec![part(true, "q1"), part(false, "first"), part(true, "q2\n\nmore")], "second"));
         assert_eq!(parts("run\n> npm test\n\n>_<"), (Vec::new(), "run\n> npm test\n\n>_<"), "only a paragraph of its own is a quote");
         assert_eq!(parts("first\n\n> last"), (vec![part(false, "first"), part(true, "last")], ""));
+    }
+
+    #[test]
+    fn quotes_text_and_notes_of_one_message_come_back_as_they_went() {
+        let quotes = vec!["first one".to_string(), "- a list\n- of two".to_string()];
+        let marks = crate::marks::load(&serde_json::json!([{"id": "a", "note": "smaller", "name": "button", "lines": ["Selector: #a"]}, {"id": "b", "note": "> bold", "name": "p", "lines": ["Selector: p"]}]));
+        let sent = crate::marks::join(&lead(&quotes, "do these"), &marks, std::path::Path::new("."));
+        let at = |s: &str| sent.find(s).unwrap();
+        assert!(at("> first one") < at("> - a list") && at("> - a list") < at("do these") && at("do these") < at("Note 1: "));
+        let back = before(&sent, Draft::default(), &marks);
+        assert_eq!((back.quotes, back.text.as_str()), (quotes, "do these"));
+        assert_eq!(back.marks.iter().map(|m| m.note.as_str()).collect::<Vec<_>>(), ["smaller", "> bold"]);
+    }
+
+    #[test]
+    fn the_newest_chip_stays_in_view_when_the_row_gets_narrower() {
+        let (mut ui, mut s) = (Ui::new(), super::super::Scroll::default());
+        ui.dt = 1.0;
+        let mut rest = |w: f32| (0..60).map(|_| ui.sideways(&mut s, Rect::new(0.0, 0.0, w, 24.0), 300.0)).last();
+        assert_eq!((rest(400.0), rest(200.0), rest(400.0)), (Some(0.0), Some(100.0), Some(0.0)));
     }
 
     #[test]

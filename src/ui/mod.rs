@@ -319,6 +319,7 @@ pub struct Scroll {
     pos: f32,
     target: f32,
     content: f32,
+    wide: f32,
     anchor: Option<(u64, usize, f32)>,
 }
 
