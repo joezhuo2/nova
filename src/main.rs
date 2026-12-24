@@ -33,6 +33,7 @@ mod instructions;
 mod goal;
 mod local;
 mod make;
+mod marks;
 mod modes;
 #[cfg(windows)]
 mod splash;
