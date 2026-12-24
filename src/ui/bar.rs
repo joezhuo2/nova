@@ -9229,6 +9229,9 @@ impl Shell {
     fn edit_goal(&mut self, ui: &mut Ui, p: &mut Panel, id: &str) {
         let Some(goal) = self.goals.get(id).map(|g| format!("/goal {}", g.text)) else { return };
         let text = ui.inputs[p.input].text();
+        if text.starts_with("/goal ") {
+            return self.compose |= self.field.is_some();
+        }
         if !text.starts_with("/goal") && !(text.is_empty() && p.images.is_empty()) {
             let old = self.stashes.remove(id).unwrap_or_default();
             let base = old.pastes.len();
@@ -15544,6 +15547,21 @@ mod tests {
             let middle = |r: Rect| r.y + r.h * 0.5;
             assert!(!shell.compose && (middle(mic) - middle(icon)).abs() <= 1.0, "{draft:?} with {images} images: the microphone is level with the pencil: {mic:?} {icon:?}");
         }
+    }
+
+    #[test]
+    fn a_second_click_on_the_goal_pencil_keeps_the_edit() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.goals.insert("a".into(), crate::goal::Goal::new("tests pass"));
+        shell.open_aimed(&mut ui, "a".into());
+        let mut p = shell.panels.pop().unwrap();
+        ui.set_input(p.input, "my draft");
+        shell.edit_goal(&mut ui, &mut p, "a");
+        assert_eq!(ui.inputs[p.input].text(), "/goal tests pass");
+        ui.set_input(p.input, "/goal tests pass and lint is clean");
+        shell.edit_goal(&mut ui, &mut p, "a");
+        assert_eq!((ui.inputs[p.input].text().as_str(), shell.stashes["a"].text.as_str()), ("/goal tests pass and lint is clean", "my draft"));
     }
 
     #[test]
