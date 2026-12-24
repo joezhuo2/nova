@@ -62,6 +62,8 @@ mod local_rows;
 mod remote_rows;
 #[path = "standard_rows.rs"]
 mod standard_rows;
+#[path = "design_rows.rs"]
+mod design_rows;
 #[path = "voice_rows.rs"]
 mod voice_rows;
 #[path = "handoff_ui.rs"]
@@ -477,6 +479,7 @@ struct Picker {
     name: String,
     hsv: [f32; 3],
     start: u32,
+    was: String,
     anchor: Rect,
     rect: Rect,
     /// What the pointer holds: the hue bar when true, the colour field when false.
@@ -504,6 +507,7 @@ struct SettingRows {
     limits: usize,
     away: Vec<remote_rows::Row>,
     rules: Vec<standard_rows::Row>,
+    designs: Vec<design_rows::Row>,
     items: usize,
     known: usize,
     logins: Vec<login_rows::Row>,
@@ -788,6 +792,8 @@ pub struct Shell {
     shelled: Arc<Mutex<Vec<(Option<String>, String)>>>,
     env_seen: (f32, usize),
     standards_seen: (f32, [bool; 4]),
+    design_edit: Option<design_rows::Edit>,
+    design_seen: (f32, PathBuf, Option<&'static str>),
     own_compact: (f32, compact::Own),
     sessions: super::sessions::Sessions,
     pub card: Option<Rect>,
@@ -914,6 +920,7 @@ enum Undo {
     Connector(String, String, Value, Option<PathBuf>),
     Turn(String),
     Project(usize, crate::config::Project),
+    Design(PathBuf, Box<(crate::design::Fields, String, bool)>),
     Workflow(usize, crate::workflows::Rule),
     Rule(usize, crate::rules::Rule),
 }
@@ -2179,6 +2186,8 @@ impl Shell {
             shelled: Arc::default(),
             env_seen: (f32::MIN, 0),
             standards_seen: (f32::MIN, [false; 4]),
+            design_edit: None,
+            design_seen: (f32::MIN, PathBuf::new(), None),
             own_compact: (f32::MIN, compact::Own::default()),
             sessions,
             repos: Default::default(),
@@ -2498,7 +2507,7 @@ impl Shell {
         if self.open {
             return Some(match self.panels.last() {
                 Some(p) if p.settings && p.adding.is_some() => "account-field".into(),
-                Some(p) if p.settings && p.typing.is_some() => "number-field".into(),
+                Some(p) if (p.settings || p.projects) && p.typing.is_some() => "number-field".into(),
                 Some(p) if p.settings && p.finding => "settings-search".into(),
                 Some(p) if self.library.typing && p.group().is_some_and(|g| g.0 == library_card::LIBRARY) => "library-search".into(),
                 Some(p) if p.notes && p.finding => "notes-search".into(),
@@ -3802,6 +3811,10 @@ impl Shell {
                 c.projects.insert(i.min(c.projects.len()), p);
                 "Put back the project".into()
             }
+            Undo::Design(folder, old) => {
+                self.design_restore(&folder, *old);
+                "Put back the project's design system".into()
+            }
             Undo::Workflow(i, r) => {
                 c.workflows.insert(i.min(c.workflows.len()), r);
                 "Put back the rule".into()
@@ -4203,6 +4216,7 @@ impl Shell {
                 _ => {}
             }
         }
+        self.design_settle();
         let terminal = self.panels.last().is_some_and(|p| self.open && !p.closing && p.aim.is_some() && p.expanded && (p.tab == TERMINAL_TAB || ui.typing.is_some()));
         if !terminal && !self.leaving() && self.palette.as_ref().is_none_or(|m| m.closing) && shortcut(ui, self.config.key("palette")) {
             self.open_palette(ui);
@@ -9460,7 +9474,8 @@ impl Shell {
         let limits = launch + LAUNCH.len() + dirs + 2;
         let away = self.remote_rows();
         let rules = self.standard_rows();
-        let items = limits + 6 + away.len() + rules.len();
+        let designs = self.design_rows();
+        let items = limits + 6 + away.len() + rules.len() + designs.len();
         self.refresh_accounts();
         let known = self.accounts.1.iter().filter(|a| a.provider() == crate::accounts::CLAUDE).count();
         self.refresh_providers(ui);
@@ -9481,7 +9496,7 @@ impl Shell {
         let behaviour = (pulls..folders).chain(standards..items).collect();
         let providers = (accounts_end..rings_row).chain(servers).chain([rings_row]).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
         let sections = [general, visual, agents, behaviour, (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers, alerts, (voice_row..colors).collect()];
-        SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, rules, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
+        SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, rules, designs, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
     }
 
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
@@ -9490,9 +9505,10 @@ impl Shell {
         let field = Rect { x: view.x + across, w: (view.w - across).max(0.0), h: ui.px(ROW), ..view };
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
-        let SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, rules, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
+        let SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, rules, designs, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
         let rule_at = |row| rules.iter().position(|r| *r == row).map_or(usize::MAX, |j| limits + 6 + away.len() + j);
         let (cpu_row, memory_row) = (rule_at(standard_rows::Row::Cpu), rule_at(standard_rows::Row::Memory));
+        let design_at = limits + 6 + away.len() + rules.len();
         let mut edited = false;
         if let Some(j) = p.adding.filter(|_| focused) {
             if ui.key(NamedKey::Escape) {
@@ -9525,6 +9541,7 @@ impl Shell {
             }
         }
         if p.typing.is_some() && focused && ui.key(NamedKey::Escape) {
+            self.design_undo();
             p.typing = None;
             ui.set_input(p.input, "");
         }
@@ -9549,7 +9566,7 @@ impl Shell {
             tab = Some(cycle(self.settings_tab, step, SETTINGS_TABS.len()));
         }
         if let Some(i) = tab {
-            (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
+            (self.settings_tab, self.row, p.scroll, p.typing) = (i, None, Scroll::default(), None);
             ui.set_input(self.search_input, "");
         }
         let pill = self.settings_pill.toward(self.settings_tab as f32, ui.motion_dt());
@@ -9564,7 +9581,7 @@ impl Shell {
         ui.alpha *= if searching { 0.5 } else { 1.0 };
         let step = rail_fit(ui, side.h, stops.len());
         if let Some(i) = rail(ui, &stops, if searching { usize::MAX } else { self.settings_tab }, pill, (side.y, step), side) {
-            (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
+            (self.settings_tab, self.row, p.scroll, p.typing) = (i, None, Scroll::default(), None);
             ui.set_input(self.search_input, "");
         }
         ui.alpha = alpha;
@@ -9577,16 +9594,18 @@ impl Shell {
         };
         let over_picker = self.picker.as_ref().is_some_and(|k| ui.input.cursor.is_some_and(|c| k.rect.contains(c)));
         let (name_h, apart) = (ui.px(S24), ui.px(S16));
-        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits, limits + 6 + away.len()], [accounts_end, rings_row, switch_row, models_at, servers_at]).or_else(|| if i == items && logins.len() > 1 { Some("Claude") } else { self.login_head(&logins, i.checked_sub(items + known + ACCOUNT_ADDS.len())?) }).filter(|_| !searching)).collect();
+        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits, limits + 6 + away.len()], [accounts_end, rings_row, switch_row, models_at, servers_at]).or_else(|| design_rows::head(*designs.get(i.checked_sub(design_at)?)?, false)).or_else(|| if i == items && logins.len() > 1 { Some("Claude") } else { self.login_head(&logins, i.checked_sub(items + known + ACCOUNT_ADDS.len())?) }).filter(|_| !searching)).collect();
         let mut tall = 0.0;
         let head_h: Vec<f32> = heads.iter().enumerate().map(|(k, h)| h.map_or(0.0, |_| name_h + if k > 0 { apart } else { 0.0 })).collect();
-        let tops: Vec<f32> = head_h.iter().map(|h| (tall += h + row, tall - row).1).collect();
+        let deep = |ui: &Ui, i: usize| i.checked_sub(design_at).and_then(|j| designs.get(j)).map_or(row, |d| design_rows::tall(ui, *d));
+        let heights: Vec<f32> = rows.iter().map(|&i| deep(ui, i)).collect();
+        let tops: Vec<f32> = head_h.iter().zip(&heights).map(|(h, own)| (tall += h + own, tall - own).1).collect();
         let top_of = |k: usize| tops[k];
         let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
         if step != 0 && !rows.is_empty() {
             let k = self.row.and_then(|r| rows.iter().position(|&x| x == r)).map_or(0, |k| (k as i32 + step).clamp(0, rows.len() as i32 - 1) as usize);
             self.row = Some(rows[k]);
-            p.scroll.target = p.scroll.target.clamp(top_of(k) + row - view.h, top_of(k) - head_h[k]);
+            p.scroll.target = p.scroll.target.clamp((top_of(k) + heights[k] - view.h).min(top_of(k) - head_h[k]), top_of(k) - head_h[k]);
         }
         let space = keyed && !p.finding && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
         let activate = keyed && (space || ui.key(NamedKey::Enter));
@@ -9598,7 +9617,7 @@ impl Shell {
         let mut action = None;
         let mut anchored = false;
         for (k, &i) in rows.iter().enumerate() {
-            let r = Rect::new(view.x, y0 + top_of(k), view.w, row);
+            let r = Rect::new(view.x, y0 + top_of(k), view.w, heights[k]);
             let head = Rect::new(r.x + inset, r.y - name_h, r.w - inset * 2.0, name_h);
             if let Some(name) = heads[k].filter(|_| head.intersect(&view).h >= 1.0) {
                 ui.text_in(name, head, ui.px(11.0), DIM, Font::Tag, Some(view));
@@ -9776,6 +9795,8 @@ impl Shell {
                 action = self.remote_row(ui, p, which, remote_rows::At { i, label, r, shown, view, busy, picked, anchored: &mut anchored }).or(action);
             } else if let Some(&which) = i.checked_sub(limits + 6 + away.len()).and_then(|j| rules.get(j)) {
                 self.standard_row(ui, which, remote_rows::At { i, label, r, shown, view, busy, picked, anchored: &mut anchored });
+            } else if let Some(&which) = i.checked_sub(design_at).and_then(|j| designs.get(j)) {
+                self.design_row(ui, p, which, design_rows::Cell { who: None, i, label, r, shown, view, picked, focused });
             } else if i == step_row || i == rate_row || i == density_row || i == shell_row || i == editor_row || i == theme_row {
                 let (head, list, now): ([&str; 2], &Choices, &str) = if i == step_row { (STEP_ROW, STEP_TEXTS, &self.config.step_text) } else if i == shell_row { (SHELL_ROW, crate::term::shells(), crate::term::chosen(&self.config.terminal_shell)) } else if i == editor_row { (EDITOR_ROW, editor::editors(), editor::chosen(&self.config.file_editor)) } else if i == density_row { (DENSITY_ROW, &crate::config::STAR_DENSITIES, &self.config.star_density) } else if i == theme_row { (THEME_ROW, &crate::config::THEMES, &self.config.theme) } else { (RATE_ROW, &crate::config::FRAME_RATES, &self.config.frame_rate) };
                 let at = list.iter().position(|c| c.1 == now).unwrap_or(0);
@@ -10261,6 +10282,17 @@ impl Shell {
         models.chain([("other".to_string(), "Other model strands".to_string())]).collect()
     }
 
+    fn paint(&mut self, k: &Picker, rgb: Option<u32>) {
+        match design_rows::slot_of(&k.key) {
+            Some((who, field)) => {
+                if let Some(slot) = self.design_slot(who, field) {
+                    *slot = rgb.map_or(k.was.clone(), |c| format!("#{c:06X}"));
+                }
+            }
+            None => self.set_strand_color(&k.key, rgb.unwrap_or(k.start)),
+        }
+    }
+
     fn set_strand_color(&mut self, key: &str, rgb: u32) {
         self.config.strand_colors.remove(key);
         crate::scene::live::set_model_colors(&self.config.strand_colors);
@@ -10302,7 +10334,7 @@ impl Shell {
                 let hsv = if on_bar { [across.min(0.999), k.hsv[1], k.hsv[2]] } else { [k.hsv[0], across, (1.0 - (c.y - sv.y) / sv.h).clamp(0.05, 1.0)] };
                 if hsv != k.hsv {
                     k.hsv = hsv;
-                    self.set_strand_color(&k.key.clone(), from_hsv(hsv));
+                    self.paint(&k, Some(from_hsv(hsv)));
                 }
             }
             if focused {
@@ -10311,13 +10343,13 @@ impl Shell {
                 let hsv = nudge(k.hsv, ui.ring.as_deref() == Some("color-hue"), x, y);
                 if hsv != k.hsv {
                     k.hsv = hsv;
-                    self.set_strand_color(&k.key.clone(), from_hsv(hsv));
+                    self.paint(&k, Some(from_hsv(hsv)));
                 }
             }
             let (accept, cancel) = (focused && ui.key(NamedKey::Enter), focused && ui.key(NamedKey::Escape));
             if cancel {
                 k.hsv = to_hsv(k.start);
-                self.set_strand_color(&k.key.clone(), k.start);
+                self.paint(&k, None);
             }
             if accept || cancel {
                 self.config.save();
@@ -10388,7 +10420,10 @@ impl Shell {
                     let (j, away) = (k - LAUNCH.len() - dirs - 8, self.remote_rows());
                     match away.get(j) {
                         Some(&r) => self.remote_words(r),
-                        None => self.standard_rows().get(j - away.len()).map_or(String::new(), |&r| self.standard_words(r)),
+                        None => match self.standard_rows() {
+                            rules if j - away.len() < rules.len() => self.standard_words(rules[j - away.len()]),
+                            rules => self.design_rows().get(j - away.len() - rules.len()).map_or(String::new(), |&r| self.design_words(r)),
+                        },
                     }
                 }
                 None => NUMBERS[k - LAUNCH.len() - dirs].join("\t"),
@@ -14415,6 +14450,77 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         assert_eq!(shell.config.idle_memory, 250);
         assert!(shell.config.standards().contains("250 MB of memory"));
+    }
+
+    #[test]
+    fn the_design_system_is_typed_in_settings_and_a_project_overrides_and_resets_it() {
+        use crate::design::NOTES;
+        let mut ui = Ui::new();
+        let project = crate::config::Project { name: "api".into(), folder: std::env::temp_dir().join("nova-design-card"), ..Default::default() };
+        let mut shell = Shell::new(&mut ui, Config { projects: vec![project], ..Config::default() });
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        let has = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
+        let value = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).and_then(|a| a.value.clone()).unwrap_or_default();
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
+        settle(&mut ui, &mut shell);
+        ui.set_input(shell.search_input, "design system");
+        settle(&mut ui, &mut shell);
+        assert!(has(&ui, "design") && !has(&ui, "design-field:body_font"), "off shows only the switch");
+        click(&mut ui, &mut shell, "design");
+        settle(&mut ui, &mut shell);
+        shell.config.design[4] = "sunset".into();
+        click(&mut ui, &mut shell, "design-field:heading_font");
+        settle(&mut ui, &mut shell);
+        frame(&mut ui, &mut shell, vec![Key::Text("Inter".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        settle(&mut ui, &mut shell);
+        assert_eq!(value(&ui, "design-field:heading_font"), "Inter");
+        assert!(shell.config.design().contains("Heading font: Inter") && !shell.config.design().contains("sunset"));
+        click(&mut ui, &mut shell, "design-field:heading_font");
+        settle(&mut ui, &mut shell);
+        frame(&mut ui, &mut shell, vec![Key::Text(" Tight".into())]);
+        assert_eq!(shell.config.design[0], "Inter Tight", "typing is kept as it goes");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        assert!(shell.config.design[0] == "Inter" && shell.open, "Esc takes back the typing and leaves the card open");
+        ui.set_input(shell.search_input, "accent");
+        settle(&mut ui, &mut shell);
+        assert_eq!(value(&ui, "design-field:accent"), "sunset, Not a colour");
+        click(&mut ui, &mut shell, "design-pick:accent");
+        settle(&mut ui, &mut shell);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
+        assert!(crate::design::rgb(&shell.config.design[4]).is_some());
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        assert_eq!(shell.config.design[4], "sunset", "Esc in the picker puts the old text back");
+        settle(&mut ui, &mut shell);
+
+        let folder = shell.config.projects[0].folder.clone();
+        shell.toggle_projects(&mut ui);
+        shell.panels.last_mut().unwrap().folder = Some(folder.clone());
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "project-tab:Design");
+        settle(&mut ui, &mut shell);
+        assert_eq!(value(&ui, "design-field:heading_font"), "Inter, Global");
+        assert!(!has(&ui, "project-design-reset"));
+        for (key, text) in [("file", "DESIGN.md"), ("heading_font", "Lora")] {
+            click(&mut ui, &mut shell, &format!("design-field:{key}"));
+            settle(&mut ui, &mut shell);
+            frame(&mut ui, &mut shell, vec![Key::Text(text.into())]);
+            frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+            settle(&mut ui, &mut shell);
+        }
+        assert_eq!((value(&ui, "design-field:heading_font").as_str(), value(&ui, "design-field:file").as_str()), ("Lora", "DESIGN.md, Not found"));
+        let said = Config { folder: Some(folder), ..shell.config.clone() }.design();
+        assert!(said.contains("Heading font: Lora") && said.contains("`DESIGN.md`"));
+        click(&mut ui, &mut shell, "project-design-reset");
+        settle(&mut ui, &mut shell);
+        assert!(!shell.config.projects[0].own_design() && !shell.config.projects[0].design_off && value(&ui, "design-field:heading_font") == "Inter, Global");
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+Z".into())]);
+        assert_eq!(shell.config.projects[0].design[0], "Lora", "a reset can be taken back");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "project-design");
+        settle(&mut ui, &mut shell);
+        assert!(shell.config.projects[0].design_off && !has(&ui, "design-field:heading_font"));
+        assert!(design_rows::tall(&ui, design_rows::Row::Field(NOTES)) > ui.px(ROW));
     }
 
     #[test]
