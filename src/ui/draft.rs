@@ -25,8 +25,14 @@ impl Draft {
 }
 
 pub fn kept(id: &str, draft: Draft) -> Option<(String, Draft)> {
-    let draft = Draft { images: Vec::new(), ..draft };
-    let size = draft.text.len() + draft.pastes.iter().chain(&draft.quotes).map(String::len).sum::<usize>();
+    let mut draft = Draft { images: Vec::new(), ..draft };
+    let size = draft.text.len() + draft.pastes.iter().map(String::len).sum::<usize>();
+    let mut quoted = size;
+    draft.quotes.retain(|q| {
+        let fits = quoted + q.len() <= KEEP_BYTES;
+        quoted += if fits { q.len() } else { 0 };
+        fits
+    });
     (!draft.is_empty() && size <= KEEP_BYTES).then(|| (id.into(), draft))
 }
 
@@ -234,6 +240,9 @@ mod tests {
     fn the_file_is_capped_in_chats_and_in_bytes_per_draft() {
         assert!(kept("big", "x".repeat(KEEP_BYTES + 1), Vec::new()).is_none());
         assert!(kept("big", "x".into(), vec!["y".repeat(KEEP_BYTES)]).is_none(), "pastes count toward the cap");
+        let quotes = vec!["q".repeat(KEEP_BYTES + 1), "short".into()];
+        let (_, long) = super::kept("quoted", Draft { text: "typed".into(), quotes, ..Draft::default() }).unwrap();
+        assert_eq!((long.text.as_str(), long.quotes), ("typed", vec!["short".to_string()]), "a quote too long to save never takes the typed text with it");
         assert!(kept("ok", "x".repeat(KEEP_BYTES), Vec::new()).is_some());
         let many: Vec<_> = (0..KEEP_CHATS + 5).map(|i| kept(&i.to_string(), format!("t{i}"), Vec::new()).unwrap()).collect();
         let merged = merge(&[], many.clone());
