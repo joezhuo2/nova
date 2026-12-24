@@ -73,7 +73,7 @@ pub(super) const EDIT: &str = "\u{E70F}";
 const CHEVRON_UP: &str = "\u{E70E}";
 const CHEVRON_DOWN: &str = "\u{E70D}";
 const COPIED_SECS: f32 = 1.5;
-const PEEK_LINES: f32 = 8.0;
+pub(super) const PEEK_LINES: f32 = 8.0;
 const SPARE_LINES: f32 = 3.0;
 const PENDING: &str = "\u{EA3A}";
 
@@ -1359,8 +1359,11 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         _ => t.files.keys().map(|path| (shown(path).into(), DIM)).collect(),
     };
     let said_by = |i: usize| a.messages.get(i).filter(|m| tab == 0 && !m.thinking && !m.marker && !m.note && !m.draft).map(|m| !m.user);
-    let quotes: Vec<Vec<String>> = rows.iter_mut().enumerate().map(|(i, r)| {
-        let (quotes, rest) = if r.0.starts_with('>') && said_by(i) == Some(false) { quote::split(&r.0) } else { return Vec::new() };
+    let quotes: Vec<Vec<quote::Part>> = rows.iter_mut().enumerate().map(|(i, r)| {
+        if said_by(i) != Some(false) {
+            return Vec::new();
+        }
+        let (quotes, rest) = quote::parts(&r.0);
         if !quotes.is_empty() {
             r.0 = rest.to_string().into();
         }
@@ -1423,12 +1426,12 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     let mut own = vec![0.0; rows.len()];
     let mut cuts: Vec<Option<f32>> = vec![None; rows.len()];
     let (list, past) = (hash_of(("rows", &a.id, tab)), if tab == 0 { a.past.len() } else { 0 });
-    let at = scroll.anchor.filter(|k| k.0 == list).and_then(|k| k.1.checked_sub(past)).or(mark.map(|m| m.0)).map_or(rows.len(), |i| i.min(rows.len()));
-    let order: [Box<dyn Iterator<Item = usize>>; 2] = [Box::new(at..rows.len()), Box::new((0..at).rev())];
-    for order in order {
     if tab == 0 {
         ui.follow(list, &a.slid);
     }
+    let at = scroll.anchor.filter(|k| k.0 == list).and_then(|k| k.1.checked_sub(past)).or(mark.map(|m| m.0)).map_or(rows.len(), |i| i.min(rows.len()));
+    let order: [Box<dyn Iterator<Item = usize>>; 2] = [Box::new(at..rows.len()), Box::new((0..at).rev())];
+    for order in order {
         let mut room = view.h;
         for i in order {
             let ((text, color), wrap, near) = (&rows[i], wrap_at(i), room > 0.0);
@@ -1560,7 +1563,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
             let said = match counts.get(i) {
                 Some((added, removed)) => format!("{added} {removed} {text}{}", files.get(i).and_then(|f| t.whose(a, f)).map_or(String::new(), |by| format!(", {by}"))),
                 None if unread(i) => format!("You, not read yet: {text}"),
-                None if mine(i) => format!("You: {}{text}", quoted(i).map_or(String::new(), |q| format!("quoting {}: ", q.join(", ")))),
+                None if mine(i) => format!("You: {}{text}", quoted(i).map_or(String::new(), |q| q.iter().map(|(quote, t)| format!("{}{t}: ", if *quote { "quoting " } else { "" })).collect())),
                 None if tab == 1 => format!("{} {text}", a.steps[i].tool),
                 None => text.to_string(),
             };

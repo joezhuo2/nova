@@ -37,6 +37,11 @@ pub fn native(prompt: &str) -> Option<(&str, &str)> {
     NATIVE.iter().any(|c| c.0 == name).then_some((name, args))
 }
 
+pub fn named(prompt: &str) -> bool {
+    let word = prompt.strip_prefix('/').and_then(|r| r.split(char::is_whitespace).next());
+    word.is_some_and(|w| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || "-_:.".contains(c)))
+}
+
 /// The control request that answers `name`, for the commands that ask the running session.
 pub fn request(name: &str, args: &str) -> Option<Value> {
     Some(match (name, args.split_once(' ')) {

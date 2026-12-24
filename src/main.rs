@@ -548,10 +548,12 @@ impl State {
         }
         let first = project.filter(|p| p.coordinator == id && self.store.get(id).is_some_and(|a| a.messages.is_empty()));
         let text = &first.map_or(text.to_string(), |p| self.shell.config.with_pins(&p.folder, text));
-        self.deliver_text(id, text);
+        if !self.deliver_text(id, text) {
+            self.shell.set_draft(&mut self.ui, id.into(), text);
+        }
     }
 
-    fn deliver_text(&mut self, id: &str, text: &str) {
+    fn deliver_text(&mut self, id: &str, text: &str) -> bool {
         let told = if self.unmoded.remove(id) { format!("{}\n\n{text}", modes::ULTRA_OFF) } else { text.to_string() };
         let note = self.shell.role_due(id, text).filter(|_| !self.store.get(id).is_some_and(|a| make::is(&a.model)));
         let told = format!("{told}{}", note.as_deref().unwrap_or_default());
@@ -563,11 +565,18 @@ impl State {
                 }
                 self.said(id, text, Some(uuid));
             }
-            Some(Err(e)) => self.shell.notice = Some(format!("Could not send: {e}")),
+            Some(Err(e)) => {
+                (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("Could not send: {e}")));
+                return false;
+            }
             None if self.demo => self.said(id, text, None),
-            None if self.restarts.iter().any(|r| r == id) => (self.shell.notice_ok, self.shell.notice) = (false, Some("The session is restarting: send again in a moment".into())),
+            None if self.restarts.iter().any(|r| r == id) => {
+                (self.shell.notice_ok, self.shell.notice) = (false, Some("The session is restarting: send again in a moment".into()));
+                return false;
+            }
             None => self.resume(id, text),
         }
+        true
     }
 
     fn config_of(&self, id: &str) -> Config {
@@ -3318,7 +3327,7 @@ impl State {
         let held = a.limited_until.is_some_and(|u| u > context::now()) || self.shell.config.paused(id) || self.shell.has_queued(id);
         let Some(w) = self.persisting.get_mut(id) else { return };
         match w.turn_end(result, !a.tasks.is_empty()) {
-            modes::Next::Send(text) if !held => self.deliver_text(id, text),
+            modes::Next::Send(text) if !held => _ = self.deliver_text(id, text),
             modes::Next::Stop(why) => self.store.apply(id, AgentEvent::Text(Message { user: false, text: format!("**Persistent mode stopped:** {why}. Send a message to carry on."), ..Default::default() })),
             _ => {}
         }

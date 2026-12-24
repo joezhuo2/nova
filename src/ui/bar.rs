@@ -1134,7 +1134,7 @@ struct Panel {
     file: Option<FileView>,
     kept: Vec<FileView>,
     memory: bool,
-    editing: Option<(String, String, Rect)>,
+    editing: Option<(String, Draft, Rect)>,
     skills: bool,
     section: usize,
     section_glide: Rubber,
@@ -1200,6 +1200,11 @@ impl Panel {
 
     fn draft(&self, ui: &Ui) -> Draft {
         Draft { text: ui.inputs[self.input].text(), pastes: self.pastes.clone(), images: self.images.clone(), quotes: self.quotes.clone() }
+    }
+
+    fn put(&mut self, ui: &mut Ui, draft: Draft) {
+        ui.set_input(self.input, &draft.text);
+        (self.pastes, self.images, self.quotes) = (draft.pastes, draft.images, draft.quotes);
     }
 
     fn bare(&self) -> bool {
@@ -1816,8 +1821,8 @@ fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect) -> 
         let text = inspect::shown_text(m, &pins);
         let sent = if m.user { ui.attached(text) } else { None };
         let text = sent.as_ref().map_or(text, |s| &s.0);
-        let (quotes, text) = if m.user && !m.thinking { quote::split(text) } else { (Vec::new(), text) };
-        let n = quotes.iter().map(|q| ui.occurrences(q, true)).sum::<usize>() + ui.occurrences(text, !m.user && !m.thinking);
+        let (quotes, text) = if m.user && !m.thinking { quote::parts(text) } else { (Vec::new(), text) };
+        let n = quotes.iter().map(|(quote, q)| ui.occurrences(q, *quote)).sum::<usize>() + ui.occurrences(text, !m.user && !m.thinking);
         found.extend((0..n).rev().map(|k| (false, i, k)));
     }
     earlier(p, a, &query);
@@ -4020,9 +4025,17 @@ impl Shell {
     }
 
     pub fn set_draft(&mut self, ui: &mut Ui, id: String, text: &str) {
-        match self.panels.iter().find(|p| p.aim.as_ref() == Some(&id)) {
-            Some(p) => ui.set_input(p.input, text),
-            None => _ = self.drafts.insert(id, Draft { text: text.into(), ..Draft::default() }),
+        let typed = crate::agents::relay::typed(text);
+        let text = typed.as_deref().unwrap_or(text);
+        match self.panels.iter_mut().find(|p| p.aim.as_ref() == Some(&id)) {
+            Some(p) => {
+                let draft = quote::before(text, p.draft(ui));
+                p.put(ui, draft);
+            }
+            None => {
+                let draft = quote::before(text, self.drafts.remove(&id).unwrap_or_default());
+                self.drafts.insert(id, draft);
+            }
         }
     }
 
@@ -6425,6 +6438,7 @@ impl Shell {
                 menu.closing = true;
                 if let Some(p) = self.panels.iter_mut().find(|p| i == 0 && p.aim.as_ref() == Some(&id)) {
                     p.quotes.push(quote.clone());
+                    ui.quoting.tapped = Some(menu.rect);
                     (p.finding, self.compose, ui.selection) = (false, true, None);
                 } else if i == 1 {
                     Ui::copy(copy.clone());
@@ -6438,7 +6452,6 @@ impl Shell {
         }
     }
 
-                    ui.quoting.tapped = Some(menu.rect);
     fn rewind_menu(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
         let (id, at, anchor, mut menu, resend, mut plan) = self.rewind_menu.take()?;
         if let Some((_, _, rx)) = self.planning.as_ref().filter(|p| p.0 == id && p.1 == at) {
@@ -6492,9 +6505,7 @@ impl Shell {
                 action = Some(Action::Rewind(id.clone(), at.clone(), i == 1, resend.clone()));
                 if let Some(p) = self.panels.iter_mut().find(|p| resend.is_some() && p.aim.as_ref() == Some(&id)) {
                     if let Some((_, draft, _)) = p.editing.take() {
-                        ui.set_input(p.input, &draft);
-                        p.images.clear();
-                        p.quotes.clear();
+                        p.put(ui, draft);
                     }
                 }
             }
@@ -8353,6 +8364,7 @@ impl Shell {
                     ui.drafts.live = focused && !p.finding;
                     ui.quoting.on = p.tab == 0 && blocked.is_none();
                     ui.quoting.now = ui.quoting.on && focused && shortcut(ui, self.config.key("quote"));
+                    ui.quoting.field = (focused && blocked.is_none()).then_some(if p.finding { find_input } else { p.input });
                     ui.quoting.key = self.config.key("quote").to_string();
                     p.scroll.target += ui.px(-self.apps.wheels.remove(&a.id).unwrap_or(0.0));
                     let picked = inspect::history(ui, a, &touched, p.tab, merged, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
@@ -8364,7 +8376,6 @@ impl Shell {
                         (p.finding, self.compose) = (false, true);
                     }
                     if let Some((at, quote, copy)) = ui.quoting.menu.take() {
-                    ui.quoting.field = (focused && blocked.is_none()).then_some(if p.finding { find_input } else { p.input });
                         self.quote_menu = Some((a.id.clone(), Rect::new(at.x, at.y, 1.0, 1.0), Menu::default(), quote, copy));
                     }
                     ui.quoting.on = false;
@@ -8394,8 +8405,8 @@ impl Shell {
                         }
                         Some((at, button, true)) => {
                             let said = a.messages.iter().find(|m| m.id.as_ref() == Some(&at)).map_or(String::new(), |m| m.text.clone());
-                            let draft = p.editing.take().map_or_else(|| ui.inputs[p.input].text(), |e| e.1);
-                            ui.set_input(p.input, &said);
+                            let draft = p.editing.take().map_or_else(|| p.draft(ui), |e| e.1);
+                            p.put(ui, quote::before(&said, Draft::default()));
                             p.editing = Some((at, draft, button));
                         }
                         None => {}
@@ -8529,8 +8540,8 @@ impl Shell {
                 e.2 = r;
                 if ui.clicked(cancel) {
                     let draft = std::mem::take(&mut e.1);
-                    ui.set_input(p.input, &draft);
                     p.editing = None;
+                    p.put(ui, draft);
                 }
                 row.w -= cw + ui.px(8.0);
             }
@@ -8927,7 +8938,7 @@ impl Shell {
             } else if ui.vim_escape(p.input, self.config.vim && blocked.is_none()) {
             } else if p.editing.is_some() && ui.key(NamedKey::Escape) {
                 let draft = p.editing.take().map(|e| e.1).unwrap_or_default();
-                ui.set_input(p.input, &draft);
+                p.put(ui, draft);
             } else if let Some(((at, anchor), a)) = resend.zip(agent).filter(|_| ui.key(NamedKey::Enter)) {
                 self.rewind_menu = Some((a.id.clone(), at, anchor, Menu { right: true, ..Menu::default() }, Some(quote::lead(&p.quotes, &attach(draft::unfold(text.trim(), &p.pastes).trim(), &p.images, &folder))), None));
             } else if p.comment_on.is_some() && ui.key(NamedKey::Escape) {
@@ -8947,11 +8958,23 @@ impl Shell {
             } else if blocked.is_none() && !ui.input.mods.shift_key() && p.images.iter().any(|f| crate::remote::seen(&folder, f).is_none()) && ui.key(NamedKey::Enter) {
                 (self.notice_ok, self.notice) = (false, Some("Images on this PC cannot reach an SSH machine: remove them, or copy them there and give the path".into()));
             } else if blocked.is_none() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter) && !(text.trim().is_empty() && p.bare()) {
-                let prompt = attach(draft::unfold(text.trim(), &std::mem::take(&mut p.pastes)).trim(), &std::mem::take(&mut p.images), &folder);
-                let quotes = std::mem::take(&mut p.quotes);
-                let to = prompt.split_once(char::is_whitespace).filter(|_| !quotes.is_empty() && agent.is_some_and(|a| crate::agents::relay::to(v.store, a, &prompt).is_some()));
-                let prompt = to.map_or_else(|| quote::lead(&quotes, &prompt), |(name, said)| format!("{name} {}", quote::lead(&quotes, said.trim())));
-                (p.outside, sent) = (None, true);
+                let said = attach(draft::unfold(text.trim(), &p.pastes).trim(), &p.images, &folder);
+                let memory = said.strip_prefix('#').filter(|m| !m.contains('\n') && !m.starts_with('#')).map(str::trim).filter(|m| !m.is_empty());
+                let run = said.strip_prefix('!').map(str::trim).filter(|c| !c.is_empty());
+                let command = sub.is_none() && (memory.is_some() || run.is_some() || crate::agents::slash::named(&said));
+                let quotes: &[String] = if command { &[] } else { &p.quotes };
+                let to = said.split_once(char::is_whitespace).filter(|_| !quotes.is_empty() && agent.is_some_and(|a| crate::agents::relay::to(v.store, a, &said).is_some()));
+                let prompt = to.map_or_else(|| quote::lead(quotes, &said), |(name, said)| format!("{name} {}", quote::lead(quotes, said.trim())));
+                sent = match sub {
+                    Some(s) => crate::agents::relay::send(v.store, &s.id, &prompt).is_ok(),
+                    None => !agent.and_then(|a| crate::agents::relay::to(v.store, a, &prompt)).is_some_and(|r| r.is_err()),
+                };
+                if sent {
+                    (p.outside, p.pastes, p.images) = (None, Vec::new(), Vec::new());
+                    if !command {
+                        p.quotes.clear();
+                    }
+                }
                 self.prompts.retain(|old| *old != prompt);
                 self.prompts.push(prompt.clone());
                 if self.prompts.len() > PROMPTS {
@@ -8962,8 +8985,6 @@ impl Shell {
                     _ = std::fs::write(file, serde_json::to_string(&self.prompts).unwrap_or_default());
                 }
                 p.recall = None;
-                let memory = prompt.strip_prefix('#').filter(|m| !m.contains('\n') && !m.starts_with('#')).map(str::trim).filter(|m| !m.is_empty());
-                let run = prompt.strip_prefix('!').map(str::trim).filter(|c| !c.is_empty());
                 if let Some(s) = sub {
                     match crate::agents::relay::send(v.store, &s.id, &prompt) {
                         Ok((root, said)) => {
@@ -9033,11 +9054,13 @@ impl Shell {
                     }
                 }
             } else if text.is_empty() && agent.is_some_and(|a| self.queued.contains_key(&a.id)) && ui.key(NamedKey::Backspace) {
-                ui.set_input(p.input, &agent.and_then(|a| self.queued.remove(&a.id)).map(|q| crate::agents::relay::queued(&q, crate::agents::relay::typed, "\n\n")).unwrap_or_default());
+                let back = agent.and_then(|a| self.queued.remove(&a.id)).map(|q| crate::agents::relay::queued(&q, crate::agents::relay::typed, "\n\n")).unwrap_or_default();
+                let draft = quote::before(&back, p.draft(ui));
+                p.put(ui, draft);
             }
             if let Some(back) = (sent && !p.closing && ui.inputs[p.input].text().is_empty()).then(|| self.stashes.remove(&here)).flatten() {
-                ui.set_input(p.input, &back.text);
-                (p.pastes, p.images, p.quotes) = (back.pastes, back.images, back.quotes);
+                let quotes = std::mem::take(&mut p.quotes).into_iter().chain(back.quotes).collect();
+                p.put(ui, Draft { quotes, ..back });
             }
         }
         let text = ui.inputs[p.input].text();
@@ -9288,10 +9311,10 @@ impl Shell {
                 ui.hint(b, about);
                 ui.describe(format!("held:{word}"), Role::Button, about, b);
                 if hit && word == "Edit" {
-                    let typed = ui.inputs[p.input].text();
                     let back = crate::agents::relay::queued(&q, crate::agents::relay::typed, "\n\n");
                     self.queued.remove(here);
-                    ui.set_input(p.input, &if typed.trim().is_empty() { back } else { format!("{back}\n\n{typed}") });
+                    let draft = quote::before(&back, p.draft(ui));
+                    p.put(ui, draft);
                 } else if hit {
                     let (first, rest) = crate::agents::relay::dequeue(&q);
                     action = Some(Action::Send(here.to_string(), first.to_string()));
@@ -13107,6 +13130,265 @@ mod tests {
         assert!(matches!(sent, Some(Action::Send(id, text)) if id == "a" && text == format!("fix {}", log.trim_end())), "the full paste goes in place of its chip");
         assert_eq!(ui.inputs[shell.top().input].text(), "keep this", "the stashed draft comes back after the send");
         assert!(shell.stashes.is_empty() && shell.top().pastes.is_empty());
+    }
+
+    struct Chat { ui: Ui, shell: Shell, store: Store, last: Option<Action> }
+
+    impl Chat {
+        fn new() -> Chat {
+            Chat::laid("orbit")
+        }
+
+        fn laid(layout: &str) -> Chat {
+            let mut ui = Ui::new();
+            let shell = Shell::new(&mut ui, Config { layout: layout.into(), ..Config::default() });
+            let mut store = Store::default();
+            store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "m".into(), mode: "auto".into() });
+            Chat { ui, shell, store, last: None }
+        }
+
+        fn say(&mut self, user: bool, text: &str) {
+            let n = self.store.get("a").map_or(0, |a| a.messages.len() as u64);
+            self.store.apply("a", AgentEvent::Text(Message { user, text: text.into(), id: user.then(|| format!("u{n}")), at: 10 + n * 10, ..Default::default() }));
+        }
+
+        fn open(&mut self) {
+            self.shell.open_aimed(&mut self.ui, "a".into());
+            self.shell.panels.last_mut().unwrap().expanded = true;
+            self.rest();
+        }
+
+        fn fill(&mut self, text: &str, quotes: &[&str]) {
+            self.ui.set_input(self.shell.top().input, text);
+            self.shell.panels.last_mut().unwrap().quotes = quotes.iter().map(|q| q.to_string()).collect();
+            self.shell.compose = true;
+            self.rest();
+        }
+
+        fn step(&mut self, keys: Vec<Key>) {
+            let action = frame_with(&mut self.ui, &mut self.shell, keys, &self.store, true);
+            self.last = action.filter(|a| !matches!(a, Action::Older(..) | Action::Trim(_))).or(self.last.take());
+        }
+
+        fn rest(&mut self) {
+            (0..40).for_each(|_| self.step(Vec::new()));
+        }
+
+        fn key(&mut self, key: Key) {
+            self.step(vec![key]);
+            self.rest();
+        }
+
+        fn mouse(&mut self, at: Vec2, pressed: bool, down: bool) {
+            (self.ui.input.cursor, self.ui.input.pressed, self.ui.input.down) = (Some(at), pressed, down);
+            self.step(Vec::new());
+            self.ui.input.pressed = false;
+        }
+
+        fn click(&mut self, key: &str) {
+            let r = self.spot(key);
+            let at = Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5);
+            self.mouse(at, false, false);
+            self.mouse(at, true, true);
+            self.mouse(at, false, false);
+            self.rest();
+        }
+
+        fn select(&mut self, row: &str, wide: f32) {
+            let r = self.spot(row);
+            self.mouse(Vec2::new(r.x + 1.0, r.y + 8.0), true, true);
+            self.mouse(Vec2::new(r.x + wide, r.y + 8.0), false, true);
+            self.mouse(Vec2::new(r.x + wide, r.y + 8.0), false, false);
+            self.rest();
+        }
+
+        fn right(&mut self, row: &str) {
+            let r = self.spot(row);
+            (self.ui.input.cursor, self.ui.input.secondary) = (Some(Vec2::new(r.x + 10.0, r.y + 8.0)), true);
+            self.step(Vec::new());
+            self.ui.input.secondary = false;
+            self.rest();
+        }
+
+        fn spot(&self, key: &str) -> Rect {
+            self.ui.access.iter().find(|a| a.key == key).map(|a| a.rect).unwrap_or_else(|| panic!("no {key} in {:?}", self.ui.access.iter().map(|a| a.key.as_str()).collect::<Vec<_>>()))
+        }
+
+        fn shown(&self) -> (String, Vec<String>) {
+            (self.ui.inputs[self.shell.top().input].text(), self.shell.top().quotes.clone())
+        }
+
+        fn sent(&mut self) -> Option<String> {
+            self.last.take().map(|a| match a {
+                Action::Send(_, text) => text,
+                Action::Rewind(_, _, _, text) => format!("again {}", text.unwrap_or_default()),
+                Action::Slash(_, name, args) => format!("/{name} {args}").trim().into(),
+                _ => "something else".into(),
+            })
+        }
+    }
+
+    fn has(text: &str, quotes: &[&str]) -> (String, Vec<String>) {
+        (text.into(), quotes.iter().map(|q| q.to_string()).collect())
+    }
+
+    #[test]
+    fn editing_an_earlier_message_leaves_the_drafts_quotes_alone() {
+        let mut c = Chat::new();
+        c.say(true, "> old quote\n\nold question");
+        c.say(false, "An answer.");
+        c.open();
+        c.fill("my draft", &["mine"]);
+        let edit = |c: &mut Chat| {
+            let r = c.spot("row:0");
+            c.mouse(Vec2::new(r.x + 4.0, r.y + r.h * 0.5), false, false);
+            c.rest();
+            c.click("edit:0");
+            assert_eq!(c.shown(), has("old question", &["old quote"]), "the message's own quote is a chip again");
+        };
+        edit(&mut c);
+        c.key(Key::Named(NamedKey::Escape));
+        assert_eq!(c.shown(), has("my draft", &["mine"]));
+        edit(&mut c);
+        c.click("edit-cancel");
+        assert_eq!(c.shown(), has("my draft", &["mine"]));
+        edit(&mut c);
+        c.key(Key::Named(NamedKey::Enter));
+        c.key(Key::Named(NamedKey::Enter));
+        assert_eq!(c.sent().unwrap(), "again > old quote\n\nold question");
+        assert_eq!(c.shown(), has("my draft", &["mine"]));
+    }
+
+    #[test]
+    fn a_refused_send_keeps_the_quotes_and_a_failed_one_brings_them_back() {
+        let mut c = Chat::new();
+        c.store.apply("a", AgentEvent::Subagent { id: "child".into(), title: "helper".into(), model: None });
+        c.say(false, "An answer.");
+        c.open();
+        c.fill("@helper please check", &["keep me"]);
+        c.key(Key::Named(NamedKey::Enter));
+        assert!(c.sent().is_none() && c.shell.notice.is_some());
+        assert_eq!(c.shown(), has("@helper please check", &["keep me"]));
+        c.store.apply("child", AgentEvent::AgentId("a1b2".into()));
+        c.key(Key::Named(NamedKey::Enter));
+        assert!(c.sent().unwrap().contains("> keep me"));
+        assert_eq!(c.shown(), has("", &[]));
+        c.fill("typed since", &["new"]);
+        c.shell.set_draft(&mut c.ui, "a".into(), "> old\n\nfailed");
+        assert_eq!(c.shown(), has("failed\n\n> new\n\ntyped since", &["old"]));
+    }
+
+    #[test]
+    fn a_command_works_with_a_quote_in_the_box_and_leaves_it_for_the_next_message() {
+        for (text, want) in [("/context", Some("/context")), ("/clear", Some("/clear")), ("/plugin:skill go", Some("/plugin:skill go")), ("!", Some("> q\n\n!")), ("/home/me is full", Some("> q\n\n/home/me is full"))] {
+            let mut c = Chat::new();
+            c.say(false, "An answer.");
+            c.open();
+            c.fill(text, &["q"]);
+            c.step(vec![Key::Named(NamedKey::Enter)]);
+            let sent = c.sent();
+            assert_eq!(sent.as_deref(), want, "{text}");
+            assert_eq!(c.shown(), if sent.unwrap().starts_with('>') { has("", &[]) } else { has("", &["q"]) }, "{text}");
+        }
+        let mut c = Chat::new();
+        c.say(false, "An answer.");
+        c.open();
+        c.fill("!echo hi", &["q"]);
+        c.step(vec![Key::Named(NamedKey::Enter)]);
+        assert!(c.sent().is_none_or(|s| !s.contains("> q")));
+        assert_eq!(c.shown(), has("", &["q"]), "a shell command leaves it too");
+    }
+
+    #[test]
+    fn copying_follows_the_newest_selection_and_never_empties_the_clipboard() {
+        let copied = || quote::COPIED.with(|c| c.borrow().clone());
+        let copy = Key::Shortcut("Ctrl+C".into());
+        let mut c = Chat::new();
+        c.say(false, "First answer words");
+        c.open();
+        c.fill("box text", &[]);
+        c.key(Key::Shortcut("Ctrl+A".into()));
+        Ui::copy("before".into());
+        c.select("row:0", 300.0);
+        c.key(copy.clone());
+        assert_eq!(copied(), "First answer words", "a new selection in the messages takes over from the box");
+        c.key(Key::Shortcut("Ctrl+A".into()));
+        Ui::copy("before".into());
+        c.key(copy.clone());
+        assert_eq!(copied(), "before", "the box copies its own selection");
+        c.ui.set_input(c.shell.top().input, "");
+        (0..70).for_each(|i| c.say(false, &format!("Message {i}")));
+        c.rest();
+        c.key(copy);
+        assert_eq!(copied(), "before", "text that is no longer loaded copies nothing");
+    }
+
+    #[test]
+    fn a_selection_stays_on_its_message_when_one_is_slotted_in_above() {
+        let mut c = Chat::new();
+        ["Alpha one", "Bravo two", "Charlie three"].iter().for_each(|t| c.say(false, t));
+        c.open();
+        c.select("row:2", 300.0);
+        for _ in 0..2 {
+            c.store.agents.iter_mut().find(|a| a.id == "a").unwrap().slot(Message { text: "Late".into(), at: 15, ..Default::default() });
+            c.rest();
+        }
+        c.key(Key::Shortcut("Alt+Q".into()));
+        assert_eq!(c.shown().1, ["Charlie three"]);
+        c.select("row:4", 300.0);
+        c.key(Key::Shortcut("Alt+Q".into()));
+        assert_eq!(c.shown().1, ["Charlie three", "Charlie three"], "a selection made after it is not moved");
+    }
+
+    #[test]
+    fn held_messages_with_quotes_come_back_in_order() {
+        let mut c = Chat::new();
+        c.say(false, "An answer.");
+        c.store.apply("a", AgentEvent::Status(Status::Working));
+        c.open();
+        for (quote, text) in [("q1", "first"), ("q2", "second")] {
+            c.fill(text, &[quote]);
+            c.key(Key::Named(NamedKey::Enter));
+        }
+        c.fill("third", &["q3"]);
+        c.click("held:Edit");
+        assert_eq!(c.shown(), has("first\n\n> q2\n\nsecond\n\n> q3\n\nthird", &["q1"]));
+        c.key(Key::Named(NamedKey::Enter));
+        assert_eq!(c.shell.queued["a"], "> q1\n\nfirst\n\n> q2\n\nsecond\n\n> q3\n\nthird");
+        c.key(Key::Named(NamedKey::Backspace));
+        assert_eq!(c.shown(), has("first\n\n> q2\n\nsecond\n\n> q3\n\nthird", &["q1"]));
+    }
+
+    #[test]
+    fn a_right_click_on_an_answer_works_while_the_users_own_text_is_selected() {
+        let mut c = Chat::new();
+        c.say(true, "my own question");
+        c.say(false, "The answer");
+        c.open();
+        c.select("row:0", 60.0);
+        c.right("row:1");
+        assert_eq!(c.shell.quote_menu.as_ref().map(|m| m.3.as_str()), Some("The answer"));
+    }
+
+    #[test]
+    fn a_double_click_on_reply_is_one_click() {
+        let mut c = Chat::laid("console");
+        c.say(false, "First answer words");
+        c.open();
+        c.fill("", &[]);
+        c.select("row:0", 60.0);
+        let r = c.spot("reply");
+        let at = Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5);
+        for double in [false, true] {
+            c.ui.input.double = double;
+            c.mouse(at, true, true);
+            c.mouse(at, false, false);
+            (0..8).for_each(|_| c.step(Vec::new()));
+        }
+        assert!(c.shown().1.len() == 1 && c.shell.compose && c.ui.selection.is_none(), "{:?}", c.shown());
+        c.ui.input.double = false;
+        c.mouse(at, true, true);
+        assert!(!c.shell.compose, "a later click counts again");
     }
 
     #[test]
