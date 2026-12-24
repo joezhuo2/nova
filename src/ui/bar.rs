@@ -4021,9 +4021,20 @@ impl Shell {
     }
 
     pub fn set_draft(&mut self, ui: &mut Ui, id: String, text: &str) {
-        match self.panels.iter().find(|p| p.aim.as_ref() == Some(&id)) {
-            Some(p) => ui.set_input(p.input, text),
-            None => _ = self.drafts.insert(id, Draft { text: text.into(), ..Draft::default() }),
+        let beside = |typed: &str| match typed.trim() {
+            "" => text.to_string(),
+            t if t == text.trim() => typed.to_string(),
+            _ => format!("{typed}\n\n{text}"),
+        };
+        match self.panels.iter().flat_map(Panel::all).find(|p| p.aim.as_ref() == Some(&id)).map(|p| p.input) {
+            Some(input) => {
+                let all = beside(&ui.inputs[input].text());
+                ui.set_input(input, &all);
+            }
+            None => {
+                let d = self.drafts.entry(id).or_default();
+                d.text = beside(&d.text);
+            }
         }
     }
 
@@ -12971,6 +12982,20 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "undo");
         assert_eq!((shell.config.schedules.len(), shell.notice.as_deref()), (2, Some("Put back the schedule")), "and so does the Undo on its notice");
+    }
+
+    #[test]
+    fn a_message_handed_back_never_replaces_what_was_typed() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let pasted = Draft { text: "typed".into(), pastes: vec!["long".into()], ..Draft::default() };
+        shell.drafts.insert("a".into(), pasted);
+        shell.set_draft(&mut ui, "a".into(), "sent");
+        shell.set_draft(&mut ui, "b".into(), "sent");
+        assert_eq!((shell.drafts["a"].text.as_str(), shell.drafts["a"].pastes.len(), shell.drafts["b"].text.as_str()), ("typed\n\nsent", 1, "sent"));
+        shell.open_aimed_with(&mut ui, "c".into(), "typed");
+        shell.set_draft(&mut ui, "c".into(), "sent");
+        assert_eq!(ui.inputs[shell.top().input].text(), "typed\n\nsent");
     }
 
     #[test]
