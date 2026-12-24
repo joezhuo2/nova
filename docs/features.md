@@ -218,7 +218,7 @@ rows stay, and so does the thinking orb.
   switch. **Edit** opens a group's rules in your editor (they are kept in
   `standards/` in Nova's settings folder), and **Reset** goes back to Nova's
   own. **Idle CPU target** and **Memory target** are the numbers agents aim for,
-  decimals such as 0.3 included; 0 means they only measure. A project's own written standards win. In Eco and
+  decimals such as 0.3 included, and 1,500 MB is fifteen hundred; 0 means they only measure. A project's own written standards win. In Eco and
   Feather mode the checks at the end of each group are left out. The rules cost
   time: small test apps took over twice as long and used about half again as
   many tokens. In Eco mode the difference was small.
@@ -1131,13 +1131,13 @@ rows stay, and so does the thinking orb.
   - **Expand thoughts, tool calls and hook notes** (Behaviour, on by default).
     Off folds everything between two messages into one row, such as "2
     thoughts, 5 tool calls", in every chat at once. A row you open or close
-    yourself stays that way. Requests that wait for you are never folded.
+    yourself stays that way until Nova closes. Requests that wait for you are never folded.
   - **Cost estimate** (Behaviour, off by default) shows what a Claude or Codex
     chat would cost at API prices, like ~$0.42, after its token count. It counts
     input, output, cache reads and cache writes by model, subagents included,
     from the whole transcript, so a resumed chat keeps its total. It is not what
     a subscription is charged. A chat that used a model without a known price
-    shows no number.
+    or service tier shows no number.
 - **Voice** (Windows only), the last section, for dictation and voice chat.
   **Microphone** is the system default or one you pick; if that one is not
   connected, Nova says so and listens to the default. **Pause that ends a
