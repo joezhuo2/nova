@@ -7768,6 +7768,8 @@ impl Shell {
         p.rect = outer;
         let typed = height - above;
         let (said, big) = (GREETINGS[p.greeting % GREETINGS.len()], ui.px(24.0));
+        let fit = (rect.w - pad * 2.0) / ui.measure(said, big, Font::Title).max(1.0);
+        let big = if p.slotted && fit < 1.0 { (big * fit * 0.98).max(ui.px(16.0)) } else { big };
         let wide = if greets.is_some() || p.slotted { ui.measure(said, big, Font::Title) } else { 0.0 };
         let own = (p.slotted && berth.is_some()).then(|| {
             let (greeting, box_w) = ((big * LINE + ui.px(S24)).round(), (rect.w - pad * 2.0).min(ui.px(inspect::READING)));
