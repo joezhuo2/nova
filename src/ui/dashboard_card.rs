@@ -60,7 +60,8 @@ impl Shell {
                     self.usage_read = ui.time;
                     self.read_usage();
                 }
-                let sets = ring_sets(&self.config.providers, v.store.usage, &v.store.limits, v.now);
+                let (usage, limits, names) = self.in_use(v.store, None);
+                let sets = ring_sets(&self.config.providers, usage, &limits, v.now);
                 for (provider, name, _, text) in &sets {
                     for (i, l) in text.lines().filter(|l| *l != *name).enumerate() {
                         let mut cells = l.split('\t');
@@ -68,7 +69,7 @@ impl Shell {
                         let cells: Vec<&str> = cells.collect();
                         let used = cells.first().and_then(|c| c.strip_suffix('%')?.parse::<f64>().ok()).unwrap_or(0.0);
                         let side = spoken(&cells.join(" · "));
-                        let text = if sets.len() > 1 { format!("{name} {what}") } else { what.to_string() };
+                        let text = if let Some(login) = names.get(*provider) { format!("{login} {what}") } else if sets.len() > 1 { format!("{name} {what}") } else { what.to_string() };
                         rows.push(Line { tone: usage_color(used / 100.0), ..line(format!("{provider}:{i}"), text, side, Go::Section(id)) });
                     }
                 }
