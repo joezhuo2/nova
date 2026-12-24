@@ -670,6 +670,7 @@ pub struct Shell {
     bar_total: f32,
     veil: f32,
     compose: bool,
+    greeted: usize,
     field: Option<(Rect, Rect, f32)>,
     field_h: f32,
     bar_mark: usize,
@@ -926,6 +927,16 @@ const COLUMN: f32 = 480.0;
 const GRID: [usize; 2] = [3, 2];
 pub(super) const FRESH: &str = "new-chat";
 const SOWN: f32 = 30.0;
+const GREETINGS: [&str; 8] = [
+    "What are we building?",
+    "What's next?",
+    "Where should we start?",
+    "What needs fixing?",
+    "Got an idea?",
+    "What are we shipping today?",
+    "What's on your mind?",
+    "Ready when you are",
+];
 
 #[derive(Clone, Copy)]
 struct Berth {
@@ -988,6 +999,7 @@ struct Group {
 struct Panel {
     aim: Option<String>,
     slotted: bool,
+    greeting: usize,
     dock_t: f32,
     berth: Option<Berth>,
     seat: Option<Rect>,
@@ -2045,6 +2057,7 @@ impl Shell {
             bar_total: 0.0,
             veil: 0.0,
             compose: false,
+            greeted: crate::context::now() as usize,
             field: None,
             field_h: 0.0,
             bar_mark: 0,
@@ -2579,7 +2592,7 @@ impl Shell {
         }
         let open: Vec<&str> = self.panels.iter().filter(|p| !p.closing && !p.card()).filter_map(|p| p.spot()).chain((self.sown > 0.0).then_some(FRESH)).collect();
         let cols: Vec<Vec<String>> = self.grid.iter().map(|c| c.iter().filter(|id| open.contains(&id.as_str())).cloned().collect::<Vec<_>>()).filter(|c| !c.is_empty()).collect();
-        if cols.is_empty() || self.pane.is_none() {
+        if cols.is_empty() || self.pane.as_deref().is_none_or(|id| id == FRESH) {
             self.low_h = 0.0;
         }
         if self.shares.len() != cols.len() || self.shares.iter().zip(&cols).any(|(s, c)| s.1.len() != c.len()) {
@@ -2623,7 +2636,7 @@ impl Shell {
         let still = lay(Rect { w: rest, ..area }, &cols, &self.shares).0;
         sashes.extend(between);
         for ((id, cell), (_, goal)) in cells.into_iter().zip(still) {
-            let slot = (self.pane.as_deref() == Some(id.as_str())).then_some(slot);
+            let slot = (id != FRESH && self.pane.as_deref() == Some(id.as_str())).then_some(slot);
             self.berths.insert(id, Berth { cell, slot, rest: goal.w });
         }
         if let Some((id, c)) = held.zip(ui.input.cursor).filter(|_| console) {
@@ -2801,7 +2814,7 @@ impl Shell {
             }
             self.open_prompt(ui, "");
             self.panels.last_mut().expect("the prompt just opened").slotted = true;
-            (self.compose, self.veil) = (true, 0.0);
+            self.veil = 0.0;
         } else if !self.panels.iter().any(|p| !p.closing && p.aim.as_deref() == Some(id.as_str())) {
             self.open_aimed(ui, id);
         }
@@ -2965,7 +2978,8 @@ impl Shell {
     }
 
     pub fn open_prompt(&mut self, ui: &mut Ui, text: &str) {
-        self.focus_on(ui, "", Panel::default());
+        self.greeted += 1;
+        self.focus_on(ui, "", Panel { greeting: self.greeted, ..Panel::default() });
         let Some(p) = self.panels.last_mut().filter(|_| !text.is_empty()) else { return };
         let draft = Draft { text: ui.inputs[p.input].text(), pastes: p.pastes.clone(), images: p.images.clone() };
         if draft.is_empty() || !text.starts_with('/') {
@@ -7018,7 +7032,7 @@ impl Shell {
         let marks: Vec<f32> = drawn.iter().map(|s| if sets.len() > 1 && s.0 != "claude" && self.config.usage_letters { ui.px(9.0) } else { 0.0 }).collect();
         let extras = (2 + drawn.len() + update.is_some() as usize + signed_out as usize) as f32 * (gear_w + gap) + marks.iter().sum::<f32>();
         let texts: Vec<f32> = segments.iter().map(|s| ui.measure(&s.1, size, Font::Label)).collect();
-        let seat = self.console() && self.pane.as_ref().is_some_and(|id| self.berths.contains_key(id));
+        let seat = self.console() && self.pane.as_ref().is_some_and(|id| id != FRESH && self.berths.contains_key(id));
         let pane = seat && self.veil < 0.5;
         self.compose &= pane;
         let tail = gear_w + if mute { gap } else { ui.px(38.0) };
@@ -7578,10 +7592,23 @@ impl Shell {
         let outer = Rect::new(rect.x - g, rect.y - g, rect.w + g * 2.0, rect.h - (lower * docked).round() + g * 2.0);
         p.rect = outer;
         let typed = height - above;
-        let (input_y, lx, lw) = match berth.filter(|_| docked > 0.0).map(|b| b.slot.map(|s| field.map_or(s, |f| f.0))) {
+        let (said, big) = (GREETINGS[p.greeting % GREETINGS.len()], ui.px(24.0));
+        let wide = if greets.is_some() || p.slotted { ui.measure(said, big, Font::Title) } else { 0.0 };
+        let own = (p.slotted && berth.is_some()).then(|| {
+            let (greeting, box_w) = ((big * LINE + ui.px(S24)).round(), (rect.w - pad * 2.0).min(ui.px(inspect::READING)));
+            let under = outer.y + head + g;
+            let room = outer.y + outer.h - pad - under - thumbs - typed;
+            let greeting = if room >= greeting && wide <= box_w { greeting } else { 0.0 };
+            let y = under + ((room - greeting) * 0.5).max(0.0).round();
+            (y, Rect::new((rect.x + (rect.w - box_w) * 0.5).round(), y + greeting, box_w, thumbs + typed))
+        });
+        let (input_y, lx, lw) = match own {
+            Some((_, b)) => (rect.y + above + (b.y + thumbs - rect.y - above) * docked, rect.x + pad + (b.x - rect.x) * docked, col + (b.w - pad * 2.0 - col) * docked),
+            None => match berth.filter(|_| docked > 0.0).map(|b| b.slot.map(|s| field.map_or(s, |f| f.0))) {
             Some(Some(s)) => (rect.y + above + (s.y + s.h - typed - rect.y - above) * docked, rect.x + pad + (s.x - rect.x) * docked, col + (s.w - pad * 2.0 - col) * docked),
             Some(None) => (rect.y + above + (ui.size.y + ui.px(80.0) - rect.y - above) * docked, rect.x + pad, col),
             None => (rect.y + above, rect.x + pad, col),
+            },
         };
         let (input_y, lx, lw) = (input_y.round(), lx.round(), lw.round());
         let brow = rect.y + above - thumbs - stats;
@@ -7596,7 +7623,7 @@ impl Shell {
                 (self.low_h, self.field_h) = ((f.h - ui.px(40.0)).max(0.0), thumbs + typed);
             }
         }
-        let in_use = berth.is_some_and(|b| b.slot.is_some()) && docked > 0.0;
+        let in_use = (berth.is_some_and(|b| b.slot.is_some()) || (own.is_some() && self.pane.as_deref() == Some(FRESH))) && docked > 0.0;
         let inset = (w * 0.02 * settle).round();
         let glass = Rect { x: outer.x + inset, w: outer.w - inset * 2.0, ..outer };
         ui.panel(glass, ui.px(ROUND_CARD), if (shared || (p.seated && !p.closing)) && docked > 0.0 { seen / p.open_t.max(1e-3) } else { seen });
@@ -7610,18 +7637,19 @@ impl Shell {
             ui.outline(glass, ui.px(ROUND_CARD), tone);
             ui.outline(Rect::new(glass.x + one, glass.y + one, glass.w - one * 2.0, glass.h - one * 2.0), ui.px(ROUND_CARD) - one, tone);
         }
-        let (said, big) = ("What are we building?", ui.px(24.0));
-        let wide = if greets.is_some() || p.slotted { ui.measure(said, big, Font::Title) } else { 0.0 };
         if greets.is_some() {
             let alpha = std::mem::replace(&mut ui.alpha, p.open_t * ui.flat);
             ui.text(said, Vec2::new((rect.x + (rect.w - wide) * 0.5).round(), rect.y - ui.px(72.0)), big, TEXT, Font::Title, None);
             ui.alpha = alpha;
-        } else if p.slotted && docked > 0.0 && wide <= rect.w - pad * 2.0 && outer.h > head * 4.0 {
-            ui.text(said, Vec2::new((rect.x + (rect.w - wide) * 0.5).round(), (outer.y + (outer.h - big * LINE) * 0.5).round()), big, TEXT, Font::Title, None);
+        } else if let Some((y, b)) = own.filter(|(y, b)| docked > 0.0 && b.y > *y) {
+            ui.text(said, Vec2::new((b.x + (b.w - wide) * 0.5).round(), y), big, TEXT, Font::Title, None);
         }
-        if in_use && field.is_none() {
+        if (in_use && field.is_none()) || (own.is_some() && docked > 0.0) {
             let [r, g, b] = super::RAISED;
-            ui.fill(Rect { y: input_y - thumbs, h: thumbs + typed, ..p.low }, ui.px(ROUND_CARD), [r, g, b, docked * seen]);
+            let low = if own.is_some() { Rect { x: lx - pad, w: lw + pad * 2.0, ..p.low } } else { p.low };
+            let low = Rect { y: input_y - thumbs, h: thumbs + typed, ..low };
+            ui.fill(low, ui.px(ROUND_CARD), [r, g, b, docked * seen]);
+            ui.outline(low, ui.px(ROUND_CARD), veil(super::PILL_EDGE, docked * seen));
         }
 
         let (x, inner_w) = (rect.x + pad, rect.w - pad * 2.0);
@@ -14777,11 +14805,16 @@ mod tests {
         drag(&mut ui, &mut shell, &store, 0.95);
         let empty = |shell: &Shell| shell.panels.iter().filter(|p| p.spot() == Some(FRESH) && !p.closing).count();
         assert_eq!((shell.grid.clone(), empty(&shell)), (vec![vec!["a".to_string()], vec![FRESH.to_string()]], 1));
-        assert!(shell.veil == 0.0 && shell.compose && shell.top().slotted && shell.config.folder.as_deref() == Some(Path::new("/work/api")));
+        assert!(shell.veil == 0.0 && !shell.compose && shell.top().slotted && shell.config.folder.as_deref() == Some(Path::new("/work/api")));
         assert!(ui.access.iter().any(|n| n.key == "new-chat-close") && shell.sessions.grid() == [["a"]], "an empty pane is not kept for the next start");
         drag(&mut ui, &mut shell, &store, 0.05);
         assert_eq!((shell.grid.clone(), empty(&shell)), (vec![vec![FRESH.to_string()], vec!["a".to_string()]], 1), "a second drop moves the one empty pane");
         let cell = shell.berths[FRESH].cell;
+        for key in ["prompt", "send", "dictate"] {
+            let at = ui.access.iter().find(|n| n.key == key).map(|n| n.rect).unwrap();
+            assert!(at.intersect(&cell) == at && at.y + at.h < cell.y + cell.h, "{key} is inside the new pane: {at:?} {cell:?}");
+        }
+        assert!(!ui.access.iter().any(|n| n.key == "compose"), "the bar offers no second box");
         step(&mut ui, &mut shell, &store, vec![Key::Text("build it".into())], None, false, false);
         let sent = step(&mut ui, &mut shell, &store, vec![Key::Named(NamedKey::Enter)], None, false, false);
         assert!(matches!(sent, Some(Action::Launch(p)) if p == "build it"));

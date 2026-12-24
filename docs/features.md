@@ -135,7 +135,7 @@ rows stay, and so does the thinking orb.
   replaces the chat there. Drag an open pane by its title to move it the same way;
   dropped on the middle of another pane, the two trade places. Drag the `+` of a
   folder row the same way for an empty new-chat pane beside the open chats: the
-  message box and the bar's folder, model, effort and mode apply to it while it is
+  bar's folder, model, effort and mode apply to it while it is
   the pane in use, and sending turns it into the chat in the same place. `Esc` or
   its cross removes it. There is one such pane at a time; a second drop moves it.
   While you drag, an empty outline of a card shows the
@@ -156,7 +156,9 @@ rows stay, and so does the thinking orb.
   its bottom edge. Click a pane to use it; with several open, it has a
   blue outline.
 - **New chat**: the prompt takes the whole main area, in the middle under
-  "What are we building?". Open panes are hidden while it is up and come back
+  a short greeting that changes from one new chat to the next. An empty
+  new-chat pane beside open chats has its own message box and microphone in
+  the pane, not in the bar. Open panes are hidden while it is up and come back
   when it closes or the chat starts. With no chat open it is always there.
 - **Bar**: one outlined pill, centred in the space between the session list
   and the right column.
