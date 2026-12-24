@@ -86,7 +86,7 @@ Sizes have names beside the colours in `ui/theme.rs`. They apply in both layouts
 
 **Bottom glass bar** (a clear pill with round ends that bends the strands and stars behind it, most at the rim and hardly at all in the middle; over empty space only a faint outline shows, and the rim glows only where light is behind it; solid black in high contrast; cards are the same glass, bending only in the blank border around their content and never behind text or icons, with a dark, slightly see-through middle that keeps the colour behind it):
 
-`[settings] (rings) 62% | [folder] halo | Fable 5.2 | High | Auto | [mode] [pins] [more] [bell] 3`
+`[settings] (rings) 62% | [folder] halo | Fable 5.2 | High | Auto | [mode] [role] [pins] [more] [bell] 3`
 
 - Settings: General, Visual, New agents, Hotkeys, Accounts, Providers, with a search over all of them.
 - Usage: one set of rings per provider that is on; Claude's are its 5h and 7d windows. A ring with no data yet is an empty track. Past 60% the higher percentage is written beside the rings; the other providers' rings carry a letter (C, O, K). Hovering a provider's rings shows its percentages and their time to reset; a click pins that card. Settings > Providers can turn the numbers and the letters off.
@@ -95,6 +95,7 @@ Sizes have names beside the colours in `ui/theme.rs`. They apply in both layouts
 - Effort: click opens a list of the levels the CLI accepts.
 - Mode: Auto, Manual, Accept edits, Plan.
 - Mode button: the icon of the mode the chat in focus runs in, or new agents start in, in the model's colour while one is on.
+- Specialization button: the same as the mode button, for the open chat's specialization or the next new chat's; a graduation cap while none is on.
 - Pins: the More rows the user pinned, as many as fit.
 - More: a menu in three groups (chats and Claude Code's own settings, work in progress, Nova itself), with a count badge while tasks run. The bar's menus open over the cards.
 - Session list, first in the More menu: a card with every session, the ones that ask for a permission or failed on top.

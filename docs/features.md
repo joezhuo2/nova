@@ -207,6 +207,25 @@ rows stay, and so does the thinking orb.
   Claude Artifacts, Computer use, extra folders
   they can use, environment variables in `env.txt`, the most turns for one
   message, a spend cap for each agent and text added to the system prompt.
+- **Build standards** (Settings > New agents, off by default) tell every new and
+  resumed chat, on any provider, to hold to basic quality rules while it builds
+  or changes an app or page, without being asked. There are four groups:
+  spacing and text, states, reliability and performance. Each has its own
+  switch. **Edit** opens a group's rules in your editor (they are kept in
+  `standards/` in Nova's settings folder), and **Reset** goes back to Nova's
+  own. **Idle CPU target** and **Memory target** are the numbers agents aim for;
+  0 means they only measure. A project's own written standards win. In Eco and
+  Feather mode the checks at the end of each group are left out. The rules cost
+  time: small test apps took over twice as long and used about half again as
+  many tokens. In Eco mode the difference was small.
+- **Coordinators use Eco mode with these rules** (Settings > New agents, on by
+  default) starts a coordinator's threads in Eco mode with the build standards,
+  even while **Build standards** is off: in tests that cost less than a plain
+  chat and left fewer faults. A mode on the bar, a workflow rule's mode or one
+  the coordinator picks wins, and other chats are not changed. The coordinator
+  also gives a thread a specialization that fits, and has another thread check
+  changes you can see or that run in the background. A coordinator that is
+  already running follows a change here once it restarts.
 - **Compact at 40% of a 1M context** (Settings > New agents) shows what will
   really happen: until you click it, it follows Claude Code's own auto-compact
   window (its `settings.json`, the folder's, or its environment variables), and
@@ -256,6 +275,34 @@ rows stay, and so does the thinking orb.
     agents one run uses at once, and **Auto ultracode** (off by default,
     `auto_ultracode`) starts a new chat in ultracode when its task looks large,
     with a notice.
+- The **specialization** button, right of the mode button, gives a chat one job
+  on top of any mode. With a chat open it sets that chat, at any point, from your
+  next message on; with no chat open it sets the next new chat only. One is on
+  at a time, and a click on the lit icon turns it off. It works on every
+  provider and comes back after a restart, a fork and a handoff.
+  - **UI review**: holds what it builds to the Spacing and States rules. Asked to
+    check, it goes through every view, state and window size in the running app
+    and reports what is off, with numbers.
+  - **Bug hunt**: uses the running app like an impatient user, tries to break it,
+    and reports each bug with the steps that show it. It fixes nothing unless
+    you ask.
+  - **Performance**: measures first, then removes the biggest cost, with the
+    look and feel unchanged.
+  - **Review** and **Security review**: look through the changes, with the
+    provider's own review command if it has one. `Alt+Shift+R` and `Alt+Shift+S`
+    still send one review at once.
+  - **Ideas only**: reads the code and lists options with a recommendation, and
+    changes nothing.
+  - **Ship**: finishes and tests the work, updates the changelog and follows the
+    project's release steps. It releases only when you ask.
+  - **Make coordinator** (**New coordinator** with no chat open) is a shortcut,
+    not a specialization. It is dimmed, with the reason, when it cannot run.
+
+  Nova adds the text to the end of your next message and does not show it in the
+  chat; other apps that open the session do show it. A message that starts with
+  `/` goes out unchanged, and the text waits for the one after it. After a
+  compaction it is sent again. UI review, Bug hunt and Performance use the rules
+  from **Build standards**, with your edits, even when that switch is off.
 - **Import previous sessions**, a tab of the **Setup** card, lists older Claude, Codex
   and Kiro sessions, newest first; pick one to read or continue it in Nova.
 - Settings > Accounts keeps Claude logins, API keys (stored in Windows
@@ -344,7 +391,8 @@ rows stay, and so does the thinking orb.
   the caller asks, never with a freer permission mode than its caller or your
   default, and cannot call further. The caller, such as a project's coordinator,
   can pick its mode (fast, persistent, eco, feather or none); otherwise it starts
-  in the workflow rule's mode, or the bar's. One chat may have 20 open at once. Nova
+  in the workflow rule's mode, or the bar's. It can also give it a specialization
+  (all but Ship), at the start or with a later message. One chat may have 20 open at once. Nova
   messages the caller when a called chat finishes, fails or has waited a minute
   for you; messages that come while the caller is busy are sent together. Chats
   already running keep what they started with.
@@ -611,8 +659,9 @@ rows stay, and so does the thinking orb.
     summaries are sent to the agent as one prompt, quoted as reviewer comments
     with file, line and author. Comments already sent are remembered across
     restarts. **Address review comments** pulls them in now.
-  - **Review** sends `/review` and **Security review** sends
-    `/security-review` to the chat.
+  - **Review** (`Alt+Shift+R`) sends `/review` and **Security review**
+    (`Alt+Shift+S`) sends `/security-review` to the chat. Both are in `Ctrl+K`
+    and on a right click of the chat's row, not in the ⋯ menu.
   These need the GitHub CLI (`gh`) signed in.
 - **Remote control** in a chat's ⋯ menu lets you continue the chat from the
   Claude app or claude.ai/code. The link is copied when it turns on. `Alt+R`
@@ -1363,6 +1412,13 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
   once, on any model, account or folder Nova knows. It must itself run on a
   Claude model.
 - Threads that edit one repository at the same time can each get a git worktree.
+- Threads start in Eco mode with the build standards unless another mode is on
+  or picked, and with a specialization that fits. Once a thread changed something
+  you can see or that runs in the background, the coordinator starts a thread
+  titled `Check: <thread>` in the same folder or worktree. It changes nothing,
+  and clear faults go back to the first thread. Nova reminds the coordinator
+  once when a thread changed files other than docs and has no check. **Settings >
+  New agents > Coordinators use Eco mode with these rules** turns all of this off.
 - Threads are grouped as **Ready for review** (an open pull request), **Waiting
   on you** (a question, a permission or a failure), **Working**, **Landing** (a
   pull request with auto-merge on), **Idle** and **Resolved**.
@@ -1378,8 +1434,8 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
   coordinator a message to carry on; it can reopen its threads itself.
 - **New**, or `Alt+L` again, starts a fresh coordinator that takes over the threads. The old chat
   stays in the session list.
-- **Make coordinator**, in a chat's ⋯ menu, on a right click of its row in the
-  session list and in `Ctrl+K`, turns a Claude chat you already have into the
+- **Make coordinator**, in the specialization menu on the bar, on a right click of
+  a chat's row in the session list and in `Ctrl+K`, turns a Claude chat you already have into the
   coordinator. It keeps its messages and restarts in place once its turn and
   background tasks end. It uses the project that holds its folder, or makes one
   named after the folder, and takes over the threads of an earlier coordinator

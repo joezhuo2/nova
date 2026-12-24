@@ -42,6 +42,8 @@ mod devices_card;
 pub mod dashboard;
 #[path = "projects_card.rs"]
 pub mod projects;
+#[path = "role_menu.rs"]
+mod role_menu;
 #[path = "context_card.rs"]
 mod context_card;
 #[path = "files_card.rs"]
@@ -58,6 +60,8 @@ mod share_row;
 mod local_rows;
 #[path = "remote_rows.rs"]
 mod remote_rows;
+#[path = "standard_rows.rs"]
+mod standard_rows;
 #[path = "voice_rows.rs"]
 mod voice_rows;
 #[path = "handoff_ui.rs"]
@@ -282,7 +286,7 @@ const LAUNCH: [(&str, &str); 20] = [
     ("Time estimates", "The agent now and then says how much working time it still needs, and the chat shows it after the time of its last message, like ~25m left. A chat that started others adds what they still need. Applies to new and resumed chats"),
 ];
 const AUTO_ULTRA_ROW: [&str; 2] = ["Auto ultracode", "A new chat whose task looks large, such as an audit, a migration or a prompt of many pages, starts in ultracode, and a notice says so. Only when no other mode is on"];
-const NUMBERS: [[&str; 2]; 8] = [
+const NUMBERS: [[&str; 2]; 10] = [
     ["Finished strands fade after", "Type minutes; 0 means never"],
     ["Most strands in the scene", "Type a number; 0 means no limit"],
     ["Most turns for one message", "New agents stop after this many turns; 0 means no limit"],
@@ -291,8 +295,10 @@ const NUMBERS: [[&str; 2]; 8] = [
     ["Quiet hours", "Notifications wait during these hours, then arrive as one. Type them like 22-7 or 22:30-07:00; nothing turns them off"],
     ["Run size", "The most agents an ultracode chat runs at once; 0 leaves only Nova's limit of 20 chats"],
     ["Zoom", "The size of everything in the Console layout, from 50 to 200 percent. Orbit keeps its own size"],
+    ["Idle CPU target", "The most processor an app agents build may use while nothing happens, as a percent of the whole computer; 0 means they only measure it"],
+    ["Memory target", "The most memory in MB an app agents build may use, child processes included; 0 means they only measure it"],
 ];
-fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize; 2], providers: [usize; 5]) -> Option<&'static str> {
+fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits, rules]: [usize; 3], providers: [usize; 5]) -> Option<&'static str> {
     if let Some(h) = HOTKEYS.get(i) {
         return match h.0 {
             "allow" => Some("Chat"),
@@ -328,6 +334,7 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize
         None if i == limits + 3 => Some("Ultracode"),
         None if i == limits + 5 => Some("Machines"),
         None if i == limits + 6 => Some("Remote control"),
+        None if i == rules => Some(standard_rows::HEADING),
         None if i == providers[0] => Some("Providers"),
         None if i == providers[1] => Some("Usage on the bar"),
         None if i == providers[2] => Some("When one runs out"),
@@ -401,6 +408,7 @@ const TAB_KEYS: [&str; 7] = ["messages", "tools", "files", "diff", "terminal", "
 const TERMINAL: &str = "\u{E756}";
 const TERMINAL_TAB: usize = 4;
 const PREVIEW_TAB: usize = 5;
+const NOT_IN_CARD_MENU: [&str; 4] = ["preview", "review", "security", "coordinator"];
 const SIDE_LEAST: f32 = 260.0;
 const SIDE_GAP: f32 = 40.0;
 const SIDE_ROOM: [f32; 2] = [560.0, 160.0];
@@ -493,6 +501,7 @@ struct SettingRows {
     dirs: usize,
     limits: usize,
     away: Vec<remote_rows::Row>,
+    rules: Vec<standard_rows::Row>,
     items: usize,
     known: usize,
     logins: Vec<usize>,
@@ -725,7 +734,7 @@ pub struct Shell {
     more: Option<Menu>,
     /// The bar's bolt menu: fast mode and persistent mode for new agents.
     speed: Option<Menu>,
-    bar_at: (Rect, Rect, usize),
+    bar_at: (Rect, Rect, Rect, usize),
     bar_stops: Vec<String>,
     palette: Option<Menu>,
     leave: Option<leave_card::Leave>,
@@ -750,6 +759,10 @@ pub struct Shell {
     notes: inspect::Notes,
     pub task_output: HashMap<String, String>,
     pub moded: HashMap<String, String>,
+    pub roled: HashMap<String, (String, String)>,
+    pub next_role: String,
+    roles_menu: Option<Menu>,
+    wearer: role_menu::Wearer,
     pub context_use: HashMap<String, Result<crate::agents::slash::ContextUse, String>>,
     context_card: Option<context_card::ContextCard>,
     files_card: Option<files_card::FilesCard>,
@@ -769,6 +782,7 @@ pub struct Shell {
     files: HashMap<PathBuf, Vec<String>>,
     shelled: Arc<Mutex<Vec<(Option<String>, String)>>>,
     env_seen: (f32, usize),
+    standards_seen: (f32, [bool; 4]),
     own_compact: (f32, compact::Own),
     sessions: super::sessions::Sessions,
     pub card: Option<Rect>,
@@ -1522,7 +1536,7 @@ fn hint(agent: Option<&Agent>, typed: &str) -> String {
     crate::voice::context(typed, &said[said.len().saturating_sub(6)..])
 }
 
-fn icon_menu(ui: &mut Ui, m: &mut Menu, anchor: Rect, items: &[(&str, &str, &str, bool)]) -> Option<usize> {
+fn icon_menu(ui: &mut Ui, m: &mut Menu, anchor: Rect, items: &[(&str, &str, &str, Option<bool>)]) -> Option<usize> {
     let (cell, pad, size) = (ui.px(ROW), ui.px(S8), ui.px(16.0));
     let live = !m.closing;
     m.t = (m.t + ui.motion_dt() / if live { super::anim::BASE } else { -super::anim::FAST }).clamp(0.0, 1.0);
@@ -1558,16 +1572,18 @@ fn icon_menu(ui: &mut Ui, m: &mut Menu, anchor: Rect, items: &[(&str, &str, &str
                 picked = Some(i);
             }
         }
-        let color = if on || i == m.sel { TEXT } else { DIM };
+        let off = m.locked.contains(&i);
+        let color = if !off && (on == Some(true) || i == m.sel) { TEXT } else { DIM };
         let mark = ui.measure(icon, size, Font::Icon);
-        ui.text_in(icon, Rect { x: (r.x + (cell - mark) * 0.5).round(), ..r }, size, [color[0], color[1], color[2], (color[3] as f32 * m.t) as u8], Font::Icon, Some(seen));
+        ui.text_in(icon, Rect { x: (r.x + (cell - mark) * 0.5).round(), ..r }, size, [color[0], color[1], color[2], (color[3] as f32 * m.t * if off { 0.4 } else { 1.0 }) as u8], Font::Icon, Some(seen));
         if live {
-            let state = if on { "on" } else { "off" };
-            ui.describe(format!("menu:{i}:{name}"), Role::MenuItem, format!("{name}, {state}, {about}"), seen);
-            ui.hint(r, &format!("{name}: {state}\n{about}"));
+            let state = on.map_or("", |on| if on { "on" } else { "off" });
+            let [spoken, shown] = if state.is_empty() { [String::new(), String::new()] } else { [format!(", {state}"), format!(": {state}")] };
+            ui.describe(format!("menu:{i}:{name}"), Role::MenuItem, format!("{name}{spoken}, {about}"), seen);
+            ui.hint(r, &format!("{name}{shown}\n{about}"));
         }
     }
-    picked
+    picked.filter(|i| !m.locked.contains(i))
 }
 
 fn strayed(ui: &Ui, menu: &Menu, anchor: Rect) -> bool {
@@ -2085,7 +2101,7 @@ fn look_up_versions(out: &Mutex<[(Option<String>, Option<String>); PROVIDERS.len
 impl Shell {
     pub fn new(ui: &mut Ui, config: Config) -> Self {
         let sessions = super::sessions::Sessions::new(ui);
-        let moded = sessions.modes();
+        let (moded, roled) = (sessions.modes(), sessions.roles());
         let (accounts, config_dir) = (crate::accounts::list(), claude_dir(&config));
         let console_t = (config.layout == "console") as u8 as f32;
         let lit = config.light(false);
@@ -2136,6 +2152,7 @@ impl Shell {
             files: HashMap::new(),
             shelled: Arc::default(),
             env_seen: (f32::MIN, 0),
+            standards_seen: (f32::MIN, [false; 4]),
             own_compact: (f32::MIN, compact::Own::default()),
             sessions,
             repos: Default::default(),
@@ -2167,6 +2184,10 @@ impl Shell {
             notes: inspect::load_notes(),
             task_output: HashMap::new(),
             moded,
+            roled,
+            next_role: String::new(),
+            roles_menu: None,
+            wearer: Default::default(),
             context_use: HashMap::new(),
             context_card: None,
             files_card: None,
@@ -2311,7 +2332,7 @@ impl Shell {
 
     pub fn blocks_hover(&self) -> bool {
         self.config.first_run || self.leaving() || self.usage_open || self.bar_menu().is_some()
-            || [self.more.as_ref(), self.speed.as_ref(), self.palette.as_ref()].into_iter().flatten().any(|m| !m.closing)
+            || [self.more.as_ref(), self.speed.as_ref(), self.roles_menu.as_ref(), self.palette.as_ref()].into_iter().flatten().any(|m| !m.closing)
     }
 
     pub fn keep_mode(&mut self, id: &str, mode: &str) {
@@ -3853,7 +3874,11 @@ impl Shell {
         if let Some(i) = hit.filter(|i| *i != last || !self.open) {
             let top = self.panels.remove(i);
             if dismiss {
+                let beside = self.panels.iter().position(|p| top.side() && self.console() && p.fresh() && !p.sent && !p.closing);
                 self.dismiss();
+                if let Some(i) = beside {
+                    self.panels[i].closing = false;
+                }
             }
             self.panels.push(top);
             (self.open, self.complete, self.shown) = (true, Menu::default(), Vec::new());
@@ -3984,7 +4009,7 @@ impl Shell {
     }
 
     fn bar_menu(&self) -> Option<&Menu> {
-        self.pick.as_ref().map(|p| &p.2).into_iter().chain(&self.speed).chain(&self.more).find(|m| !m.closing)
+        self.pick.as_ref().map(|p| &p.2).into_iter().chain(&self.speed).chain(&self.roles_menu).chain(&self.more).find(|m| !m.closing)
     }
 
     fn keep_for_menu(&mut self, ui: &mut Ui) -> Option<(Vec<Key>, Option<(Vec2, bool, f32)>)> {
@@ -3992,7 +4017,7 @@ impl Shell {
             return None;
         }
         let menu = self.bar_menu()?;
-        let (sideways, pins) = (self.speed.is_some(), !menu.pins.is_empty());
+        let (sideways, pins) = (self.speed.is_some() || self.roles_menu.is_some(), !menu.pins.is_empty());
         let own = |k: &Key| match k {
             Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight) => sideways,
             Key::Text(t) => pins && t.eq_ignore_ascii_case("p"),
@@ -4325,6 +4350,7 @@ impl Shell {
         }
         let (alpha, cursor) = (ui.alpha, ui.input.cursor);
         let mute = self.pane.as_deref().and_then(|id| v.store.get(id)).is_some_and(|a| a.cloud.is_some() || (a.parent.is_some() && crate::agents::relay::able(v.store, a).is_err()));
+        self.seat_role(v.store);
         action = self.bar(ui, (v.store.usage, &v.store.limits), v.now, (target, ran, mute), v.store.signed_out, tasks, &needs).or(action);
         self.lane = None;
         (ui.alpha, ui.input.cursor) = (alpha, cursor);
@@ -6060,7 +6086,11 @@ impl Shell {
     fn card_menu(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
         let (id, anchor, mut menu) = self.card_menu.take()?;
         let a = v.store.get(&id)?;
-        let items = self.card_items(v, a, v.store.orchestrated(&a.id).is_some() && self.config.shared_memory);
+        let mut items = self.card_items(v, a, v.store.orchestrated(&a.id).is_some() && self.config.shared_memory);
+        if !menu.free {
+            items.retain(|i| !NOT_IN_CARD_MENU.contains(&i.1));
+            items.dedup_by(|a, b| a.1.is_empty() && b.1.is_empty());
+        }
         let labels: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
         let mut action = None;
         match ui.menu(&mut menu, anchor, false, ui.px(160.0), &labels) {
@@ -6694,7 +6724,7 @@ impl Shell {
     fn open_palette(&mut self, ui: &mut Ui) {
         ui.set_input(self.palette_input, "");
         (self.palette_chats, self.palette_said) = (None, None);
-        self.more.iter_mut().chain(&mut self.speed).for_each(|m| m.closing = true);
+        self.more.iter_mut().chain(&mut self.speed).chain(&mut self.roles_menu).for_each(|m| m.closing = true);
         if let Some(p) = &mut self.pick {
             p.2.closing = true;
         }
@@ -6746,7 +6776,7 @@ impl Shell {
         let asking = v.store.agents.iter().any(|a| a.pending_permission.is_some());
         let mut group = "";
         for (i, &(id, name, _)) in HOTKEYS.iter().enumerate() {
-            group = subheading(i, 0, 0, [0; 2], [usize::MAX; 5]).unwrap_or(group);
+            group = subheading(i, 0, 0, [0; 3], [usize::MAX; 5]).unwrap_or(group);
             if matches!(id, "show" | "palette" | "peek") || taken.contains(&id) {
                 continue;
             }
@@ -6979,7 +7009,7 @@ impl Shell {
 
     fn bar_menus(&mut self, ui: &mut Ui, target: Option<&Agent>, tasks: usize) -> Option<Action> {
         let mut action = None;
-        let (speed, at, rolled) = self.bar_at;
+        let (speed, role, at, rolled) = self.bar_at;
         if let Some((kind, anchor, mut menu)) = self.pick.take() {
             let name = |p: &PathBuf| crate::config::folder_name(p).unwrap_or_else(|| p.display().to_string());
             let hosts = self.config.remotes.iter().map(|h| format!("On {}…\t{}", h.name, h.remote.label()));
@@ -7033,11 +7063,11 @@ impl Shell {
         if let Some(mut menu) = self.speed.take() {
             let ultra = target.filter(|a| self.moded.get(&a.id).is_some_and(|m| m == crate::modes::ULTRACODE)).map(|a| a.id.clone());
             let items = [
-                (MODE_ICONS[0], "Fast mode", "New Claude chats answer sooner on models that have a fast mode, at its higher price.", self.config.fast_mode),
-                (MODE_ICONS[1], "Persistent mode", "New Codex chats keep working on one task for up to 24 hours, on models that offer it: GPT-6.3 Astra with Codex 0.177.3 or newer.", self.config.persistent),
-                (MODE_ICONS[2], "Eco mode", "New chats use fewer tokens through smaller reads, fewer steps and shorter replies. Keeps your effort setting.", self.config.eco),
-                (MODE_ICONS[3], "Feather mode", "New chats save the most tokens by also running at low effort. Good for clear tasks; plans, audits and hard problems can miss more.", self.config.feather),
-                (MODE_ICONS[4], "Ultracode", ULTRA_TIP, self.config.ultracode || ultra.is_some()),
+                (MODE_ICONS[0], "Fast mode", "New Claude chats answer sooner on models that have a fast mode, at its higher price.", Some(self.config.fast_mode)),
+                (MODE_ICONS[1], "Persistent mode", "New Codex chats keep working on one task for up to 24 hours, on models that offer it: GPT-6.3 Astra with Codex 0.177.3 or newer.", Some(self.config.persistent)),
+                (MODE_ICONS[2], "Eco mode", "New chats use fewer tokens through smaller reads, fewer steps and shorter replies. Keeps your effort setting.", Some(self.config.eco)),
+                (MODE_ICONS[3], "Feather mode", "New chats save the most tokens by also running at low effort. Good for clear tasks; plans, audits and hard problems can miss more.", Some(self.config.feather)),
+                (MODE_ICONS[4], "Ultracode", ULTRA_TIP, Some(self.config.ultracode || ultra.is_some())),
             ];
             match icon_menu(ui, &mut menu, speed, &items) {
                 Some(4) if ultra.is_some() => {
@@ -7061,6 +7091,7 @@ impl Shell {
                 self.speed = Some(menu);
             }
         }
+        action = self.role_menu(ui, role).or(action);
         if let Some(mut menu) = self.more.take() {
             let more = self.more_items(tasks);
             menu.badge = more.iter().position(|m| m.1 == GROUPS[MANAGE].id).filter(|_| tasks > 0).map(|k| (k, rolled));
@@ -7217,7 +7248,7 @@ impl Shell {
         let tail = gear_w + if mute { gap } else { ui.px(38.0) };
         let tail_t = bezier(EASE, ui.transition("bar:compose", pane, BASE));
         let k = bezier(EASE, ui.transition("bar:field", pane && self.compose, BASE));
-        let room = ui.size.x - ui.px(36.0) - (texts.iter().sum::<f32>() + icon + pad * 8.0 + gear_w + gap * (segments.len() + 2) as f32) - if pane { tail } else { 0.0 };
+        let room = ui.size.x - ui.px(36.0) - (texts.iter().sum::<f32>() + icon + pad * 8.0 + gear_w * 2.0 + gap * (segments.len() + 3) as f32) - if pane { tail } else { 0.0 };
         let count = (ui.count("bar:needs", needs.len() as f64).round() as usize).to_string();
         let pill_w = ui.measure(NEEDS, size, Font::Icon) + ui.measure(&count, size, Font::Label) + ui.px(S8) + pad * 2.0;
         let pill_w = if !needs.is_empty() && extras + pill_w + gap <= room { pill_w } else { 0.0 };
@@ -7276,7 +7307,7 @@ impl Shell {
         };
         let widths: Vec<f32> = widths.into_iter().zip(&mut self.bar_w).map(|(w, g)| glide(g, w)).collect();
         let extra = glide(&mut self.bar_w[4], settled) + slots.round();
-        let total = widths.iter().sum::<f32>() + gear_w + extra + gap * (segments.len() + 2) as f32 + (tail * tail_t).round();
+        let total = widths.iter().sum::<f32>() + gear_w * 2.0 + extra + gap * (segments.len() + 3) as f32 + (tail * tail_t).round();
         self.bar_total = total;
         let bar = Rect::new(((self.span - total) * 0.5).min(ui.size.x - total - ui.px(8.0)).max(ui.px(8.0)).round(), ui.size.y - h - ui.px(S16), total, h);
         ui.floor = bar.y;
@@ -7405,8 +7436,10 @@ impl Shell {
             ui.hint(speed, &tip);
         }
         ui.describe("speed", Role::Button, tip, speed);
-        let mut stops: Vec<(String, Rect)> = [("settings", list), ("usage:rings", rings), ("bar:0", segs[0]), ("bar:1", segs[1]), ("bar:2", segs[2]), ("bar:3", segs[3]), ("speed", speed)].map(|s| (s.0.to_string(), s.1)).into();
-        let mut at = Rect { x: speed.x + gear_w + gap, ..speed };
+        let role = Rect { x: speed.x + gear_w + gap, ..speed };
+        let role_clicked = self.role_button(ui, role, (size, round), target);
+        let mut stops: Vec<(String, Rect)> = [("settings", list), ("usage:rings", rings), ("bar:0", segs[0]), ("bar:1", segs[1]), ("bar:2", segs[2]), ("bar:3", segs[3]), ("speed", speed), ("role", role)].map(|s| (s.0.to_string(), s.1)).into();
+        let mut at = Rect { x: role.x + gear_w + gap, ..role };
         let rolled = ui.count("bar:tasks", tasks as f64).round() as usize;
         let badge = |ui: &mut Ui, icon: &str, at: Rect| {
             let spot = Vec2::new(at.x + pad + ui.measure(icon, size, Font::Icon) - ui.px(5.0), at.y + ui.px(3.0));
@@ -7518,6 +7551,9 @@ impl Shell {
                 None => self.speed = Some(Menu { tips: true, ..Menu::default() }),
             }
         }
+        if role_clicked || keyed == Some("role") {
+            self.role_flip();
+        }
         if jump || keyed == Some("needs") {
             self.next_needing(ui, needs);
         }
@@ -7527,7 +7563,7 @@ impl Shell {
                 None => self.more = Some(Menu { right: true, tips: true, rows: 14, ..Menu::default() }),
             }
         }
-        self.bar_at = (speed, at, rolled);
+        self.bar_at = (speed, role, at, rolled);
         at.x += gear_w + gap;
         if pill_w > 0.0 {
             at.x += pill_w + gap;
@@ -7861,7 +7897,7 @@ impl Shell {
             }
             let w = ui.measure(MORE, small, Font::Icon);
             ui.text_in(MORE, Rect { x: (more.x + (more.w - w) * 0.5).round(), ..more }, small, if open { TEXT } else { DIM }, Font::Icon, None);
-            let tip = if self.transcripts.get(&a.id).is_some_and(|t| t.0) { "Files, diff, terminal, preview, git and export" } else { "Files, diff, terminal, preview and git" };
+            let tip = if self.transcripts.get(&a.id).is_some_and(|t| t.0) { "Files, diff, terminal, git and export" } else { "Files, diff, terminal and git" };
             if !open {
                 ui.hint(more, tip);
             }
@@ -9325,7 +9361,8 @@ impl Shell {
         let dirs = self.config.add_dirs.len();
         let limits = launch + LAUNCH.len() + dirs + 2;
         let away = self.remote_rows();
-        let items = limits + 6 + away.len();
+        let rules = self.standard_rows();
+        let items = limits + 6 + away.len() + rules.len();
         self.refresh_accounts();
         let known = self.accounts.1.len();
         self.refresh_providers(ui);
@@ -9343,7 +9380,7 @@ impl Shell {
         let general = (HOTKEYS.len() + 1..launch).filter(|i| !bar_rows.contains(i) && !visual.contains(i) && !alerts.contains(i)).collect();
         let providers = (accounts_end..rings_row).chain(servers).chain([rings_row]).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
         let sections = [general, visual, (launch..items).collect(), (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers, alerts];
-        SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
+        SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, rules, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
     }
 
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
@@ -9351,7 +9388,9 @@ impl Shell {
         let field = Rect { h: ui.px(ROW), ..view };
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
-        let SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
+        let SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, rules, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
+        let rule_at = |row| rules.iter().position(|r| *r == row).map_or(usize::MAX, |j| limits + 6 + away.len() + j);
+        let (cpu_row, memory_row) = (rule_at(standard_rows::Row::Cpu), rule_at(standard_rows::Row::Memory));
         let mut edited = false;
         if let Some(j) = p.adding.filter(|_| focused) {
             if ui.key(NamedKey::Escape) {
@@ -9424,7 +9463,7 @@ impl Shell {
         };
         let over_picker = self.picker.as_ref().is_some_and(|k| ui.input.cursor.is_some_and(|c| k.rect.contains(c)));
         let (name_h, apart) = (ui.px(S24), ui.px(S16));
-        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits], [accounts_end, rings_row, switch_row, models_at, servers_at]).filter(|_| !searching)).collect();
+        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits, limits + 6 + away.len()], [accounts_end, rings_row, switch_row, models_at, servers_at]).filter(|_| !searching)).collect();
         let mut tall = 0.0;
         let head_h: Vec<f32> = heads.iter().enumerate().map(|(k, h)| h.map_or(0.0, |_| name_h + if k > 0 { apart } else { 0.0 })).collect();
         let tops: Vec<f32> = head_h.iter().map(|h| (tall += h + row, tall - row).1).collect();
@@ -9501,10 +9540,10 @@ impl Shell {
                     self.config.hotkeys.clear();
                     self.config.save();
                 }
-            } else if let Some(which) = [fade_row, fade_row + 1, limits, limits + 1, limits + 2, quiet_row, limits + 3, zoom_row].iter().position(|&x| x == i) {
+            } else if let Some(which) = [fade_row, fade_row + 1, limits, limits + 1, limits + 2, quiet_row, limits + 3, zoom_row, cpu_row, memory_row].iter().position(|&x| x == i) {
                 let [name, tip] = NUMBERS[which];
                 let c = &self.config;
-                let (n, zero, unit) = [(c.fade_minutes, "Never", " min"), (c.max_strands, "No limit", ""), (c.max_turns, "No limit", " turns"), (c.max_budget, "No cap", " USD"), (0, "None", ""), (0, "Off", ""), (c.run_size, "No limit", " agents"), (c.zoom, "", "%")][which];
+                let (n, zero, unit) = [(c.fade_minutes, "Never", " min"), (c.max_strands, "No limit", ""), (c.max_turns, "No limit", " turns"), (c.max_budget, "No cap", " USD"), (0, "None", ""), (0, "Off", ""), (c.run_size, "No limit", " agents"), (c.zoom, "", "%"), (c.idle_cpu, "Measure only", "%"), (c.idle_memory, "Measure only", " MB")][which];
                 let (words, hours) = (which == 4 || which == 5, which == 5);
                 if ui.hovered(shown) || p.typing == Some(i) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
@@ -9555,6 +9594,8 @@ impl Shell {
                             4 => self.config.append_prompt = digits.trim().to_string(),
                             6 => self.config.run_size = n,
                             7 => self.set_zoom(n.into()),
+                            8 => self.config.idle_cpu = n.min(100),
+                            9 => self.config.idle_memory = n,
                             _ => {
                                 self.config.quiet_hours = crate::toast::hours(&digits).map(|(a, b)| format!("{:02}:{:02}-{:02}:{:02}", a / 60, a % 60, b / 60, b % 60)).unwrap_or_default();
                                 crate::platform::set_quiet(&self.config.quiet_hours);
@@ -9619,6 +9660,8 @@ impl Shell {
                 self.want_remotes |= picked;
             } else if let Some(&which) = i.checked_sub(limits + 6).and_then(|j| away.get(j)) {
                 action = self.remote_row(ui, p, which, remote_rows::At { i, label, r, shown, view, busy, picked, anchored: &mut anchored }).or(action);
+            } else if let Some(&which) = i.checked_sub(limits + 6 + away.len()).and_then(|j| rules.get(j)) {
+                self.standard_row(ui, which, remote_rows::At { i, label, r, shown, view, busy, picked, anchored: &mut anchored });
             } else if i == step_row || i == rate_row || i == density_row || i == shell_row || i == editor_row || i == theme_row {
                 let (head, list, now): ([&str; 2], &Choices, &str) = if i == step_row { (STEP_ROW, STEP_TEXTS, &self.config.step_text) } else if i == shell_row { (SHELL_ROW, crate::term::shells(), crate::term::chosen(&self.config.terminal_shell)) } else if i == editor_row { (EDITOR_ROW, editor::editors(), editor::chosen(&self.config.file_editor)) } else if i == density_row { (DENSITY_ROW, &crate::config::STAR_DENSITIES, &self.config.star_density) } else if i == theme_row { (THEME_ROW, &crate::config::THEMES, &self.config.theme) } else { (RATE_ROW, &crate::config::FRAME_RATES, &self.config.frame_rate) };
                 let at = list.iter().position(|c| c.1 == now).unwrap_or(0);
@@ -10275,7 +10318,13 @@ impl Shell {
                 None if k == LAUNCH.len() + dirs + 5 => NUMBERS[6].join("\t"),
                 None if k == LAUNCH.len() + dirs + 6 => AUTO_ULTRA_ROW.join("\t"),
                 None if k == LAUNCH.len() + dirs + 7 => "Remotes\tSSH WSL machines distros".into(),
-                None if k > LAUNCH.len() + dirs + 7 => self.remote_rows().get(k - LAUNCH.len() - dirs - 8).map_or(String::new(), |&r| self.remote_words(r)),
+                None if k > LAUNCH.len() + dirs + 7 => {
+                    let (j, away) = (k - LAUNCH.len() - dirs - 8, self.remote_rows());
+                    match away.get(j) {
+                        Some(&r) => self.remote_words(r),
+                        None => self.standard_rows().get(j - away.len()).map_or(String::new(), |&r| self.standard_words(r)),
+                    }
+                }
                 None => NUMBERS[k - LAUNCH.len() - dirs].join("\t"),
             },
             None => match i - items {
@@ -12326,14 +12375,14 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         settle(&mut ui, &mut shell);
         let x = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.rect.x).unwrap();
-        assert!(x(&ui, "speed") < x(&ui, "pinned:sessions") && x(&ui, "pinned:sessions") < x(&ui, "pinned:configure") && x(&ui, "pinned:configure") < x(&ui, "more"));
+        assert!(x(&ui, "speed") < x(&ui, "role") && x(&ui, "role") < x(&ui, "pinned:sessions") && x(&ui, "pinned:sessions") < x(&ui, "pinned:configure") && x(&ui, "pinned:configure") < x(&ui, "more"));
         click(&mut ui, &mut shell, "pinned:sessions");
         assert!(shell.sessions.open);
         click(&mut ui, &mut shell, "pinned:sessions");
         assert!(!shell.sessions.open);
         settle(&mut ui, &mut shell);
         shell.focus_bar();
-        (0..6).for_each(|_| drop(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowRight)])));
+        (0..7).for_each(|_| drop(frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowRight)])));
         assert_eq!(shell.focus_key().as_deref(), Some("pinned:configure"));
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         settle(&mut ui, &mut shell);
@@ -12678,6 +12727,93 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
         settle(&mut ui, &mut shell);
         assert!(shell.speed.is_none(), "Escape closes it");
+    }
+
+    #[test]
+    fn the_specialization_button_sets_the_next_new_chat_and_starts_a_coordinator() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        settle(&mut ui, &mut shell);
+        let x = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).unwrap().rect.x;
+        assert!(x(&ui, "speed") < x(&ui, "role") && x(&ui, "role") < x(&ui, "more"));
+        let said = |ui: &Ui| ui.access.iter().find(|a| a.key == "role").unwrap().label.clone();
+        assert!(said(&ui).ends_with(": none"), "{}", said(&ui));
+        click(&mut ui, &mut shell, "role");
+        settle(&mut ui, &mut shell);
+        for (i, r) in crate::roles::ROLES.iter().enumerate() {
+            click(&mut ui, &mut shell, &format!("menu:{i}:{}", r.name));
+            settle(&mut ui, &mut shell);
+            assert_eq!(shell.next_role, r.id, "one at a time, beside any mode");
+        }
+        assert_eq!(said(&ui), "The next new chat starts with the specialization Ship");
+        click(&mut ui, &mut shell, "menu:6:Ship");
+        assert!(shell.next_role.is_empty() && shell.config.mode_on().is_none(), "a second click turns it off");
+        assert!(click(&mut ui, &mut shell, "menu:7:New coordinator").is_none(), "no project, no coordinator");
+        assert!(ui.access.iter().any(|a| a.key == "menu:7:New coordinator" && a.label.contains("works in a project")), "the row says why");
+        shell.config.folder = Some("/api".into());
+        shell.config.projects = vec![crate::config::Project { folder: "/api".into(), ..Default::default() }];
+        settle(&mut ui, &mut shell);
+        assert!(matches!(click(&mut ui, &mut shell, "menu:7:New coordinator"), Some(Action::Coordinate(f)) if f == Path::new("/api")));
+        settle(&mut ui, &mut shell);
+        assert!(shell.roles_menu.is_none(), "starting one closes the menu");
+    }
+
+    #[test]
+    fn an_open_chat_wears_its_own_specialization_and_is_told_with_the_next_message() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { projects: vec![crate::config::Project { name: "api".into(), folder: "/w".into(), coordinator: "lead".into(), ..Default::default() }], ..Config::default() });
+        let mut store = Store::default();
+        for (id, model) in [("a", "claude-opus-5-6"), ("lead", "claude-opus-5-6"), ("codex", "codex:gpt-6.3")] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/w".into(), model: model.into(), mode: String::new() });
+        }
+        store.apply("a", AgentEvent::Subagent { id: "sub".into(), title: "Helper".into(), model: None });
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, false)));
+        let at = |ui: &mut Ui, shell: &mut Shell, key: &str| {
+            let r = ui.access.iter().find(|a| a.key == key).map(|a| a.rect).unwrap_or_else(|| panic!("{key} is not on screen"));
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            let action = frame_with(ui, shell, Vec::new(), &store, false);
+            ui.input.pressed = false;
+            settle(ui, shell);
+            action
+        };
+        let said = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).unwrap().label.clone();
+        shell.open_aimed(&mut ui, "a".into());
+        settle(&mut ui, &mut shell);
+        assert!(said(&ui, "role").starts_with("This chat has no specialization"));
+        at(&mut ui, &mut shell, "role");
+        at(&mut ui, &mut shell, "menu:1:Bug hunt");
+        assert!(shell.role_of("a") == "bugs" && shell.next_role.is_empty(), "it is the open chat's, though the chat is not running");
+        assert!(shell.role_due("a", "/compact").is_none(), "a command goes out unchanged");
+        assert!(shell.role_due("a", "try it").is_some_and(|n| n.contains("Bug hunt") && n.contains("impatient user")));
+        shell.role_told("a");
+        assert!(shell.role_due("a", "more").is_none(), "told once");
+        shell.role_lost("a");
+        assert!(shell.role_due("a", "more").is_some(), "and again after a compaction");
+        shell.role_told("a");
+        shell.carry_role("a", "fork", true);
+        shell.carry_role("a", "cut", false);
+        assert!(shell.role_due("fork", "x").is_none() && shell.role_due("cut", "x").is_some());
+        at(&mut ui, &mut shell, "menu:1:Bug hunt");
+        assert!(shell.role_due("a", "x").is_some_and(|n| n.contains("ended the Bug hunt")));
+        shell.open_aimed(&mut ui, "sub".into());
+        settle(&mut ui, &mut shell);
+        at(&mut ui, &mut shell, "menu:0:UI review");
+        assert_eq!(shell.role_of("a"), "ui", "a subagent's pane sets its chat");
+        let r = ui.access.iter().find(|a| a.key == "role").unwrap().rect;
+        let [_, red, green, blue] = model_rgb("claude-opus-5-6").to_be_bytes();
+        assert!(ui.texts.iter().any(|t| r.contains(t.pos) && t.color == [red, green, blue, 255]), "lit in the chat's model colour, as the mode button is");
+        shell.open_aimed(&mut ui, "a".into());
+        settle(&mut ui, &mut shell);
+        assert!(matches!(at(&mut ui, &mut shell, "menu:7:Make coordinator"), Some(Action::Promote(id)) if id == "a"));
+        for (id, why) in [("lead", "already coordinates api"), ("codex", "runs on Claude")] {
+            shell.open_aimed(&mut ui, id.into());
+            settle(&mut ui, &mut shell);
+            if shell.roles_menu.is_none() {
+                at(&mut ui, &mut shell, "role");
+            }
+            assert!(at(&mut ui, &mut shell, "menu:7:Make coordinator").is_none() && said(&ui, "menu:7:Make coordinator").contains(why), "{id}");
+        }
     }
 
     #[test]
@@ -13984,6 +14120,42 @@ mod tests {
     }
 
     #[test]
+    fn build_standards_are_one_switch_with_groups_and_targets_under_it() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
+        settle(&mut ui, &mut shell);
+        ui.set_input(shell.search_input, "build standards");
+        settle(&mut ui, &mut shell);
+        let has = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
+        assert!(has(&ui, "standards") && has(&ui, "thread-eco") && has(&ui, "standards:spacing") && shell.config.standards().is_empty(), "coordinators use the rules by default, so they can be edited");
+        click(&mut ui, &mut shell, "thread-eco");
+        settle(&mut ui, &mut shell);
+        assert!(!shell.config.thread_eco && has(&ui, "standards") && !has(&ui, "standards:spacing"), "both off shows only the switches");
+        click(&mut ui, &mut shell, "standards");
+        settle(&mut ui, &mut shell);
+        for g in &crate::standards::GROUPS {
+            assert!(has(&ui, &format!("standards:{}", g.id)) && has(&ui, &format!("standards-edit:{}", g.id)), "{}", g.name);
+        }
+        click(&mut ui, &mut shell, "standards:states");
+        settle(&mut ui, &mut shell);
+        assert_eq!(shell.config.standards_off, ["states"]);
+        assert!(shell.config.standards().contains("Performance:") && !shell.config.standards().contains("States:"));
+        click(&mut ui, &mut shell, "standards:states");
+        assert!(shell.config.standards_off.is_empty(), "a second click brings the group back");
+        ui.set_input(shell.search_input, "memory target");
+        settle(&mut ui, &mut shell);
+        let row = ui.access.iter().find(|a| a.label.starts_with("Memory target")).map(|a| a.key.clone()).expect("the target row");
+        click(&mut ui, &mut shell, &row);
+        settle(&mut ui, &mut shell);
+        frame(&mut ui, &mut shell, vec![Key::Text("250".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert_eq!(shell.config.idle_memory, 250);
+        assert!(shell.config.standards().contains("250 MB of memory"));
+    }
+
+    #[test]
     fn remote_control_by_default_can_be_kept_to_some_folders() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
@@ -14091,8 +14263,11 @@ mod tests {
         (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
         press(&mut ui, &mut shell, "card-more");
         let seen = scroll(&mut ui, &mut shell);
-        for shown in ["Auto-fix CI: off", "Auto-merge when green: on", "Auto-send review comments: off", "Address review comments", "Security review"] {
+        for shown in ["Auto-fix CI: off", "Auto-merge when green: on", "Auto-send review comments: off", "Address review comments"] {
             assert!(seen.iter().any(|k| k.contains(shown)), "{shown} is in the menu, each switch starting from its Settings default");
+        }
+        for gone in [" Review", "Security review", "Make coordinator", "Preview"] {
+            assert!(!seen.iter().any(|k| k.starts_with("menu:") && k.contains(gone)), "{gone} is not in the \u{22EF} menu");
         }
         frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
         (0..20).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
@@ -14109,7 +14284,7 @@ mod tests {
         assert!(ui.access.iter().any(|a| a.key.contains("Auto-fix CI: stopped after 3 tries")), "the card marks a stopped auto-fix");
         ui.input.scroll = -100.0;
         (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
-        assert!(matches!(press(&mut ui, &mut shell, "Security review"), Some(Action::Work(id, text, _)) if id == "a" && text == "/security-review"));
+        assert!(matches!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+Shift+S".into())], &store, true), Some(Action::Work(id, text, _)) if id == "a" && text == "/security-review"));
         assert!(matches!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+Shift+R".into())], &store, true), Some(Action::Work(_, text, _)) if text == "/review"));
         shell.pilot.demo = true;
         frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+C".into())], &store, true);
@@ -14833,6 +15008,36 @@ mod tests {
         shell.toggle_history(&mut ui);
         rest(&mut ui, &mut shell, 750.0);
         assert!(fresh(&shell) && !shell.panels.iter().any(|p| p.side() && !p.closing), "closing the card leaves the new chat");
+    }
+
+    #[test]
+    fn the_cross_closes_any_stacked_side_card() {
+        let store = Store::default();
+        for first in ["dashboard", "history", "notes"] {
+            let mut ui = Ui::new();
+            let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+            let step = |ui: &mut Ui, shell: &mut Shell, at: Option<Vec2>, down: bool| {
+                ui.begin(Vec2::new(1600.0, 900.0), 1.0, 0.016);
+                (ui.input.cursor, ui.input.pressed, ui.input.down) = (at, down, down);
+                shell.build(ui, View { store: &store, now: 0, hover: None, live: &|_| false, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                ui.end();
+            };
+            (0..40).for_each(|_| step(&mut ui, &mut shell, None, false));
+            shell.toggle_dashboard(&mut ui);
+            (0..60).for_each(|_| step(&mut ui, &mut shell, None, false));
+            shell.toggle_history(&mut ui);
+            (0..60).for_each(|_| step(&mut ui, &mut shell, None, false));
+            shell.toggle_notes(&mut ui);
+            (0..60).for_each(|_| step(&mut ui, &mut shell, None, false));
+            let cell = shell.side_cell(first).unwrap();
+            let cross = ui.access.iter().find(|a| a.label.starts_with("Close this") && cell.contains(Vec2::new(a.rect.x + 2.0, a.rect.y + 2.0))).unwrap().rect;
+            let at = Vec2::new(cross.x + cross.w * 0.5, cross.y + cross.h * 0.5);
+            step(&mut ui, &mut shell, Some(at), false);
+            step(&mut ui, &mut shell, Some(at), true);
+            step(&mut ui, &mut shell, Some(at), false);
+            (0..60).for_each(|_| step(&mut ui, &mut shell, None, false));
+            assert!(shell.side_cell(first).is_none() && shell.stack.len() == 2, "{first} closes: {:?}", shell.stack);
+        }
     }
 
     #[test]
