@@ -671,7 +671,8 @@ rows stay, and so does the thinking orb.
   anew; the chips stay until you send or remove them, and a note you were still
   typing becomes a chip. Until you leave the mode, agents cannot click, fill in
   or open another page in that tab. In a frame from another site you can only
-  mark the frame itself, and SVG and XML files cannot be marked up.
+  mark the frame itself, and SVG and XML files cannot be marked up. A page that
+  keeps covering the notes ends the mode, and the icon's tooltip says so.
 - **Websites in the preview**: Nova itself asks before an agent uses a page
   that is not a local address or a file, whatever the chat's permission mode.
   Reading a site asks the first time in a chat. **Always allow** saves the
