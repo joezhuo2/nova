@@ -717,6 +717,7 @@ pub struct Shell {
     stack_room: usize,
     stack_back: bool,
     cramped: bool,
+    tucked: bool,
     shares: Vec<(f32, Vec<f32>)>,
     sash: Option<((u8, usize, usize), Vec2, [f32; 2])>,
     lift: Option<(String, Vec2)>,
@@ -1444,7 +1445,7 @@ fn usage_rings(ui: &mut Ui, (id, name, windows, tip): &RingSet, (first, mark, cy
     let centre = Vec2::new(at.x + mark + (at.w - mark - shown) * 0.5, at.y + at.h * 0.5);
     let (outer, thick) = (ui.px(11.0) * squeeze, ui.px(2.5).max(2.0) * squeeze);
     for (k, w) in windows.iter().enumerate() {
-        ui.arc(centre, outer - k as f32 * (thick + ui.px(2.0) * squeeze), thick, w.used as f32, inspect::linear(usage_color(w.used)), super::RING_TRACK);
+        ui.arc(centre, outer - k as f32 * (thick + ui.px(2.0) * squeeze), thick, w.used as f32, inspect::linear(usage_color(w.used)), super::RING_TRACK, None);
     }
     if let Some((text, color, w)) = number {
         let size = ui.px(12.0);
@@ -2161,6 +2162,7 @@ impl Shell {
             stack_room: SIDES,
             stack_back: true,
             cramped: false,
+            tucked: false,
             shares: Vec::new(),
             sash: None,
             lift: None,
@@ -2683,8 +2685,22 @@ impl Shell {
         let swap = self.panels.iter().any(|p| p.side() && p.closing) && self.panels.iter().any(|p| p.side() && !p.closing);
         let column = if swap { 1.0 } else { self.panels.iter().filter(|p| p.side()).map(|p| p.open_t).fold(0.0, f32::max) };
         let mut sashes = Vec::new();
-        let mut rest = ui.size.x - edge * 2.0 - if self.sessions.open { (side.w + gap).round() } else { 0.0 };
-        let taken = (ui.px(self.widths[1]).min(rest * 0.6).max(ui.px(300.0)).round() + gap).round();
+        let least = ui.px(300.0);
+        let column_w = |room: f32| ui.px(self.widths[1]).min(room * 0.6).min(room - least - gap).max(ui.px(240.0)).round();
+        let across = ui.size.x - edge * 2.0;
+        let listed = across - (side.w + gap).round();
+        let both = console && self.panels.iter().any(|p| p.side() && !p.closing) && self.panels.iter().any(|p| p.spot().is_some() && !p.card() && !p.closing);
+        let tight = both && listed - column_w(listed) - gap < least;
+        if self.tucked && self.sessions.open {
+            self.tucked = false;
+            self.panels.iter_mut().filter(|p| tight && p.side()).for_each(|p| p.closing = true);
+        } else if tight && self.sessions.open {
+            (self.tucked, self.sessions.open) = (true, false);
+        } else if self.tucked && !tight {
+            (self.tucked, self.sessions.open) = (false, console);
+        }
+        let mut rest = if self.sessions.open { listed } else { across };
+        let taken = column_w(rest) + gap;
         self.cramped = rest - taken < ui.px(300.0);
         if self.panels.iter().any(|p| p.side() && !p.closing) {
             rest -= taken;
@@ -2693,7 +2709,7 @@ impl Shell {
             sashes.push(((0, 0, 0), Rect::new(side.x + side.w - ui.px(3.0), side.y, gap + ui.px(6.0), side.h), [self.widths[0], 0.0]));
         }
         if column > 0.0 {
-            let w = ui.px(self.widths[1]).min(main.w * 0.6).max(ui.px(300.0)).round();
+            let w = column_w(main.w);
             let drop = beside && main.w - w - gap >= self.bar_total;
             let cell = Rect::new(main.x + main.w - (w * column).round(), main.y, w, if drop { ui.size.y - top - edge } else { main.h });
             self.column = Some(cell);
@@ -15195,6 +15211,44 @@ mod tests {
         assert!((span - total) * 0.5 > 308.0 && (span + total) * 0.5 < x, "and the bar sits between the list and the card: {span} {total} {x}");
         let narrow = ends(1000.0);
         assert!(narrow.0 < 740.0, "a narrow one ends it above the bar: {narrow:?}");
+    }
+
+    #[test]
+    fn the_session_list_makes_room_for_a_chat_beside_a_side_card_and_comes_back() {
+        let store = crate::agents::demo::store();
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let rest = |ui: &mut Ui, shell: &mut Shell, wide: f32| {
+            for _ in 0..90 {
+                ui.begin(Vec2::new(wide, 800.0), 1.0, 0.016);
+                shell.build(ui, View { store: &store, now: 0, hover: None, live: &|_| false, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                ui.end();
+            }
+        };
+        let sides = |shell: &Shell| shell.panels.iter().filter(|p| p.side() && !p.closing).count();
+        rest(&mut ui, &mut shell, 750.0);
+        shell.open_aimed(&mut ui, "demo-0".into());
+        rest(&mut ui, &mut shell, 750.0);
+        assert!(shell.sessions.open);
+        for wide in [640.0, 750.0] {
+            shell.toggle_dashboard(&mut ui);
+            rest(&mut ui, &mut shell, wide);
+            let chat = shell.panels.iter().find(|p| p.aim.is_some()).unwrap().rect;
+            assert!(!shell.sessions.open && sides(&shell) == 1 && chat.w >= 299.0, "{wide}: {chat:?}");
+            assert!(chat.x + chat.w <= shell.side_cell("dashboard").unwrap().x);
+            shell.toggle_dashboard(&mut ui);
+            rest(&mut ui, &mut shell, wide);
+            assert!(shell.sessions.open && sides(&shell) == 0, "the list is back once the card closes");
+        }
+        shell.toggle_dashboard(&mut ui);
+        rest(&mut ui, &mut shell, 750.0);
+        shell.sessions.open = true;
+        rest(&mut ui, &mut shell, 750.0);
+        assert!(shell.sessions.open && sides(&shell) == 0, "asking for the list closes the side card instead");
+        shell.toggle_dashboard(&mut ui);
+        rest(&mut ui, &mut shell, 750.0);
+        rest(&mut ui, &mut shell, 1600.0);
+        assert!(shell.sessions.open && sides(&shell) == 1, "all three show once there is room");
     }
 
     #[test]

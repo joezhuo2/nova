@@ -172,7 +172,9 @@ rows stay, and so does the thinking orb.
 - **Cards**: Dashboard and Release notes open in a column on the right, beside the
   chats, one above the other when both are open. Drag the
   gap between two cards to share out the height; the open cards and their
-  heights come back at the next start. A short window holds fewer cards. The
+  heights come back at the next start. A short window holds fewer cards. In a
+  window too narrow for the session list, a chat and a card, the list steps
+  aside and comes back when there is room; opening it closes the card. The
   column runs to the bottom of the window when the bar fits beside it, and ends
   above the bar when it does not. Settings, Library, Manage, Code and the
   other cards open over a dimmed window.
