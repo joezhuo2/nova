@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- **Build standards** (Settings > New agents). One switch tells agents on every provider to keep spacing even, check every state, lose nothing you typed and do no work while idle whenever they build an app or page, without you asking. Each group of rules has its own switch and can be edited, and you can set an idle CPU and a memory target.
+
 ## [0.6.9] - 2026-12-23
 
 - An empty new-chat pane in Console has its message box and microphone in the pane instead of the bar, and the greeting over a new chat changes from one to the next (#373).

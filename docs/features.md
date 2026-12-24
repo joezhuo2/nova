@@ -201,6 +201,15 @@ rows stay, and so does the thinking orb.
   Claude Artifacts, Computer use, extra folders
   they can use, environment variables in `env.txt`, the most turns for one
   message, a spend cap for each agent and text added to the system prompt.
+- **Build standards** (Settings > New agents, off by default) tell every new and
+  resumed chat, on any provider, to hold to basic quality rules while it builds
+  or changes an app or page, without being asked. There are four groups:
+  spacing and text, states, reliability and performance. Each has its own
+  switch. **Edit** opens a group's rules in your editor (they are kept in
+  `standards/` in Nova's settings folder), and **Reset** goes back to Nova's
+  own. **Idle CPU target** and **Memory target** are the numbers agents aim for;
+  0 means they only measure. A project's own written standards win. In Eco and
+  Feather mode the checks at the end of each group are left out.
 - **Compact at 40% of a 1M context** (Settings > New agents) shows what will
   really happen: until you click it, it follows Claude Code's own auto-compact
   window (its `settings.json`, the folder's, or its environment variables), and
