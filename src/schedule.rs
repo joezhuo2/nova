@@ -109,6 +109,15 @@ pub fn sent(list: &mut [Schedule], chat: &str, text: &str) -> bool {
     changed
 }
 
+pub fn unsent(list: &mut [Schedule], run: &Schedule, id: &str) -> Option<usize> {
+    let same = |s: &Schedule| (&s.prompt, s.when, &s.folder) == (&run.prompt, run.when, &run.folder) && (s.chat == run.chat || s.bound() == Some(id));
+    let i = list.iter().position(same)?;
+    if list[i].bound() == Some(id) && run.bound() != Some(id) {
+        (list[i].chat, list[i].title) = (run.chat.clone(), run.title.clone());
+    }
+    Some(i)
+}
+
 pub fn lost(folder: Option<&Path>) -> Option<String> {
     let gone = folder.filter(|f| crate::remote::split(f).is_none() && !crate::config::in_wsl(f) && !f.is_dir())?;
     Some(format!("Its folder {} is gone", crate::config::folder_name(gone).unwrap_or_else(|| gone.display().to_string())))
@@ -187,6 +196,21 @@ mod tests {
         for when in [When::Every(1800), When::Every(5400), When::Every(7200), When::Daily(0), When::Daily(1439)] {
             assert_eq!(parse(&when.label()), Some((when, "")), "{}", when.label());
         }
+    }
+
+    #[test]
+    fn a_start_that_fails_late_is_found_and_gives_its_chat_back() {
+        let run = |prompt: &str, chat: Option<&str>| Schedule { when: When::Every(60), prompt: prompt.into(), folder: Some("/work".into()), model: "m".into(), effort: String::new(), mode: "auto".into(), next: 9, chat: chat.map(Into::into), title: String::new(), failed: None, waiting: None, queued: false, stall: None };
+        let (new, keep, on) = (run("a", None), run("b", Some("")), run("c", Some("old")));
+        let mut list = vec![new.clone(), keep.clone(), on.clone()];
+        list[1].aim(Some(("made".into(), "Tidy up".into())));
+        assert_eq!(unsent(&mut list, &new, "x"), Some(0));
+        assert_eq!(unsent(&mut list, &keep, "made"), Some(1));
+        assert_eq!(list[1], keep, "the next run starts a chat again");
+        assert_eq!(unsent(&mut list, &on, "old"), Some(2));
+        assert_eq!(list[2].bound(), Some("old"));
+        list.remove(0);
+        assert_eq!(unsent(&mut list, &new, "x"), None, "removed meanwhile");
     }
 
     #[test]

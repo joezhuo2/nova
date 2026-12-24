@@ -295,6 +295,7 @@ struct Start {
     how: How,
     from: Option<String>,
     reply: Option<(calls::Reply, String)>,
+    run: Option<schedule::Schedule>,
     at: Instant,
 }
 
@@ -951,7 +952,7 @@ impl State {
         let mut driver = Driver::spawn(id.clone(), launch, before, on_line);
         let uuid = (!prompt.is_empty()).then(|| driver.prompt(prompt).ok()).flatten();
         self.drivers.push(driver);
-        self.starts.insert(id.clone(), Start { folder: launch.folder.clone(), model: launch.model.clone().unwrap_or_default(), how: How::Quiet, from: None, reply: None, at: Instant::now() });
+        self.starts.insert(id.clone(), Start { folder: launch.folder.clone(), model: launch.model.clone().unwrap_or_default(), how: How::Quiet, from: None, reply: None, run: None, at: Instant::now() });
         Some((id, uuid))
     }
 
@@ -1002,7 +1003,7 @@ impl State {
             self.shell.open_setup(&mut self.ui);
         }
         match s.how {
-            _ if unsent.is_empty() => {}
+            _ if unsent.is_empty() || s.run.is_some() => {}
             How::Resume if !called => self.shell.set_draft(&mut self.ui, back, unsent),
             How::Typed(role) if !missing => {
                 self.shell.open_prompt(&mut self.ui, unsent);
@@ -1014,7 +1015,10 @@ impl State {
             }
             _ => {}
         }
-        (self.shell.notice_ok, self.shell.notice) = (false, Some(why));
+        (self.shell.notice_ok, self.shell.notice) = (false, Some(why.clone()));
+        if let Some(i) = s.run.and_then(|run| schedule::unsent(&mut self.shell.config.schedules, &run, id)) {
+            self.schedule_ran(i, Some(why));
+        }
         if local {
             local::refresh();
         }
@@ -2237,7 +2241,7 @@ impl State {
             schedule::Step::Send => {
                 self.shell.config.schedules[i].rest();
                 self.shell.config.save();
-                let failed = self.send_scheduled(&chat, s.prompt);
+                let failed = self.send_scheduled(&chat, s);
                 self.schedule_ran(i, failed);
             }
             schedule::Step::Fail(why) => self.schedule_ran(i, Some(why)),
@@ -2250,7 +2254,7 @@ impl State {
         }
         self.shell.config.schedules[i].rest();
         self.shell.config.save();
-        let c = Config { folder: s.folder, model: s.model, effort: s.effort, mode: s.mode, ..self.shell.config.clone() };
+        let c = Config { folder: s.folder.clone(), model: s.model.clone(), effort: s.effort.clone(), mode: s.mode.clone(), ..self.shell.config.clone() };
         let rule = workflows::routed(&c, workflows::Act::Scheduled, &s.prompt).cloned();
         let before = self.shell.notice.take();
         let new = match self.demo {
@@ -2260,6 +2264,9 @@ impl State {
         let failed = match new {
             Some(id) => {
                 self.shell.notice = self.shell.notice.take().or(before);
+                if let Some(start) = self.starts.get_mut(&id) {
+                    start.run = Some(s.clone());
+                }
                 if s.chat.is_some() {
                     let title = self.store.get(&id).map(ui::bar::source_card::title).unwrap_or_default();
                     self.shell.config.schedules[i].aim(Some((id, title)));
@@ -2286,11 +2293,14 @@ impl State {
         }
     }
 
-    fn send_scheduled(&mut self, chat: &str, prompt: String) -> Option<String> {
-        let action = Action::Send(chat.into(), prompt);
+    fn send_scheduled(&mut self, chat: &str, run: schedule::Schedule) -> Option<String> {
+        let action = Action::Send(chat.into(), run.prompt.clone());
         let asleep = self.asleep(&action).is_some();
         let before = self.shell.notice.take();
         self.act(Some(action));
+        if let Some(start) = self.starts.iter_mut().find(|(id, s)| asleep && (*id == chat || s.from.as_deref() == Some(chat))).map(|(_, s)| s) {
+            start.run = Some(run);
+        }
         if asleep || self.store.get(chat).is_some_and(|a| a.busy()) {
             self.shell.notice = self.shell.notice.take().or(before);
             return None;
