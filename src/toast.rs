@@ -597,6 +597,17 @@ mod tests {
     }
 
     #[test]
+    fn a_title_of_any_shape_is_masked_in_a_notification_and_in_the_digest() {
+        privacy::set(privacy::ALWAYS, None);
+        for title in ["Project 5 layoffs", "Chat 2 with Dr Smith", "2027", "\u{1F389}", "qqword", "Auto", "192.168.4.20"] {
+            let one = || Toast { kind: Kind::Finished, tag: "finished", group: "c1".into(), lines: vec![title.into(), "Done".into()], launch: uri(&Act::Show), answer: None, install: false };
+            assert_eq!(faces(&one()), ["Chat\u{A0}1", "Done"]);
+            assert!(!xml(&one(), false).contains(title) && !digest(vec![one(), one()]).lines.iter().any(|l| l.contains(title)), "{title}");
+        }
+        privacy::set("off", None);
+    }
+
+    #[test]
     fn a_question_toast_shows_the_question() {
         let mut store = Store::default();
         chat(&mut store, "a", "");

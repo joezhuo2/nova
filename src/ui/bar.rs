@@ -18087,7 +18087,7 @@ mod tests {
                     let mut parts = t.split('\u{A0}');
                     let first = parts.next().unwrap_or_default().to_string();
                     let all = parts.fold(first, |s, p| s + "#" + p.trim_start_matches(|c: char| c.is_ascii_digit()));
-                    ["1s", "2s", "3s", "4s", "5s", "6s"].iter().fold(all, |s, t| if s.contains("1m") { s } else { s.replace(t, "0s") })
+                    all.split(' ').map(|w| if w.trim_end_matches(['.', ',']).strip_suffix(['s', 'm']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) { "time" } else { w }).collect::<Vec<_>>().join(" ").replace("time time", "time")
                 }));
             }
             all
