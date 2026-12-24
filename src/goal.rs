@@ -1,4 +1,5 @@
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 pub const TOOL: &str = "goal_report";
@@ -8,17 +9,20 @@ pub const CLEAR: &str = "clear";
 const SAME: u32 = 3;
 const KEPT: usize = 100;
 const CHARS: usize = 4_000;
+pub const LONG: &str = "A goal can have at most 4,000 characters: put the details in a file";
 const DETAIL: usize = 600;
 const SHELL_WAIT: Duration = Duration::from_secs(600);
+const TURN_WAIT: Duration = Duration::from_secs(15);
+const DOUBLE: Duration = Duration::from_millis(500);
 const LEAD: &str = "Goal from Nova: ";
 const OPEN: &str = "\nNova wrote this message to keep the chat working on the goal the user set.\n\n";
 const FROM: &str = "<goal>\n";
 const TO: &str = "\n</goal>\n";
 const SET: &str = "set";
-const MARK: &str = "nova goal:";
+const MARK: &str = "NOVA GOAL ";
 const RULES: &str = "Before you end your turn, check your work against the goal with real evidence: run it, read the output, measure. Do not trust what you remember.
-Then call the goal_report tool of the nova MCP server once, with state met (detail: the evidence), not_met (detail: what is left) or needs_user (detail: the decision only the user can make).
-Only if you do not have that tool, end your reply with one line in this form: NOVA GOAL: met | what proves it. Use not_met or needs_user in place of met when they fit.
+Then call the goal_report tool of the nova MCP server once, with code {code} and state met (detail: the evidence), not_met (detail: what is left) or needs_user (detail: the decision only the user can make).
+Only if you do not have that tool, end your reply with one line of its own, not in a quote or a code block, in this form: NOVA GOAL {code}: met | what proves it. Use not_met or needs_user in place of met when they fit.
 Never weaken the goal or the checks to reach it.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,6 +68,19 @@ pub struct Seen {
     pub resets: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Limit {
+    Resets,
+    Stays,
+}
+
+impl Limit {
+    pub fn of(until: Option<u64>, failed: bool, waiting: bool, now: u64) -> Option<Limit> {
+        let until = until.filter(|u| *u > now || failed)?;
+        Some(if waiting && until != u64::MAX { Limit::Resets } else { Limit::Stays })
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Next {
     Wait,
@@ -80,8 +97,12 @@ pub struct Goal {
     pub at: Option<usize>,
     pub limit: bool,
     told: Option<String>,
+    code: Option<String>,
     report: Option<(Verdict, String)>,
     due: Option<Instant>,
+    hold: Option<Instant>,
+    expects: bool,
+    pressed: Option<Instant>,
     ours: bool,
     fresh: bool,
     news: bool,
@@ -117,12 +138,20 @@ fn verdict(state: &str) -> Option<Verdict> {
     }
 }
 
-fn message(head: &str, body: &str, goal: &str) -> String {
-    format!("{LEAD}{head}{OPEN}{body}\n\n{FROM}{goal}{TO}\n{RULES}")
+fn code() -> String {
+    crate::agents::driver::uuid()[..8].into()
+}
+
+fn message(head: &str, body: &str, goal: &str, code: &str) -> String {
+    format!("{LEAD}{head}{OPEN}{body}\n\n{FROM}{goal}{TO}\n{}", RULES.replace("{code}", code))
+}
+
+pub fn long(text: &str) -> bool {
+    text.trim().chars().nth(CHARS).is_some()
 }
 
 pub fn start(text: &str) -> String {
-    message(SET, "The user set a goal for this chat. Start on it now and keep working until it is met.", &clip(text, CHARS))
+    message(SET, "The user set a goal for this chat. Start on it now and keep working until it is met.", text.trim(), &code())
 }
 
 pub fn is(prompt: &str) -> bool {
@@ -152,11 +181,29 @@ pub fn ours(shown: &str) -> bool {
     shown.starts_with(LEAD) && !shown.contains('\n')
 }
 
-pub fn marked(reply: &str) -> Option<(Verdict, String)> {
-    let line = reply.lines().rev().map(str::trim).filter(|l| !l.is_empty()).take(3).find_map(|l| {
-        let l = l.trim_start_matches(|c: char| !c.is_alphanumeric());
-        l.get(..MARK.len()).filter(|h| h.eq_ignore_ascii_case(MARK)).map(|_| &l[MARK.len()..])
-    })?;
+fn own_lines(reply: &str) -> impl Iterator<Item = &str> {
+    let mut fence: Option<(char, usize)> = None;
+    reply.lines().filter(move |l| {
+        let t = l.trim();
+        let run = |c: char| t.chars().take_while(|x| *x == c).count();
+        if let Some((c, n)) = fence {
+            if run(c) >= n && t.chars().all(|x| x == c) {
+                fence = None;
+            }
+            return false;
+        }
+        fence = ['`', '~'].into_iter().map(|c| (c, run(c))).find(|f| f.1 >= 3);
+        fence.is_none() && !l.starts_with("    ") && !l.starts_with('\t')
+    })
+}
+
+pub fn marked(reply: &str, code: &str) -> Option<(Verdict, String)> {
+    let head = format!("{MARK}{code}:");
+    let line = own_lines(reply).filter_map(|l| {
+        let l = l.trim().trim_start_matches(['*', '`']);
+        l.get(..head.len()).filter(|h| h.eq_ignore_ascii_case(&head)).map(|_| &l[head.len()..])
+    });
+    let line = line.last()?;
     let (state, detail) = line.split_once('|')?;
     let clean = |s: &str| s.trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '`')).to_string();
     let (state, detail) = (verdict(&clean(state))?, clip(&clean(detail), DETAIL));
@@ -168,25 +215,37 @@ pub fn tool() -> Value {
         "name": TOOL,
         "description": "Tell Nova how the work stands against the goal the user set for this chat. Call it once before you end a turn, after checking with real evidence. Only the chat's main agent calls this, never a subagent, and only while a goal is set.",
         "inputSchema": {"type": "object", "properties": {
+            "code": {"type": "string", "description": "The code in Nova's latest message about the goal"},
             "state": {"type": "string", "enum": ["met", "not_met", "needs_user"], "description": "met: every part of the goal holds. not_met: something is left. needs_user: only the user can decide how to go on"},
             "detail": {"type": "string", "description": "met: the evidence, such as the command and its result. not_met: what is left. needs_user: the question for the user"}
-        }, "required": ["state", "detail"]},
+        }, "required": ["code", "state", "detail"]},
         "annotations": {"readOnlyHint": true}
     })
 }
 
 pub fn harmless(input: &Value) -> bool {
-    input.as_object().is_some_and(|o| o.iter().all(|(k, v)| matches!(k.as_str(), "state" | "detail") && v.is_string()))
+    input.as_object().is_some_and(|o| o.iter().all(|(k, v)| matches!(k.as_str(), "code" | "state" | "detail") && v.is_string()))
+}
+
+pub fn follow(goals: &mut HashMap<String, Goal>, from: &str, to: &str) -> bool {
+    if goals.contains_key(to) {
+        return false;
+    }
+    let Some(mut g) = goals.remove(from) else { return false };
+    g.moved();
+    goals.insert(to.into(), g);
+    true
 }
 
 impl Goal {
     pub fn new(text: &str) -> Goal {
-        Goal { text: clip(text, CHARS), state: State::Working, why: String::new(), rounds: Vec::new(), at: None, limit: false, told: None, report: None, due: None, ours: false, fresh: false, news: false, nudged: false, run: 0, same: 0 }
+        Goal { text: text.trim().into(), state: State::Working, why: String::new(), rounds: Vec::new(), at: None, limit: false, told: None, code: None, report: None, due: None, hold: None, expects: false, pressed: None, ours: false, fresh: false, news: false, nudged: false, run: 0, same: 0 }
     }
 
     pub fn begun(prompt: &str) -> Option<Goal> {
         let text = of(prompt)?;
-        Some(Goal { told: Some(text.into()), ours: true, ..Goal::new(text) })
+        let code = prompt[prompt.rfind(TO)?..].split_once(MARK)?.1.split_once(':')?.0;
+        Some(Goal { told: Some(text.into()), code: Some(code.into()), ours: true, ..Goal::new(text) })
     }
 
     pub fn working(&self) -> bool {
@@ -200,6 +259,29 @@ impl Goal {
     pub fn ready(&mut self) {
         self.fresh = false;
         self.due.get_or_insert_with(Instant::now);
+        if self.expects {
+            self.expect();
+        }
+    }
+
+    pub fn expect(&mut self) {
+        (self.expects, self.hold) = (true, Instant::now().checked_add(TURN_WAIT));
+    }
+
+    pub fn took(&mut self) {
+        (self.expects, self.hold) = (false, None);
+    }
+
+    pub fn press(&mut self) -> bool {
+        let again = self.pressed.is_some_and(|t| t.elapsed() < DOUBLE);
+        if !again {
+            self.pressed = Some(Instant::now());
+        }
+        !again
+    }
+
+    pub fn loud(&self) -> bool {
+        self.news && !self.working()
     }
 
     pub fn push(&mut self) {
@@ -234,9 +316,9 @@ impl Goal {
     }
 
     pub fn edit(&mut self, text: &str) {
-        let text = clip(text, CHARS);
+        let text = text.trim();
         if text != self.text {
-            (self.text, self.report) = (text, None);
+            (self.text, self.report) = (text.into(), None);
             (self.nudged, self.run, self.same) = (false, 0, 0);
         }
         self.resume();
@@ -246,6 +328,12 @@ impl Goal {
         if self.working() {
             (self.state, self.why, self.due, self.report) = (State::Paused, why.into(), None, None);
         }
+    }
+
+    #[cfg(test)]
+    pub fn lapse(&mut self) {
+        self.halt("no report from the agent");
+        self.news = true;
     }
 
     pub fn asked(&mut self) {
@@ -260,6 +348,8 @@ impl Goal {
 
     pub fn moved(&mut self) {
         self.asked();
+        self.took();
+        self.code = None;
         if self.limit {
             self.go();
         }
@@ -274,9 +364,12 @@ impl Goal {
         if detail.is_empty() {
             return Err("Say in detail what proves it, what is left, or what the user must decide".into());
         }
-        if self.told.as_ref().is_some_and(|t| *t != self.text) {
-            self.told = Some(self.text.clone());
-            return Err(format!("The user changed the goal while you worked. Check against the new one and report again:\n{FROM}{}{TO}", self.text));
+        let told = self.told.as_ref() == Some(&self.text);
+        if !told || self.code.is_none() || args["code"].as_str().map(str::trim) != self.code.as_deref() {
+            let now = self.code.take().filter(|_| told).unwrap_or_else(code);
+            let said = format!("This report is not about the goal as it stands now. Check your work against it and report again with code {now}:\n{FROM}{}{TO}", self.text);
+            (self.told, self.code) = (Some(self.text.clone()), Some(now));
+            return Err(said);
         }
         self.report = Some((state, detail));
         Ok(match state {
@@ -311,16 +404,16 @@ impl Goal {
             return Next::Rest;
         }
         let current = self.told.as_ref() == Some(&self.text);
-        if current && self.report.is_none() {
-            self.report = marked(reply);
+        if let Some(code) = self.code.as_ref().filter(|_| current && !self.fresh) {
+            self.report = marked(reply, code).or(self.report.take());
         }
         if let Some((v @ (Verdict::Met | Verdict::Asks), said)) = self.report.clone() {
             (self.state, self.why, self.due, self.report) = (if v == Verdict::Met { State::Met } else { State::Asks }, said.clone(), None, None);
             self.keep(v, said);
-            self.news = true;
+            (self.news, self.code) = (true, None);
             return Next::Rest;
         }
-        if seen.queued || seen.agents || (seen.shells && current && !self.fresh && due.elapsed() < SHELL_WAIT) {
+        if self.hold.is_some_and(|h| h > Instant::now()) || seen.queued || seen.agents || (seen.shells && current && !self.fresh && due.elapsed() < SHELL_WAIT) {
             return Next::Wait;
         }
         let was = self.told.replace(self.text.clone());
@@ -331,6 +424,7 @@ impl Goal {
                 self.same = if self.rounds.last().is_some_and(|r| r.verdict == Verdict::Left && alike(&r.text, &left)) { self.same + 1 } else { 1 };
                 (self.run, self.nudged) = (self.run + 1, false);
                 self.keep(Verdict::Left, left.clone());
+                self.code = None;
                 if self.same >= SAME {
                     self.halt(&format!("same work left {SAME} rounds in a row"));
                     self.news = true;
@@ -354,8 +448,10 @@ impl Goal {
             }
             (None, _) => (format!("round {}", self.round()), "The goal still stands. Carry on with it from where the work is now.".into()),
         };
-        (self.due, self.ours, self.fresh) = (None, true, false);
-        Next::Send(message(&head, &body, &self.text))
+        let code = code();
+        let said = message(&head, &body, &self.text, &code);
+        (self.due, self.ours, self.fresh, self.code) = (None, true, false, Some(code));
+        Next::Send(said)
     }
 
     pub fn round(&self) -> usize {
@@ -402,8 +498,17 @@ mod tests {
         Goal::begun(&start("all tests pass")).unwrap()
     }
 
+    fn tell(g: &mut Goal, state: &str, detail: &str) -> Result<String, String> {
+        let code = g.code.clone();
+        g.report(&json!({"code": code, "state": state, "detail": detail}))
+    }
+
+    fn mark(g: &Goal, rest: &str) -> String {
+        format!("NOVA GOAL {}: {rest}", g.code.as_deref().unwrap_or("none"))
+    }
+
     fn end(g: &mut Goal, state: &str, detail: &str) -> Next {
-        g.report(&json!({"state": state, "detail": detail})).unwrap();
+        tell(g, state, detail).unwrap();
         g.ready();
         g.next(IDLE, "")
     }
@@ -467,21 +572,21 @@ mod tests {
         let mut g = begun();
         assert_eq!(head(end(&mut g, "not_met", "4 tests fail")), "Goal from Nova: round 2");
         assert_eq!(head(end(&mut g, "not_met", "1 test fails")), "Goal from Nova: round 3");
-        assert!(g.report(&json!({"state": "met", "detail": " "})).is_err(), "met needs evidence");
+        assert!(tell(&mut g, "met", " ").is_err(), "met needs evidence");
         assert_eq!(end(&mut g, "met", "cargo test: 90 passed"), Next::Rest);
         assert_eq!((g.state, g.why.as_str(), g.rounds.len()), (State::Met, "cargo test: 90 passed", 3));
         assert_eq!(silent(&mut g), Next::Rest);
-        assert!(g.report(&json!({"state": "met", "detail": "x"})).is_err());
+        assert!(tell(&mut g, "met", "x").is_err());
     }
 
     #[test]
     fn a_reply_marker_counts_when_there_is_no_tool() {
-        assert_eq!(marked("All good.\n\n**NOVA GOAL: met | 90 passed**"), Some((Verdict::Met, "90 passed".into())));
-        assert_eq!(marked("NOVA GOAL: not met | two tests").unwrap().0, Verdict::Left);
-        assert!(marked("NOVA GOAL: met").is_none() && marked("I will end with NOVA GOAL: met | x").is_none() && marked("é NOVA").is_none());
+        assert_eq!(marked("All good.\n\n**NOVA GOAL c1: met | 90 passed**", "c1"), Some((Verdict::Met, "90 passed".into())));
+        assert_eq!(marked("nova goal C1: not met | two tests", "c1").unwrap().0, Verdict::Left);
+        assert!(marked("NOVA GOAL c1: met", "c1").is_none() && marked("I will end with NOVA GOAL c1: met | x", "c1").is_none() && marked("é NOVA", "c1").is_none());
         let mut g = begun();
         g.ready();
-        assert_eq!(g.next(IDLE, "Which one?\nNOVA GOAL: needs_user | Postgres or SQLite?"), Next::Rest);
+        assert_eq!(g.next(IDLE, &format!("Which one?\n{}", mark(&g, "needs_user | Postgres or SQLite?"))), Next::Rest);
         assert_eq!((g.state, g.why.as_str()), (State::Asks, "Postgres or SQLite?"));
         g.asked();
         g.answered();
@@ -523,7 +628,7 @@ mod tests {
     #[test]
     fn it_waits_for_cards_subagents_tasks_and_the_users_messages() {
         let mut g = begun();
-        g.report(&json!({"state": "not_met", "detail": "docs"})).unwrap();
+        tell(&mut g, "not_met", "docs").unwrap();
         g.ready();
         for s in [Seen { busy: true, ..IDLE }, Seen { asks: true, ..IDLE }, Seen { agents: true, ..IDLE }, Seen { shells: true, ..IDLE }, Seen { queued: true, ..IDLE }, Seen { held: true, ..IDLE }, Seen { limited: true, resets: true, failed: true, ..IDLE }] {
             assert_eq!(g.next(s, ""), Next::Wait, "{s:?}");
@@ -534,7 +639,7 @@ mod tests {
         g.push();
         assert!(matches!(g.next(Seen { shells: true, ..IDLE }, ""), Next::Send(_)), "nor does it hold the first message");
         let mut g = begun();
-        g.report(&json!({"state": "met", "detail": "it loads in 0.4 s"})).unwrap();
+        tell(&mut g, "met", "it loads in 0.4 s").unwrap();
         g.ready();
         assert_eq!((g.next(Seen { shells: true, ..IDLE }, ""), g.state), (Next::Rest, State::Met), "a server left running does not hide that it is met");
     }
@@ -563,9 +668,9 @@ mod tests {
     fn an_edit_counts_from_the_next_check_and_tells_the_agent() {
         let mut g = begun();
         g.edit("all tests pass and lint is clean");
-        assert!(g.clone().report(&json!({"state": "met", "detail": "90 passed"})).unwrap_err().contains("lint is clean"));
+        assert!(tell(&mut g.clone(), "met", "90 passed").unwrap_err().contains("lint is clean"));
         g.ready();
-        let Next::Send(said) = g.next(IDLE, "NOVA GOAL: met | 90 passed") else { panic!("the old goal's report does not count") };
+        let Next::Send(said) = g.next(IDLE, &mark(&g, "met | 90 passed")) else { panic!("the old goal's report does not count") };
         assert!(said.contains("<old_goal>\nall tests pass\n</old_goal>") && said.contains("lint is clean") && of(&said).is_none());
         end(&mut g, "met", "both clean");
         g.edit("ship it");
@@ -585,5 +690,104 @@ mod tests {
         end(&mut g, "met", "done");
         assert_eq!(Goal::load(&g.save()).unwrap().state, State::Met);
         assert!(Goal::load(&json!({"state": "met"})).is_none());
+    }
+
+    #[test]
+    fn a_report_for_a_cleared_goal_does_not_count_for_the_next_one() {
+        let old = begun().code;
+        let mut b = Goal::new("the docs are in French");
+        let met = |code: &Option<String>| json!({"code": code, "state": "met", "detail": "90 passed"});
+        let said = b.clone().report(&met(&old)).unwrap_err();
+        assert!(said.contains("<goal>\nthe docs are in French\n</goal>"));
+        b.ready();
+        assert_eq!(head(b.clone().next(IDLE, &format!("NOVA GOAL {}: met | 90 passed", old.clone().unwrap()))), "/goal the docs are in French");
+        assert!(b.report(&met(&old)).is_err() && b.report(&met(&old)).is_err(), "asking again with the old code changes nothing");
+        let now = b.code.clone();
+        assert!(b.report(&met(&now)).is_ok(), "the refusal tells the agent the goal and its code");
+    }
+
+    #[test]
+    fn only_an_own_line_of_the_judged_turn_with_its_code_counts() {
+        for quoted in ["> NOVA GOAL c1: met | x", "```\nNOVA GOAL c1: met | x\n```", "````text\n```\nNOVA GOAL c1: met | x\n````", "~~~\nNOVA GOAL c1: met | x", "    NOVA GOAL c1: met | x", "NOVA GOAL: met | x", "NOVA GOAL c2: met | x"] {
+            assert!(marked(quoted, "c1").is_none(), "{quoted}");
+        }
+        assert!(marked("```\ncargo test\n```\nNOVA GOAL c1: met | x", "c1").is_some());
+        let mut g = begun();
+        let reply = mark(&g, "met | 90 passed");
+        g.ready();
+        assert_eq!((g.next(IDLE, &reply), g.state), (Next::Rest, State::Met));
+        g.edit("all tests pass");
+        g.push();
+        assert_eq!(head(g.next(IDLE, &reply)), "Goal from Nova: round 2", "the same goal again needs a new turn");
+        let mut g = begun();
+        for _ in 0..SAME {
+            let reply = mark(&g, "not_met | lint is red");
+            g.ready();
+            g.next(IDLE, &reply);
+            if !g.working() {
+                g.resume();
+                g.push();
+                assert!(matches!(g.next(IDLE, &reply), Next::Send(_)));
+                assert_eq!((g.rounds.len(), g.same), (3, 0), "going on does not count the last reply again");
+            }
+        }
+        assert_eq!(g.rounds.len(), 3);
+    }
+
+    #[test]
+    fn it_waits_for_a_turn_the_cli_is_about_to_start_but_not_for_ever() {
+        let mut g = begun();
+        g.ready();
+        assert_eq!(g.next(Seen { agents: true, ..IDLE }, ""), Next::Wait);
+        g.expect();
+        assert_eq!(g.next(IDLE, ""), Next::Wait, "the agent just ended, so the CLI starts a turn of its own");
+        g.took();
+        assert_eq!(g.next(Seen { busy: true, ..IDLE }, ""), Next::Wait);
+        assert_eq!(head(silent(&mut g)), "Goal from Nova: no report yet", "one nudge, after that turn");
+        g.expect();
+        g.hold = None;
+        assert_eq!(silent(&mut g), Next::Wait, "a task that ended during the turn is told at its end");
+        g.hold = Some(Instant::now());
+        assert_eq!(g.next(IDLE, ""), Next::Rest, "no turn came");
+        let mut g = begun();
+        g.expect();
+        assert_eq!((end(&mut g, "met", "90 passed"), g.state), (Next::Rest, State::Met));
+    }
+
+    #[test]
+    fn a_goal_outlives_the_limit_until_nova_carries_the_chat_on() {
+        let mut g = begun();
+        g.ready();
+        let at = |now, waiting| Limit::of(Some(100), true, waiting, now);
+        for now in [90, 100, 159] {
+            assert_eq!(at(now, true), Some(Limit::Resets), "{now}");
+            assert_eq!(g.next(Seen { failed: true, limited: true, resets: true, ..IDLE }, ""), Next::Wait);
+        }
+        g.asked();
+        g.ready();
+        assert_eq!(head(g.next(IDLE, "Done.")), "Goal from Nova: round 1", "the carry-on turn needs no report");
+        assert_eq!((at(161, false), Limit::of(None, true, true, 90), Limit::of(Some(100), false, false, 161)), (Some(Limit::Stays), None, None));
+    }
+
+    #[test]
+    fn a_goal_follows_its_chat_once() {
+        let mut goals = HashMap::from([("a".to_string(), begun())]);
+        assert!(follow(&mut goals, "a", "b") && !goals.contains_key("a") && goals["b"].working());
+        assert!(!follow(&mut goals, "a", "c") && !follow(&mut goals, "b", "b") && goals.len() == 1);
+    }
+
+    #[test]
+    fn the_second_click_of_a_double_click_is_ignored() {
+        let mut g = begun();
+        assert!(g.press() && !g.press());
+        g.pressed = Instant::now().checked_sub(DOUBLE);
+        assert!(g.press());
+    }
+
+    #[test]
+    fn a_long_goal_is_whole_or_refused() {
+        let most = "é".repeat(CHARS);
+        assert!(!long(&format!(" {most} ")) && long(&format!("{most}é")));
+        assert_eq!((Goal::new(&most).text.as_str(), of(&start(&most))), (most.as_str(), Some(most.as_str())));
     }
 }

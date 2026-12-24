@@ -737,7 +737,7 @@ mod tests {
         assert!(!asked("mcp__other__time_left", "", five.clone(), false) && !asked("mcp__nova__start_chat", "", five.clone(), false));
         let text = json!({"text": "Nice work"});
         assert!(asked("mcp__nova__preview_draft", "", text.clone(), false) && !asked("mcp__nova__preview_fill", "", text, false));
-        let goal = json!({"state": "met", "detail": "90 passed"});
+        let goal = json!({"code": "c1", "state": "met", "detail": "90 passed"});
         assert!(asked("mcp__nova__goal_report", "", goal.clone(), false) && asked("Tool", "run goal_report", goal, true) && !asked("mcp__nova__goal_report", "", json!({"state": "met", "command": 1}), false));
         assert!(!asked("Bash", "time_left", five, true) && !asked("Tool", "time_left", json!({"minutes": 5, "command": "x"}), true) && !asked("Tool", "time_left", json!({}), true));
     }
