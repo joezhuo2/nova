@@ -216,15 +216,23 @@ fn claude_at(vars: &[(String, String)]) -> State {
 fn state(a: &Account) -> State {
     let vars = env(Some(&a.name));
     match PROVIDERS.iter().find(|p| p.id == a.provider()) {
-        Some(p) => base(p.id, &a.name).map_or(State::default(), |b| State { pays: Some(paid(&vars) || acp::pays(p, &b)), ..of(p, &b) }),
+        Some(p) => base(p.id, &a.name).map_or(State::default(), |b| State { pays: Some(paid(&vars) || acp::pays(p, &b)), ..of(p, &b, &plans()) }),
         None if a.name == DEFAULT => claude_at(&std::env::var("CLAUDE_CONFIG_DIR").ok().map(|d| ("CLAUDE_CONFIG_DIR".to_string(), d)).into_iter().chain(crate::config::launch_env()).collect::<Vec<_>>()),
         None if a.kind == KINDS[0] => claude_at(&vars),
         None => State { signed: true, pays: Some(true), plan: None },
     }
 }
 
-fn of(p: &Provider, base: &Path) -> State {
-    State { signed: acp::signed_at(p, base), pays: Some(acp::pays(p, base)), plan: if p.id == "codex" { acp::codex_plan(base) } else { plans()[p.id].as_str().map(String::from) } }
+fn of(p: &Provider, base: &Path, plans: &Value) -> State {
+    State { signed: acp::signed_at(p, base), pays: Some(acp::pays(p, base)), plan: if p.id == "codex" { acp::codex_plan(base) } else { plans[p.id].as_str().map(String::from) } }
+}
+
+fn mains(home: &Path, plans: &Value) -> HashMap<String, State> {
+    let main = |p: &Provider| match main_base(p.id, home) {
+        Some(base) => of(p, &base, plans),
+        None => State { pays: None, ..of(p, Path::new(""), plans) },
+    };
+    PROVIDERS.iter().map(|p| (p.id.to_string(), main(p))).collect()
 }
 
 fn plans_file() -> Option<PathBuf> {
@@ -253,8 +261,7 @@ pub fn heard_plan(provider: &str, said: &str) {
 
 pub fn states() -> HashMap<String, State> {
     let home = std::env::home_dir().unwrap_or_default();
-    let mains = PROVIDERS.iter().filter_map(|p| Some((p.id.to_string(), of(p, &main_base(p.id, &home)?))));
-    let mut all: HashMap<String, State> = list().iter().map(|a| (a.key(), state(a))).chain(mains).collect();
+    let mut all: HashMap<String, State> = list().iter().map(|a| (a.key(), state(a))).chain(mains(&home, &plans())).collect();
     let set: Vec<_> = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"].iter().filter_map(|k| Some((k.to_string(), std::env::var(k).ok()?))).chain(crate::config::launch_env()).collect();
     if paid(&set) {
         all.iter_mut().filter(|s| split(s.0).0 == CLAUDE).for_each(|s| (s.1.signed, s.1.pays) = (true, Some(true)));
@@ -658,6 +665,12 @@ mod tests {
         let named = |known: Value, token: Value| claude(&known, &token).plan;
         let sub = serde_json::json!({"claudeAiOauth": {"subscriptionType": "Max"}});
         assert_eq!([named(kind("claude_pro"), Value::Null), named(kind("claude_pro"), sub.clone()), named(kind("api"), sub), named(Value::Null, Value::Null)], [Some("pro".into()), Some("max".into()), None, None]);
+    }
+
+    #[test]
+    fn a_saved_plan_is_read_for_a_provider_without_its_own_login_folder() {
+        let all = mains(&std::env::temp_dir().join("nova-no-such-home"), &serde_json::json!({"kiro": "student"}));
+        assert_eq!((all["kiro"].plan.as_deref(), all["kiro"].pays, all.len()), (Some("student"), None, PROVIDERS.len()));
     }
 
     #[test]

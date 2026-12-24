@@ -426,12 +426,29 @@ impl Sessions {
 
     pub fn keep_role(&mut self, id: &str, role: &str, told: &str) {
         let mut list = self.cards["roles"].as_array().cloned().unwrap_or_default();
+        let had = list.len();
         list.retain(|r| r[0] != id);
+        if role.is_empty() && told.is_empty() && list.len() == had {
+            return;
+        }
         if !(role.is_empty() && told.is_empty()) {
             list.push(json!([id, role, told]));
         }
         let over = list.len().saturating_sub(1000);
         self.cards["roles"] = list.split_off(over).into();
+        save_cards(&self.cards);
+    }
+
+    pub fn goals(&self) -> std::collections::HashMap<String, crate::goal::Goal> {
+        self.cards["goals"].as_array().into_iter().flatten().filter_map(|g| Some((g[0].as_str()?.to_string(), crate::goal::Goal::load(&g[1])?))).collect()
+    }
+
+    pub fn keep_goal(&mut self, id: &str, goal: Option<Value>) {
+        let mut list = self.cards["goals"].as_array().cloned().unwrap_or_default();
+        list.retain(|g| g[0] != id);
+        list.extend(goal.map(|g| json!([id, g])));
+        let over = list.len().saturating_sub(300);
+        self.cards["goals"] = list.split_off(over).into();
         save_cards(&self.cards);
     }
 

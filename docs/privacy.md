@@ -79,6 +79,14 @@
 - In your own preview tabs Nova remembers which text box you last clicked, only
   in that page, so that Insert on a draft can fill it. What the box holds is
   not sent anywhere, and the agent is not told what you insert.
+- When you mark up a page in the preview, only the parts you put a note on go
+  to the model, when you send the message: the note, the page's address and
+  title, and the element's selector, text, shortened HTML, size and styles,
+  marked as data from a web page. What a password or other field holds is left
+  out, also from the picture of the element: Nova takes none when a filled-in
+  field is in it. Pictures are kept with the other pictures of your chats in
+  `%LOCALAPPDATA%\nova\shots` and deleted after 30 days. Nothing is added to a
+  page until you turn the mode on there.
 - A page an MCP server shows in a chat runs in a private WebView2 profile that
   shares nothing with the preview or your browser and is not kept. It can load
   from and send to only the sites its server declares; with none declared it has
@@ -145,6 +153,14 @@
   chat's title. While the tab is open, the GitHub CLI (`gh`) asks GitHub for
   their titles and states with your own sign-in. Worktrees only runs `git` on
   this PC.
+- A pull request you open is read through `gh` with your own sign-in. Comments
+  you have not sent and your viewed marks stay in `%APPDATA%/nova/reviews.json`.
+  Only **Submit review** sends them to GitHub. **Review with an agent** gives the
+  pull request's title and description to the model of the new chat.
+- The New issue form reads your repositories' labels, people, milestones and
+  templates through `gh`. Its draft stays in `%APPDATA%/nova/issue.json` until
+  **Create issue** sends it to GitHub. If one of these two files is damaged, a
+  copy stays next to it as `reviews.json.bad` or `issue.json.bad`.
 - Release notes download Claude Code's public changelog and send nothing about
   you. Feedback only opens a link in your browser; nothing is sent until you
   submit the issue on GitHub.

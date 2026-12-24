@@ -7,16 +7,27 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 const TAIL: usize = 20;
+pub const STARTED: &str = "nova_started";
+pub const FAILED: &str = "nova_failed";
 
 pub fn checkpoints(env: Vec<(String, String)>) -> Vec<(String, String)> {
     std::iter::once(("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING".to_string(), "1".to_string())).chain(env).collect()
 }
 
 type Tail = Arc<Mutex<VecDeque<String>>>;
+type Say = Arc<dyn Fn(Option<Value>) + Send + Sync>;
+type Begun = (Child, Box<dyn FnOnce()>);
 
+#[derive(Default)]
+struct Proc {
+    child: Option<Child>,
+    gone: bool,
+}
+
+#[derive(Clone)]
 pub struct Launch {
     pub folder: PathBuf,
     pub model: Option<String>,
@@ -31,10 +42,17 @@ pub struct Launch {
     pub login: String,
 }
 
+impl Launch {
+    pub fn id(&self) -> String {
+        self.resume.clone().filter(|_| !self.fork).unwrap_or_else(uuid)
+    }
+}
+
 pub struct Driver {
     pub window: u64,
     pub id: String,
-    child: Child,
+    proc: Arc<Mutex<Proc>>,
+    say: Say,
     stdin: Option<Sender<Value>>,
     acp: Option<Sender<Msg>>,
     requests: u32,
@@ -55,8 +73,8 @@ pub fn uuid() -> String {
     )
 }
 
-fn keep_tail(err: Option<ChildStderr>, far: Option<PathBuf>) -> (Tail, Receiver<()>) {
-    let (tail, (ended, quiet)) = (Tail::default(), std::sync::mpsc::channel());
+fn keep_tail(err: Option<ChildStderr>, far: Option<PathBuf>, tail: &Tail) -> Receiver<()> {
+    let (ended, quiet) = std::sync::mpsc::channel();
     if let Some(err) = err {
         let kept = tail.clone();
         std::thread::spawn(move || {
@@ -73,7 +91,55 @@ fn keep_tail(err: Option<ChildStderr>, far: Option<PathBuf>) -> (Tail, Receiver<
             }
         });
     }
-    (tail, quiet)
+    quiet
+}
+
+fn held(proc: &Mutex<Proc>) -> MutexGuard<'_, Proc> {
+    proc.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn end(mut child: Child, tree: bool) {
+    if cfg!(windows) && tree {
+        let _ = hidden(Command::new("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()])).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn begin(say: Say, tree: bool, run: impl FnOnce(Say) -> io::Result<Begun> + Send + 'static) -> Arc<Mutex<Proc>> {
+    let proc = Arc::new(Mutex::new(Proc::default()));
+    let own = proc.clone();
+    std::thread::spawn(move || {
+        if held(&own).gone {
+            return;
+        }
+        let (guard, out) = (own.clone(), say.clone());
+        let begun = run(Arc::new(move |line| {
+            if !held(&guard).gone {
+                out(line);
+            }
+        }));
+        let mut p = held(&own);
+        match begun {
+            Ok((child, _)) if p.gone => {
+                drop(p);
+                end(child, tree);
+            }
+            Ok((child, read)) => {
+                p.child = Some(child);
+                drop(p);
+                say(Some(json!({"type": STARTED})));
+                read();
+            }
+            Err(e) if !p.gone => {
+                p.gone = true;
+                drop(p);
+                say(Some(json!({"type": FAILED, "missing": e.kind() == io::ErrorKind::NotFound, "said": e.to_string()})));
+            }
+            Err(_) => {}
+        }
+    });
+    proc
 }
 
 fn hidden(cmd: &mut Command) -> &mut Command {
@@ -136,82 +202,103 @@ fn send_now(sent: &[String], uuid: &str) -> Option<Value> {
     (!uuid.is_empty() && !sent.iter().any(|s| s == uuid)).then(|| json!({"subtype": "interrupt", "send_now": true, "message_uuid": uuid}))
 }
 
-impl Driver {
-    pub fn spawn(launch: &Launch, on_line: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<Driver> {
-        let in_place = launch.resume.clone().filter(|_| !launch.fork);
-        let id = in_place.clone().unwrap_or_else(uuid);
-        if let Some((p, model)) = launch.model.as_deref().and_then(acp::provider) {
-            let mode = launch.mode.as_deref().unwrap_or_default();
-            let thoughts = launch.args.iter().any(|a| a == "--thinking-display");
-            let mcp = crate::calls::acp_servers(&launch.args);
-            let early = super::compact::early(&launch.args, &launch.folder, &launch.env);
-            let login = crate::accounts::split(&launch.login).1;
-            login.iter().for_each(|n| crate::accounts::carry(n));
-            let (mut child, acp) = acp::spawn(p, &id, &launch.folder, (model, mode, thoughts), (launch.modes, launch.standards.clone()), launch.resume.as_deref(), mcp, early, crate::accounts::env(login), on_line)?;
-            let (stderr, _) = keep_tail(child.stderr.take(), None);
-            return Ok(Driver { id, child, stdin: None, acp: Some(acp), requests: 0, sent: Vec::new(), stderr, window: 0 });
+fn other(id: &str, launch: &Launch, talk: (Sender<Msg>, Receiver<Msg>), tail: &Tail, say: Say) -> io::Result<Begun> {
+    let (p, model) = launch.model.as_deref().and_then(acp::provider).expect("another provider's model");
+    let mode = launch.mode.as_deref().unwrap_or_default();
+    let thoughts = launch.args.iter().any(|a| a == "--thinking-display");
+    let mcp = crate::calls::acp_servers(&launch.args);
+    let early = super::compact::early(&launch.args, &launch.folder, &launch.env);
+    let login = crate::accounts::split(&launch.login).1;
+    login.iter().for_each(|n| crate::accounts::carry(n));
+    let mut child = acp::spawn(p, id, &launch.folder, (model, mode, thoughts), (launch.modes, launch.standards.clone()), launch.resume.as_deref(), mcp, early, crate::accounts::env(login), talk, move |_, line| say(line))?;
+    keep_tail(child.stderr.take(), None, tail);
+    Ok((child, Box::new(|| ())))
+}
+
+fn claude(id: &str, launch: &Launch, mut args: Vec<String>, lines: Receiver<Value>, tail: Tail, say: Say) -> io::Result<Begun> {
+    let in_place = launch.resume.is_some() && !launch.fork;
+    let local = launch.model.as_deref().and_then(|m| crate::local::ready(m, &launch.folder, &launch.env)).transpose()?;
+    let model = local.as_ref().map(|l| l.0.clone()).or_else(|| launch.model.clone());
+    let mode = launch.mode.clone().map(|m| if local.is_some() && m == "auto" { "manual".into() } else { m });
+    let mut argv: Vec<&str> = vec!["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events", "--include-partial-messages"];
+    argv.extend(["--permission-prompts", "host", "--permission-prompt-tool", "stdio"]);
+    if !in_place {
+        argv.extend(["--session-id", id]);
+    }
+    for (flag, value) in [("--model", &model), ("--effort", &launch.effort), ("--permission-mode", &mode)] {
+        if let Some(value) = value {
+            argv.extend([flag, value]);
         }
-        let local = launch.model.as_deref().and_then(|m| crate::local::ready(m, &launch.folder, &launch.env)).transpose()?;
-        let model = local.as_ref().map(|l| l.0.clone()).or_else(|| launch.model.clone());
-        let mode = launch.mode.clone().map(|m| if local.is_some() && m == "auto" { "manual".into() } else { m });
-        let mut argv: Vec<&str> = vec!["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events", "--include-partial-messages"];
-        argv.extend(["--permission-prompts", "host", "--permission-prompt-tool", "stdio"]);
-        if in_place.is_none() {
-            argv.extend(["--session-id", &id]);
+    }
+    if local.is_some() {
+        crate::local::args(&mut args);
+    }
+    argv.extend(args.iter().map(String::as_str));
+    if let Some(from) = &launch.resume {
+        argv.extend(["--resume", from]);
+        if launch.fork {
+            argv.push("--fork-session");
         }
-        for (flag, value) in [("--model", &model), ("--effort", &launch.effort), ("--permission-mode", &mode)] {
-            if let Some(value) = value {
-                argv.extend([flag, value]);
+    }
+    let env = checkpoints(local.as_ref().map_or(&launch.env, |l| &l.1).clone());
+    let far = crate::remote::split(&launch.folder).is_some();
+    let mut cmd = crate::remote::command(&launch.folder, &argv, &env);
+    if local.is_some() {
+        crate::local::clear(&mut cmd, &env);
+    }
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    if let Some(model) = launch.model.as_deref().filter(|_| local.is_some()) {
+        crate::local::chose(id, model);
+    }
+    let stdout = child.stdout.take().expect("piped stdout");
+    let mut pipe = child.stdin.take().expect("piped stdin");
+    let quiet = keep_tail(child.stderr.take(), far.then(|| launch.folder.clone()), &tail);
+    let read = move || {
+        std::thread::spawn(move || lines.iter().try_for_each(|line| pipe.write_all(format!("{}\n", super::attach::expand(line)).as_bytes()).and_then(|()| pipe.flush())));
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(value) = serde_json::from_str(&line) {
+                say(Some(value));
             }
+        }
+        _ = quiet.recv_timeout(std::time::Duration::from_millis(200));
+        if far {
+            let last = tail.lock().unwrap_or_else(|e| e.into_inner()).back().cloned().unwrap_or_default();
+            say(Some(json!({"type": "nova_remote_lost", "said": last})));
+        }
+        say(None);
+    };
+    Ok((child, Box::new(read)))
+}
+
+impl Driver {
+    pub fn spawn(id: String, launch: &Launch, before: impl FnOnce() + Send + 'static, on_line: impl Fn(&str, Option<Value>) + Send + 'static) -> Driver {
+        let (on_line, named) = (Mutex::new(on_line), id.clone());
+        let say: Say = Arc::new(move |line| on_line.lock().unwrap_or_else(|e| e.into_inner())(&named, line));
+        let (launch, stderr, own) = (launch.clone(), Tail::default(), id.clone());
+        let tail = stderr.clone();
+        if launch.model.as_deref().and_then(acp::provider).is_some() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let agent = tx.clone();
+            let proc = begin(say.clone(), true, move |say| {
+                before();
+                other(&own, &launch, (agent, rx), &tail, say)
+            });
+            return Driver { id, proc, say, stdin: None, acp: Some(tx), requests: 0, sent: Vec::new(), stderr, window: 0 };
         }
         let mut args = crate::remote::trim_args(&launch.folder, &launch.args);
         let servers = crate::calls::take_servers(&mut args);
-        if local.is_some() {
-            crate::local::args(&mut args);
-        }
-        argv.extend(args.iter().map(String::as_str));
-        if let Some(from) = &launch.resume {
-            argv.extend(["--resume", from]);
-            if launch.fork {
-                argv.push("--fork-session");
-            }
-        }
-        let env = checkpoints(local.as_ref().map_or(&launch.env, |l| &l.1).clone());
-        let far = crate::remote::split(&launch.folder).is_some();
-        let mut cmd = crate::remote::command(&launch.folder, &argv, &env);
-        if local.is_some() {
-            crate::local::clear(&mut cmd, &env);
-        }
-        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-        let stdout = child.stdout.take().expect("piped stdout");
-        let mut pipe = child.stdin.take().expect("piped stdin");
+        let window = launch.model.as_deref().filter(|m| crate::local::is(m)).map_or(0, crate::local::window);
         let (stdin, lines) = std::sync::mpsc::channel::<Value>();
-        std::thread::spawn(move || lines.iter().try_for_each(|line| pipe.write_all(format!("{}\n", super::attach::expand(line)).as_bytes()).and_then(|()| pipe.flush())));
-        let (stderr, quiet) = keep_tail(child.stderr.take(), far.then(|| launch.folder.clone()));
-        let (said, reader_id) = (stderr.clone(), id.clone());
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Ok(value) = serde_json::from_str(&line) {
-                    on_line(&reader_id, Some(value));
-                }
-            }
-            _ = quiet.recv_timeout(std::time::Duration::from_millis(200));
-            if far {
-                let last = said.lock().unwrap_or_else(|e| e.into_inner()).back().cloned().unwrap_or_default();
-                on_line(&reader_id, Some(json!({"type": "nova_remote_lost", "said": last})));
-            }
-            on_line(&reader_id, None);
+        let proc = begin(say.clone(), false, move |say| {
+            before();
+            claude(&own, &launch, args, lines, tail, say)
         });
-        let mut driver = Driver { id, child, stdin: Some(stdin), acp: None, requests: 0, sent: Vec::new(), stderr, window: 0 };
-        driver.control(json!({"subtype": "initialize"}))?;
-        if let Some(model) = launch.model.as_deref().filter(|_| local.is_some()) {
-            crate::local::chose(&driver.id, model);
-            driver.window = crate::local::window(model);
-        }
+        let mut driver = Driver { id, proc, say, stdin: Some(stdin), acp: None, requests: 0, sent: Vec::new(), stderr, window };
+        _ = driver.control(json!({"subtype": "initialize"}));
         if let Some(servers) = servers {
-            driver.control(json!({"subtype": "mcp_set_servers", "servers": servers}))?;
+            _ = driver.control(json!({"subtype": "mcp_set_servers", "servers": servers}));
         }
-        Ok(driver)
+        driver
     }
 
     pub fn stderr(&self) -> Vec<String> {
@@ -230,8 +317,8 @@ impl Driver {
         self.ask(request).map(drop)
     }
 
-    pub fn pid(&self) -> u32 {
-        self.child.id()
+    pub fn pid(&self) -> Option<u32> {
+        held(&self.proc).child.as_ref().map(Child::id)
     }
 
     pub fn ask(&mut self, request: Value) -> io::Result<String> {
@@ -297,16 +384,104 @@ impl Driver {
 
 impl Drop for Driver {
     fn drop(&mut self) {
-        if cfg!(windows) && self.acp.is_some() {
-            let _ = hidden(Command::new("taskkill").args(["/T", "/F", "/PID", &self.child.id().to_string()])).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        let mut p = held(&self.proc);
+        if let Some(child) = p.child.take() {
+            drop(p);
+            end(child, self.acp.is_some());
+        } else if !std::mem::replace(&mut p.gone, true) {
+            drop(p);
+            (self.say)(None);
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+
+    const SOON: Duration = Duration::from_secs(20);
+
+    fn sleeper() -> Child {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "agents::driver::tests::sleeps", "--ignored", "--nocapture"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        hidden(&mut cmd).spawn().unwrap()
+    }
+
+    #[test]
+    #[ignore]
+    fn sleeps() {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    fn driver(run: impl FnOnce(Say, Receiver<Value>) -> io::Result<Begun> + Send + 'static) -> (Driver, Receiver<Option<Value>>) {
+        let ((tx, heard), (stdin, lines)) = (channel(), channel());
+        let tx = Mutex::new(tx);
+        let say: Say = Arc::new(move |line| _ = tx.lock().unwrap().send(line));
+        let proc = begin(say.clone(), false, move |say| run(say, lines));
+        (Driver { id: "a".into(), proc, say, stdin: Some(stdin), acp: None, requests: 0, sent: Vec::new(), stderr: Tail::default(), window: 0 }, heard)
+    }
+
+    #[test]
+    fn what_is_sent_before_the_process_exists_reaches_it_in_order() {
+        let ((go, wait), (got, seen)) = (channel::<()>(), channel());
+        let (mut d, heard) = driver(move |_, lines| {
+            _ = wait.recv();
+            Ok((sleeper(), Box::new(move || lines.iter().for_each(|l| _ = got.send(l)))))
+        });
+        let prompt = d.prompt("first").unwrap();
+        d.set_mode("plan").unwrap();
+        d.set_model("opus").unwrap();
+        d.interrupt().unwrap();
+        assert!(d.pid().is_none() && seen.try_recv().is_err() && d.sent == [prompt]);
+        go.send(()).unwrap();
+        assert_eq!(heard.recv_timeout(SOON).unwrap().unwrap()["type"], STARTED);
+        let got: Vec<Value> = (0..4).map(|_| seen.recv_timeout(SOON).unwrap()).collect();
+        assert_eq!(got[0]["message"]["content"], "first");
+        assert_eq!(got[1..].iter().map(|l| l["request"]["subtype"].as_str().unwrap()).collect::<Vec<_>>(), ["set_permission_mode", "set_model", "interrupt"]);
+        assert!(d.pid().is_some());
+    }
+
+    #[test]
+    fn a_chat_removed_before_its_process_exists_ends_once_and_leaves_no_process() {
+        let ((go, wait), (out, pipe), (at, begun)) = (channel::<()>(), channel(), channel());
+        let (d, heard) = driver(move |say, _| {
+            at.send(()).unwrap();
+            _ = wait.recv();
+            let mut child = sleeper();
+            out.send(child.stdout.take().unwrap()).unwrap();
+            say(Some(json!({"type": "result"})));
+            Ok((child, Box::new(move || say(None))))
+        });
+        begun.recv_timeout(SOON).unwrap();
+        drop(d);
+        assert_eq!(heard.recv_timeout(SOON).unwrap(), None, "the chat ends at once");
+        let since = Instant::now();
+        go.send(()).unwrap();
+        _ = io::read_to_string(pipe.recv_timeout(SOON).unwrap());
+        assert!(since.elapsed() < Duration::from_secs(40), "the late process is killed");
+        assert!(heard.recv_timeout(SOON).is_err(), "and says nothing more");
+    }
+
+    #[test]
+    fn a_failed_start_is_told_once_after_the_caller_has_its_id() {
+        let launch = |model: &str, resume: Option<&str>, fork| Launch { folder: std::env::temp_dir().join("nova-no-such-folder"), model: Some(model.into()), effort: None, mode: None, resume: resume.map(Into::into), fork, args: Vec::new(), env: Vec::new(), modes: Default::default(), standards: String::new(), login: String::new() };
+        assert_eq!(launch("opus", Some("old"), false).id(), "old");
+        assert!(launch("opus", Some("old"), true).id() != "old" && launch("opus", None, false).id().len() == 36);
+        for model in ["opus", "codex:gpt"] {
+            let ((tx, heard), (ran, before)) = (channel(), channel());
+            let mut d = Driver::spawn("new".into(), &launch(model, None, false), move || ran.send(()).unwrap(), move |id, line| _ = tx.send((id.to_string(), line)));
+            assert_eq!(d.id, "new");
+            assert!(d.prompt("hello").is_ok() || before.recv_timeout(SOON).is_ok());
+            let (id, line) = heard.recv_timeout(SOON).unwrap();
+            let line = line.expect("a failure, not an exit");
+            assert!(id == "new" && line["type"] == FAILED && !line["said"].as_str().unwrap().is_empty(), "{line}");
+            drop(d);
+            assert!(heard.recv_timeout(SOON).is_err(), "nothing follows a failure");
+        }
+    }
+
     #[test]
     fn session_ids_are_distinct_v4_uuids() {
         let (a, b) = (super::uuid(), super::uuid());

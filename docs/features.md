@@ -37,13 +37,29 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
 
 ### Progress timeline
 
-When an agent keeps a todo list (Claude's `TodoWrite`, or `TaskCreate` and `TaskUpdate`), the chat shows it as a row of dots just above the stats row, in Orbit and Console alike, and it stays put while the messages scroll. A chat with no todos shows nothing.
+When an agent keeps a todo list (Claude's `TodoWrite`, or `TaskCreate` and `TaskUpdate`), the chat shows it as a row of dots just above the stats row, in Orbit and Console alike, and it stays put while the messages scroll. A chat with no todos and no goal shows nothing.
 
 - Pending is a hollow gray dot, in progress is a white dot that breathes while the chat works, done is a solid gray dot. A step that is in progress shows amber while the chat waits for a permission or an answer, and red when the turn ended in an error; Claude only reports pending, in progress and done, so these two come from the chat.
 - Hover a dot for the step number, its state and its full text. Click it to scroll the messages to where that step went in progress.
 - Dots slide, change colour and fade in and out as the list changes, and always share the same width. When an agent starts a fresh list after finishing one, the finished list squeezes together to leave room for the current one.
 - The small icon at the left end folds the row into itself and brings it back. Reduce motion in Settings jumps instead of animating and stops the breathing.
 - **Plan timeline** in Settings > Behaviour, off by default, makes new Claude chats write a plan: Nova turns on Claude Code's todo tool, which newer models do not get by themselves, and adds a line to the system prompt asking for a plan in `TodoWrite` for any task of more than two steps. An agent that keeps a todo list on its own shows the timeline either way.
+
+### Goals
+
+`/goal all tests pass and the page loads in under 1 second` tells an agent what done means. It works in a chat, or as the first message of a new one, with every provider. The agent checks its work against the goal before it ends a turn, and Nova sends it on until the goal is met or it needs a decision from you.
+
+- The goal has one row above the timeline: the text, its state (working with the round, met, needs you, or paused with the reason), and buttons to edit it, pause or go on, and end it. Rest the cursor on it for the full text and what proved it.
+- `/goal` alone, or the pencil, puts the goal back in the message box to change it; a draft you had there is stashed and comes back. An edit counts from the next check, and Nova tells the agent what changed. `/goal clear` ends the goal. A goal can have at most 4,000 characters.
+- The agent reports through a `goal_report` tool Nova gives each chat: met with the evidence, not met with what is left, or a question for you. A chat that cannot have the tool, such as one on another machine, ends its reply with a `NOVA GOAL` line instead.
+- It pauses when you press stop, on an error or a usage limit, when the agent ends two turns without a report, when the same work is left three rounds in a row, and after 25 rounds. The play button goes on. With **Continue a chat when its usage limit resets** on, a limit only makes it wait.
+- While a permission, question or plan card is open, or subagents or background tasks run, it waits. A task that never ends, such as a dev server, holds it for ten minutes at most.
+- A message you send is answered first, then the goal goes on. When the goal needs you, your next message is the answer.
+- A fork starts without the goal; the chat it came from keeps it.
+- If the agent cannot start, `/goal ...` comes back in the message box and the goal does not run; Enter tries again. A draft you had there is stashed.
+- A goal is saved with its chat. After a restart it is paused until you press play.
+- You are notified once, when the goal is met, pauses by itself or needs you, under the notification settings for finished chats and questions. Rounds stay quiet.
+- The progress timeline shows each round as a dot after the todos, with what was left in its tooltip.
 
 ### Time estimates
 
@@ -218,7 +234,7 @@ rows stay, and so does the thinking orb.
   switch. **Edit** opens a group's rules in your editor (they are kept in
   `standards/` in Nova's settings folder), and **Reset** goes back to Nova's
   own. **Idle CPU target** and **Memory target** are the numbers agents aim for,
-  decimals such as 0.3 included; 0 means they only measure. A project's own written standards win. In Eco and
+  decimals such as 0.3 included, and 1,500 MB is fifteen hundred; 0 means they only measure. A project's own written standards win. In Eco and
   Feather mode the checks at the end of each group are left out. The rules cost
   time: small test apps took over twice as long and used about half again as
   many tokens. In Eco mode the difference was small.
@@ -230,6 +246,14 @@ rows stay, and so does the thinking orb.
   also gives a thread a specialization that fits, and has another thread check
   changes you can see or that run in the background. A coordinator that is
   already running follows a change here once it restarts.
+- **Give agents your design system** (Settings > Behaviour, off by default) tells every new and
+  resumed chat, on any provider, which fonts, type scale, colours, spacing,
+  corners, component library, icons, motion and themes you like, plus free
+  notes. Agents use it only when they design or change an interface. What you
+  ask for and the project's own rules win. Every field is optional and only
+  filled ones are sent. Write colours as `#FF7A1A`, `rgb()` or `hsl()`, or pick
+  one with the dot; anything else is kept but not sent. Each project can have
+  its own values in its Design tab (see [Projects](#projects)).
 - **Compact at 40% of a 1M context** (Settings > Behaviour) shows what will
   really happen: until you click it, it follows Claude Code's own auto-compact
   window (its `settings.json`, the folder's, or its environment variables), and
@@ -656,6 +680,23 @@ rows stay, and so does the thinking orb.
   tool, and deny rules hold for them: `mcp__nova__preview_click`, or a `Read`
   rule for a file on this PC opened in the preview.
   The page hides while a menu, tooltip or another card is over it.
+- **Mark up a page** (`Alt+A` or the comment icon in the preview's bar,
+  Windows): point at any part of the page, click it, and write what should
+  change. While it is on, links, buttons and forms do nothing. `Enter` adds
+  the note, `Shift+Enter` makes a new line, `Esc` closes the note box and then
+  leaves the mode. Each note is a numbered pin on the page and a chip with the
+  same number in that chat's message box, so you can add words and send them
+  together. Click a pin to change or remove its note. The agent gets each note
+  with the page's address, a CSS selector that finds that one element, its
+  text, HTML, size and main styles, a picture of it, and the component or
+  source file when a React, Vue or Svelte dev build tells it. The picture is
+  left out when a filled-in field, a frame from another site or an embedded
+  file could be in it, or when Nova cannot tell. Pins go when the page loads
+  anew; the chips stay until you send or remove them, and a note you were still
+  typing becomes a chip. Until you leave the mode, agents cannot click, fill in
+  or open another page in that tab. In a frame from another site you can only
+  mark the frame itself, and SVG and XML files cannot be marked up. A page that
+  keeps covering the notes ends the mode, and the icon's tooltip says so.
 - **Websites in the preview**: Nova itself asks before an agent uses a page
   that is not a local address or a file, whatever the chat's permission mode.
   Reading a site asks the first time in a chat. **Always allow** saves the
@@ -919,7 +960,9 @@ rows stay, and so does the thinking orb.
   removes it, and several keep their order. It is sent before your text as
   Markdown quote lines (`> `), and the sent message shows it as a quote, a long
   one cut over **Show more**. Quotes stay with their chat's draft, also after a
-  restart. A selection that crosses your own messages quotes only the agent's.
+  restart (one over 100 KB is not saved then; your text is). A selection that
+  crosses your own messages quotes only the agent's. A `/command`, `!command` or
+  `#note` runs as always and leaves the quotes in the box for the next message.
 - `Ctrl+G` opens the message in your default app for `.md` files. Each time
   you save there, the text comes back into the box; the row above it says
   **Editing in your editor**, with **Done** to take the text and stop and
@@ -1022,7 +1065,8 @@ rows stay, and so does the thinking orb.
   `/schedule here every 30m PROMPT` always means the open chat. If the chat
   is working or waits for you, the prompt waits in its queue, once, however
   many runs pass. If the chat is gone, cannot be resumed or is open in
-  another program, the schedule stays and shows why, with **Try again**.
+  another program, or a new chat cannot start, the schedule stays and shows
+  why, with **Try again**.
   `/schedule` alone, or the **Scheduled prompts** tab of the **Manage** card,
   lists them soonest first. Each has a menu for **New chat each time**,
   **Keep one chat** (the next run starts a chat and later runs continue it)
@@ -1030,7 +1074,9 @@ rows stay, and so does the thinking orb.
   to remove it; clicking one that continues a chat opens the chat. They run
   while Nova is open, the tray included. A run missed while Nova was closed is skipped,
   unless **Run missed schedules** is on under Settings > New agents: then it
-  runs once when Nova opens.
+  runs once when Nova opens. A run that was still waiting for its chat when
+  Nova closed follows the same setting: it runs once, or its row says it did
+  not run.
 
 ## External sessions
 
@@ -1178,13 +1224,13 @@ rows stay, and so does the thinking orb.
   - **Expand thoughts, tool calls and hook notes** (Behaviour, on by default).
     Off folds everything between two messages into one row, such as "2
     thoughts, 5 tool calls", in every chat at once. A row you open or close
-    yourself stays that way. Requests that wait for you are never folded.
+    yourself stays that way until Nova closes. Requests that wait for you are never folded.
   - **Cost estimate** (Behaviour, off by default) shows what a Claude or Codex
     chat would cost at API prices, like ~$0.42, after its token count. It counts
     input, output, cache reads and cache writes by model, subagents included,
     from the whole transcript, so a resumed chat keeps its total. It is not what
     a subscription is charged. A chat that used a model without a known price
-    shows no number.
+    or service tier shows no number.
 - **Voice** (Windows only), the last section, for dictation and voice chat.
   **Microphone** is the system default or one you pick; if that one is not
   connected, Nova says so and listens to the default. **Pause that ends a
@@ -1319,10 +1365,37 @@ rows stay, and so does the thinking orb.
 - **Source control**, a tab of the **Code** card, lists the GitHub pull requests
   and issues your agents made, commented on, viewed, closed or merged, with the
   title, state, project, chat and time of each. Click **Time**, **Project** or
-  **Number** to sort, and again to turn the order around. A row opens the page
-  in your browser, and its button opens the chat. Nova finds them in `gh`
-  commands and links in the chats it shows, and keeps the newest 500. Titles
+  **Number** to sort, and again to turn the order around. A pull request
+  opens in Nova and an issue in your browser; the buttons open the chat or
+  GitHub. Nova finds them in `gh` commands and links in the chats it shows, and keeps the newest 500. Titles
   and states come from the GitHub CLI (`gh`) while the tab is open.
+- **Pull request review** opens from Source control, the Dashboard, a chat's
+  branch menu or **Open pull request** in its `...` menu. It shows the
+  description, state, branches, checks and reviews, and the changed files with
+  added and removed lines. Mark a file **Viewed**; the mark goes away when the
+  file changes. Click a line to comment on it, or drag over several. Existing
+  review threads stand under their lines, and resolved ones are folded. Your
+  comments stay on this PC, also after a restart, until **Finish review** sends
+  them as one review: Comment, Approve or Request changes. You can only comment
+  on your own pull request. If the branch got new commits, Nova says so before
+  it sends anything, and your comments move with their lines. A comment whose
+  line is not certain any more asks for a new place: **Place it**, then the
+  line's number. You can close the card or open another pull request while a
+  review is sent: a notice tells how it ended, and what you typed meanwhile
+  stays. When GitHub does not answer, the card keeps saying that the review may
+  or may not be there until **Send again** gets through or you choose **It is
+  there**. A comment you began in one file stays in that file when you begin
+  another one in a second file. If the saved reviews cannot be read, Nova keeps
+  a copy of the file and says where. **Review with an agent** starts a chat with the Review specialization that gives its findings
+  there and posts nothing. It needs the GitHub CLI (`gh`), signed in.
+- **New issue** in Source control or the command palette, or `/issue TITLE`,
+  opens a form: repository (your projects, the current one
+  first), title, Markdown description, labels, assignees and milestone. **Template**
+  fills in one of the repository's Markdown templates and keeps text you wrote.
+  Labels, assignees and milestone need the right to sort issues there. The
+  draft stays after a restart until **Create issue** sends it or you clear it.
+  When GitHub does not answer, the form keeps asking until **Create again** gets
+  through or you choose **It is there**, which keeps what you wrote after it.
 - **Worktrees**, a tab of the **Code** card, lists the extra git worktrees of
   your projects and of the folders your chats run in: branch, changes that are
   not committed, last change and the chat that works there. Sort by **Time** or
@@ -1523,6 +1596,7 @@ forgets the project (with Undo) and never touches its folder.
 | Pinned files | Files sent as `@path` mentions with the first message of every new chat in the folder; the chat shows that message without them. Click one to preview, edit and save it there |
 | Memory | Every memory file Claude loads there, to edit, create and delete |
 | Settings | Default model, effort and permission mode, and the project's other folders |
+| Design | The project's own design system: a filled field wins over the one in Settings > Behaviour, an empty one uses it. A design file in the project, such as `DESIGN.md`, is read first by agents and wins over the fields; agents are told its full path (in a worktree, the worktree's own copy) once the file is there. It counts in all folders of the project and their worktrees, also while the switch in Settings is off. **Reset** clears the project's own values (with Undo), and the switch turns the design system off for this project |
 | Threads | The coordinator, the threads it started, and other chats in the folder |
 
 ### Coordinator and threads

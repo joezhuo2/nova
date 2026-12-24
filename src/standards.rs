@@ -72,8 +72,16 @@ pub fn editable(k: usize) -> Option<PathBuf> {
     Some(path)
 }
 
-pub fn target(text: &str) -> Option<f64> {
-    text.trim().replace(',', ".").parse().ok().and_then(sane)
+fn thousands(text: &str) -> bool {
+    let whole = text.split('.').next().unwrap_or(text);
+    let mut groups = whole.split(',');
+    let first = groups.next().is_some_and(|g| (1..=3).contains(&g.len()) && !g.starts_with('0'));
+    first && whole.contains(',') && groups.all(|g| g.len() == 3)
+}
+
+pub fn target(text: &str, memory: bool) -> Option<f64> {
+    let text = text.trim();
+    text.replace(',', if memory && thousands(text) { "" } else { "." }).parse().ok().and_then(sane)
 }
 
 pub fn sane(n: f64) -> Option<f64> {
@@ -98,6 +106,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_comma_before_three_digits_groups_thousands_in_the_memory_target_only() {
+        let memory = ["1,500", "12,000", "1,500.5", "0,3", "1,5", "0,300", "1.500", "1,50,000", "1,5000"].map(|t| target(t, true));
+        assert_eq!(memory, [Some(1500.0), Some(12_000.0), Some(1500.5), Some(0.3), Some(1.5), Some(0.3), Some(1.5), None, Some(1.5)]);
+        assert_eq!(target("1,500", false), Some(1.5));
+    }
+
+    #[test]
     fn the_text_has_the_groups_that_are_on_the_targets_and_the_users_own_rules() {
         let all = text(|_| true, [1.0, 200.0], true, |_| None);
         assert!(all.starts_with(HEAD) && GROUPS.iter().all(|g| all.contains(&format!("\n\n{}:\n", g.name))), "{all}");
@@ -114,8 +129,8 @@ mod tests {
 
     #[test]
     fn a_target_takes_decimals_and_refuses_what_is_no_number() {
-        assert_eq!(["0.3", "0,3", "2", "2.0", "1.", ".5", " 7 ", "0", "0.001"].map(target), [0.3, 0.3, 2.0, 2.0, 1.0, 0.5, 7.0, 0.0, 0.01].map(Some));
-        assert_eq!(["", ",", ".", "1.2.3", "-1", "nan", "inf", "x"].map(target), [None; 8]);
-        assert_eq!((target("99999999999999999999"), target("2.0").map(|n| n.to_string())), (Some(999_999.0), Some("2".into())));
+        assert_eq!(["0.3", "0,3", "2", "2.0", "1.", ".5", " 7 ", "0", "0.001"].map(|t| target(t, false)), [0.3, 0.3, 2.0, 2.0, 1.0, 0.5, 7.0, 0.0, 0.01].map(Some));
+        assert_eq!(["", ",", ".", "1.2.3", "-1", "nan", "inf", "x"].map(|t| target(t, false)), [None; 8]);
+        assert_eq!((target("99999999999999999999", false), target("2.0", false).map(|n| n.to_string())), (Some(999_999.0), Some("2".into())));
     }
 }

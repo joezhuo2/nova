@@ -305,6 +305,7 @@ pub struct Agent {
     pub tools: BTreeMap<String, u32>,
     pub messages: VecDeque<Message>,
     pub past: Vec<Message>,
+    pub slid: Vec<usize>,
     pub todos: Vec<Todo>,
     pub old_todos: Vec<Vec<Todo>>,
     pub tasks: Vec<Task>,
@@ -312,6 +313,7 @@ pub struct Agent {
     pub retry: Option<(u32, u32, u64, String)>,
     pub pending_permission: Option<Permission>,
     pub error: Option<String>,
+    pub unsent: Option<Vec<(String, String)>>,
     pub remote: Option<String>,
     pub cloud: Option<String>,
     pub chrome: Option<bool>,
@@ -406,6 +408,7 @@ impl Agent {
             retry: None,
             pending_permission: None,
             error: None,
+            unsent: None,
             remote: None,
             cloud: None,
             chrome: None,
@@ -423,6 +426,7 @@ impl Agent {
             made: Vec::new(),
             pulls: Vec::new(),
             shots: Vec::new(),
+            slid: Vec::new(),
             scripted: false,
             made_by: None,
             ruled: Vec::new(),
@@ -443,6 +447,10 @@ impl Agent {
 
     fn heavy(&self) -> bool {
         !self.lean || !self.past.is_empty() || self.steps.len() > 8
+    }
+
+    pub fn place(&self) -> PathBuf {
+        crate::config::carried_to(&self.folder, &self.home)
     }
 
     pub fn here(&self) -> PathBuf {
@@ -520,6 +528,7 @@ impl Agent {
             self.asked = named(&m.text);
         }
         self.messages.insert(i, m);
+        self.slid.push(here);
         if self.messages.len() > MESSAGES {
             self.past.extend(self.messages.pop_front());
         }
@@ -953,6 +962,7 @@ impl Store {
         let Some(mut a) = self.get(from).cloned() else { return };
         (a.id, a.source, a.status, a.since, a.ended, a.pending_permission, a.left) = (to.into(), Source::Spawned, Status::Waiting, SystemTime::now(), None, None, None);
         a.messages.truncate(keep);
+        a.unsent = None;
         (a.steps, a.diffs, a.files, a.todos, a.old_todos, a.tasks, a.steps_total, a.tools) = Default::default();
         a.shots.clear();
         a.web = None;
@@ -1513,6 +1523,26 @@ mod tests {
         store.expire(now + fade_time() * 2);
         let left: Vec<_> = store.agents.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(left, ["b", "c"], "the ended root goes with its subagent, waiting chats stay open");
+    }
+
+    #[test]
+    fn a_chat_belongs_to_its_own_folder_wherever_it_works_now() {
+        let repo = std::env::temp_dir().join(format!("nova-place-{}", std::process::id()));
+        let tree = repo.join(".claude").join("worktrees").join("busy-bee");
+        std::fs::create_dir_all(repo.join(".git").join("worktrees").join("busy-bee")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::create_dir_all(tree.join("src")).unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}", repo.join(".git").join("worktrees").join("busy-bee").display())).unwrap();
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: repo.clone(), model: String::new(), mode: String::new() });
+        let home = store.get("a").unwrap().home.clone();
+        let mut at = |folder: PathBuf| {
+            store.apply("a", AgentEvent::Init { source: Source::Spawned, folder, model: String::new(), mode: String::new() });
+            store.get("a").unwrap().place()
+        };
+        assert_eq!(at(repo.join("src")), home, "a cd into a subfolder does not move the chat");
+        assert!(at(tree.join("src")).ends_with("busy-bee"), "a chat in a worktree belongs to that worktree");
+        _ = std::fs::remove_dir_all(&repo);
     }
 
     #[test]

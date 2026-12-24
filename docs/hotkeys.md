@@ -25,6 +25,7 @@ camera to its strand; a message opens at the words you searched for.
 | Move through a card's controls | `Tab` and `Shift+Tab` (or `F6` first); `Enter` or `Space` presses, `Esc` leaves |
 | Expand the card | Chevron, or `Alt+Z` |
 | Messages, Tool calls, Files, Diff, Terminal, Preview or Chrome view (opens or closes), Context (`Ctrl+2` opens Messages while it holds the tool calls) | `Ctrl+1` to `Ctrl+7` |
+| Mark up the page in the preview on or off (Windows); `Esc` also leaves | `Alt+A` |
 | Next or previous tab | `Ctrl+Tab`, `Ctrl+Shift+Tab` |
 | Send | `Enter` |
 | Send to a working agent at once instead of holding it until its turn ends | `Ctrl+Enter` |
@@ -47,6 +48,11 @@ camera to its strand; a message opens at the words you searched for.
 | Remove an empty new-chat pane (Console) | `Esc` |
 | Close the card in focus (in a focused terminal the key goes to the shell) | `Ctrl+W` |
 | Close every open card | `Ctrl+Shift+W` |
+| Pull request: next or previous file, scroll | `Up`, `Down`, `PageUp`, `PageDown` |
+| Pull request: mark the file viewed, comment on its first change | `V`, `C` |
+| Pull request: move the comment's line, or take more or fewer lines | `Alt+Up`, `Alt+Down`, with `Shift` for the selection |
+| Pull request: add the comment, or submit the review | `Ctrl+Enter` |
+| New issue: next or previous field, create it | `Tab`, `Shift+Tab`, `Ctrl+Enter` |
 | Allow a permission | `Ctrl+Y` while one is asked |
 | Deny a permission | `Ctrl+N` |
 | Stop a working agent | `Ctrl+.` |

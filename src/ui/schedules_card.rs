@@ -101,11 +101,11 @@ impl Shell {
                 }
             }
             let mut right = r.x + r.w - ui.px(S8);
-            let mut again = None;
+            let tried = right - ui.measure("Try again", small, Font::Text) - ui.px(S8 * 3.0);
+            let mut named = Rect::default();
             if s.failed.is_some() {
                 let c = word_chip(ui, "Try again", right, low, view);
                 right = c.x - ui.px(S8);
-                again = Some(c);
                 ui.hint(c, "Run this prompt now");
                 ui.describe(format!("retry-schedule:{i}"), Role::Button, format!("Try again: {prompt}"), c.intersect(&view));
                 if ui.clicked(c) && !under {
@@ -118,7 +118,9 @@ impl Shell {
                 let room = s.failed.as_ref().map_or(left, |e| (left - ui.measure(e, small, Font::Text) - ui.px(S12)).max(left * 0.3));
                 let t = ui.fit(t, small, Font::Text, room);
                 ui.text_in(&t, Rect { x, w: room, ..low }, small, TEXT, Font::Text, Some(view));
-                x += ui.measure(&t, small, Font::Text) + ui.px(S12);
+                let tw = ui.measure(&t, small, Font::Text);
+                named = Rect { x, w: tw.min(tried - x).max(0.0), ..low }.intersect(&view);
+                x += tw + ui.px(S12);
             }
             if let Some(e) = &s.failed {
                 let room = (right - x).max(0.0);
@@ -130,7 +132,7 @@ impl Shell {
             let cut = ui.reach(kill);
             if ui.clicked(cut) && !under {
                 removed = Some(i);
-            } else if let Some(id) = bound.filter(|_| ui.clicked(shown) && !under && !picked && !again.is_some_and(|c| ui.hovered(c))) {
+            } else if let Some(id) = bound.filter(|_| (ui.clicked(hit) || ui.clicked(named)) && !under && !picked) {
                 go = Some(id.to_string());
             }
             let w = ui.measure(CROSS, small, Font::Icon);

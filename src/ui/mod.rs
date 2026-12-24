@@ -24,12 +24,15 @@ pub mod syntax;
 pub mod history;
 mod draft;
 mod draft_card;
+mod marks;
 mod quote;
 mod timeline;
+mod goal_row;
 mod term_view;
 mod theme;
 pub mod tint;
 
+pub use input::path_text;
 pub use theme::*;
 
 use glam::Vec2;
@@ -303,6 +306,7 @@ struct Grid {
 
 struct Selection {
     span: Option<(quote::Spot, quote::Spot)>,
+    slid: usize,
     placed: bool,
     key: TextKey,
     at: (i32, i32),
@@ -317,6 +321,7 @@ pub struct Scroll {
     pos: f32,
     target: f32,
     content: f32,
+    wide: f32,
     anchor: Option<(u64, usize, f32)>,
 }
 
@@ -360,6 +365,7 @@ pub struct Ui {
     kept_back: Vec<String>,
     pub access: Vec<Access>,
     pub ring: Option<String>,
+    pub ring_held: Option<String>,
     corners: Vec<(Rect, f32)>,
     pub spare_tab: bool,
     scope: Option<std::ops::Range<usize>>,
@@ -607,6 +613,7 @@ impl Ui {
             kept_back: Vec::new(),
             access: Vec::new(),
             ring: None,
+            ring_held: None,
             corners: Vec::new(),
             spare_tab: false,
             scope: None,
@@ -703,6 +710,7 @@ impl Ui {
             self.grid = None;
         }
         self.selection.iter_mut().for_each(|s| s.placed = false);
+        self.pass_double();
         self.selection_keys();
         self.media.poll(self.time);
         self.quads.clear();
@@ -765,6 +773,17 @@ impl Ui {
         let Some(scope) = self.scope.clone() else { return Vec::new() };
         let stops: Vec<&Access> = self.access[scope].iter().filter(|a| a.rect.w > 0.0 && a.rect.h > 0.0 && TAB_STOPS.contains(&a.role)).collect();
         reading_order(&stops.iter().map(|a| a.rect).collect::<Vec<_>>()).into_iter().map(|i| stops[i]).collect()
+    }
+
+    pub fn hold_ring(&mut self) {
+        let has = |ui: &Ui, k: &str| ui.access.iter().any(|a| a.key == k);
+        if has(self, "number-field") {
+            if self.ring.as_ref().is_some_and(|k| !has(self, k)) {
+                self.ring_held = self.ring.take();
+            }
+        } else if let Some(held) = self.ring_held.take().filter(|k| self.ring.is_none() && has(self, k)) {
+            self.ring = Some(held);
+        }
     }
 
     pub fn tab_from(&self, at: Option<&str>, back: bool) -> Option<&Access> {
@@ -960,6 +979,8 @@ impl Ui {
     }
 
     pub fn copy(text: String) {
+        #[cfg(test)]
+        quote::COPIED.with(|c| *c.borrow_mut() = text.clone());
         if let Some(mut clip) = input::clipboard() {
             let _ = clip.set_text(text);
         }
@@ -1151,7 +1172,7 @@ impl Ui {
                 let double = self.input.double;
                 self.selection = hit.map(|c| {
                     let (anchor, head) = if double { word(c) } else { (c, c) };
-                    Selection { span: spot.map(|s| (s, s)), placed: true, key, at, anchor, head, dragging: true, word: double.then_some((anchor, head)) }
+                    Selection { span: spot.map(|s| (s, s)), slid: self.quoting.slid, placed: true, key, at, anchor, head, dragging: true, word: double.then_some((anchor, head)) }
                 });
             } else if let Some(s) = self.selection.as_mut().filter(|s| s.dragging && s.takes(key, at, spot, p, pos, reach)) {
                 s.dragging = self.input.down;

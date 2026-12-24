@@ -1,8 +1,9 @@
 use serde_json::{Value, json};
 
 /// Commands Nova answers itself, because the CLI only runs them in its interactive terminal.
-pub const NATIVE: [(&str, &str); 27] = [
+pub const NATIVE: [(&str, &str); 29] = [
     ("clear", "Start a new agent in this folder"),
+    ("goal", "Keep working until a condition is met: /goal CONDITION, /goal to edit it, /goal clear"),
     ("context", "Show what fills the context window"),
     ("status", "Show the session, account and environment"),
     ("cost", "Show this session's cost and time"),
@@ -28,6 +29,7 @@ pub const NATIVE: [(&str, &str); 27] = [
     ("release-notes", "Show what changed in Nova and in Claude Code"),
     ("feedback", "Open a new Nova issue on GitHub: /feedback TITLE"),
     ("bug", "Report a Nova bug: see the details first, then open the issue on GitHub: /bug TITLE"),
+    ("issue", "Write a GitHub issue for one of your projects: /issue TITLE"),
     ("vim", "Turn Vim keys in the message box on or off"),
 ];
 
@@ -35,6 +37,11 @@ pub fn native(prompt: &str) -> Option<(&str, &str)> {
     let rest = prompt.strip_prefix('/')?;
     let (name, args) = rest.split_once(char::is_whitespace).map_or((rest, ""), |(n, a)| (n, a.trim()));
     NATIVE.iter().any(|c| c.0 == name).then_some((name, args))
+}
+
+pub fn named(prompt: &str) -> bool {
+    let word = prompt.strip_prefix('/').and_then(|r| r.split(char::is_whitespace).next());
+    word.is_some_and(|w| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || "-_:.".contains(c)))
 }
 
 /// The control request that answers `name`, for the commands that ask the running session.

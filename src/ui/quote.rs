@@ -1,4 +1,6 @@
 use super::bar::CROSS;
+use crate::marks::Mark;
+use super::draft::Draft;
 use super::markdown::{GAP, LOCAL, Piece, RULE, Style, latex, paragraphs, plain};
 use super::{Cursor, DIM, FLOAT, Font, KEY, Key, LINE, MARKED, ROUND, ROW_LIST, Rect, S12, S4, S8, Scroll, Selection, TEXT, TextKey, Ui, anim, hash_of, inspect, veil};
 use accesskit::Role;
@@ -23,6 +25,12 @@ pub struct Spot {
     pub cell: bool,
 }
 
+impl Spot {
+    fn pushed(self, at: usize) -> Spot {
+        Spot { msg: self.msg + usize::from(self.msg >= at), ..self }
+    }
+}
+
 #[derive(Default)]
 pub struct Quoting {
     pub on: bool,
@@ -30,10 +38,14 @@ pub struct Quoting {
     pub key: String,
     pub picked: Option<String>,
     pub menu: Option<(Vec2, String, String)>,
+    pub field: Option<usize>,
+    pub tapped: Option<Rect>,
+    pub(super) slid: usize,
     pub(super) marks: Vec<Rect>,
     shown: Option<(u64, Rect)>,
 }
 
+pub type Part = (bool, String);
 type Ends = ((Spot, Cursor), (Spot, Cursor));
 type Place = (usize, usize, usize, usize);
 
@@ -91,7 +103,9 @@ fn opening(body: &str) -> (String, &str) {
     let mut rest = body.trim_start_matches(' ');
     let mut lead = body[..body.len() - rest.len()].to_string();
     for (mark, source) in [("▎ ", "> "), ("• ", "- "), ("☑ ", "[x] "), ("☐ ", "[ ] ")] {
-        if let Some(r) = rest.strip_prefix(mark) {
+        let inner = rest.trim_start_matches(' ');
+        if let Some(r) = inner.strip_prefix(mark) {
+            lead.push_str(&rest[..rest.len() - inner.len()]);
             rest = r;
             lead.push_str(source);
         }
@@ -118,7 +132,7 @@ fn marked(body: &str, s: Style, links: &[String], quoted: bool) -> String {
 
 fn styled(shown: &[(String, Style)], source: &[(String, Style)], links: &[String], from: (usize, usize), to: (usize, usize), rich: bool) -> String {
     let full: String = shown.iter().map(|r| r.0.as_str()).collect();
-    let quoted: Vec<bool> = full.split('\n').map(|l| l.trim_start().starts_with('▎')).collect();
+    let quoted: Vec<bool> = full.split('\n').map(|l| l.trim_start_matches([' ', '•']).starts_with('▎')).collect();
     let (mut out, mut line, mut column) = (String::new(), 0, 0);
     for ((text, s), (tex, whole)) in shown.iter().zip(source) {
         for (k, part) in text.split('\n').enumerate() {
@@ -141,7 +155,11 @@ fn styled(shown: &[(String, Style)], source: &[(String, Style)], links: &[String
             } else if !rich {
                 out.push_str(body);
             } else {
-                let (lead, rest) = if start + lo == 0 { opening(body) } else { (String::new(), body) };
+                let (lead, rest) = match body.strip_prefix("▎ ") {
+                    _ if start + lo == 0 => opening(body),
+                    Some(inner) if lo == 0 => ("> ".into(), inner),
+                    _ => (String::new(), body),
+                };
                 if start + lo == 0 && (1..=3).contains(&s.level) {
                     out.push_str(&"#".repeat(4 - s.level as usize));
                     out.push(' ');
@@ -199,6 +217,34 @@ pub fn split(text: &str) -> (Vec<String>, &str) {
     }
 }
 
+pub fn before(said: &str, mut draft: Draft, known: &[Mark]) -> Draft {
+    let (said, mut marks) = crate::marks::split(said, known);
+    marks.append(&mut draft.marks);
+    draft.marks = marks;
+    let (mut quotes, rest) = split(&said);
+    let typed = if draft.text.trim().is_empty() { "" } else { draft.text.as_str() };
+    if rest.trim().is_empty() {
+        quotes.extend(draft.quotes);
+        return Draft { quotes, ..draft };
+    }
+    let below = lead(&draft.quotes, typed);
+    let text = if below.is_empty() { rest.to_string() } else { format!("{rest}\n\n{below}") };
+    Draft { text, quotes, ..draft }
+}
+
+pub fn parts(text: &str) -> (Vec<Part>, &str) {
+    let mut out = Vec::new();
+    let mut left = text;
+    loop {
+        let (quotes, rest) = split(left);
+        out.extend(quotes.into_iter().map(|q| (true, q)));
+        let next = rest.match_indices("\n\n>").map(|m| m.0 + 2).find(|&at| matches!(rest.as_bytes().get(at + 1), None | Some(b' ' | b'\n')));
+        let Some(at) = next else { return (out, rest) };
+        out.push((false, rest[..at].trim_end().to_string()));
+        left = &rest[at..];
+    }
+}
+
 fn tip(quote: &str) -> String {
     let lines: Vec<&str> = quote.lines().take(TIP_LINES).collect();
     let mut said: String = lines.join("\n").replace('\t', "    ").chars().take(TIP_CHARS).collect();
@@ -208,12 +254,13 @@ fn tip(quote: &str) -> String {
     said
 }
 
-fn heights(ui: &mut Ui, quotes: &[String], id: u64, size: f32, wrap: f32, open: &HashSet<u64>, near: bool) -> Vec<(f32, Option<(u64, f32)>)> {
+fn heights(ui: &mut Ui, quotes: &[Part], id: u64, size: f32, wrap: f32, open: &HashSet<u64>, near: bool) -> Vec<(f32, Option<(u64, f32)>)> {
     let (row, inset, place) = ((size * super::markdown::PROSE).round(), ui.px(S12), ui.place);
-    let all = quotes.iter().enumerate().map(|(k, q)| {
+    let all = quotes.iter().enumerate().map(|(k, (quote, q))| {
         let id = hash_of(("quote", id, k));
         ui.place = id;
-        let (full, peek) = (ui.tall(q, size, wrap - inset, true, near), row * PEEK);
+        let peek = row * if *quote { PEEK } else { inspect::PEEK_LINES };
+        let full = ui.tall(q, size, if *quote { wrap - inset } else { wrap }, *quote, near);
         let cut = full > peek + row * 1.5;
         let h = if cut { (peek + (full - peek) * ui.collapse(&format!("quote:{id}"), open.contains(&id))).round() } else { full };
         (h, cut.then_some((id, full - h)))
@@ -223,30 +270,39 @@ fn heights(ui: &mut Ui, quotes: &[String], id: u64, size: f32, wrap: f32, open: 
     all
 }
 
-pub fn sent_height(ui: &mut Ui, quotes: &[String], id: u64, size: f32, wrap: f32, open: &HashSet<u64>, near: bool) -> f32 {
+pub fn sent_height(ui: &mut Ui, quotes: &[Part], id: u64, size: f32, wrap: f32, open: &HashSet<u64>, near: bool) -> f32 {
     let (line, gap) = ((size * LINE).round(), ui.px(S8));
     heights(ui, quotes, id, size, wrap, open, near).iter().map(|h| h.0 + h.1.map_or(0.0, |_| line) + gap).sum()
 }
 
-pub fn sent_width(ui: &mut Ui, quotes: &[String], size: f32, wrap: f32) -> f32 {
+pub fn sent_width(ui: &mut Ui, quotes: &[Part], size: f32, wrap: f32) -> f32 {
     let inset = ui.px(S12);
-    quotes.iter().map(|q| if q.contains("```") || q.contains('|') { wrap } else { (ui.cached_read(q, size, Font::Text, wrap - inset).1.x + inset).min(wrap) }).fold(0.0, f32::max)
+    quotes.iter().map(|(quote, q)| {
+        let inset = if *quote { inset } else { 0.0 };
+        if *quote && (q.contains("```") || q.contains('|')) { wrap } else { (ui.cached_read(q, size, Font::Text, wrap - inset).1.x + inset).min(wrap) }
+    }).fold(0.0, f32::max)
 }
 
-pub fn sent(ui: &mut Ui, quotes: &[String], id: u64, at: Vec2, size: f32, wrap: f32, view: Rect, open: &mut HashSet<u64>) {
+pub fn sent(ui: &mut Ui, quotes: &[Part], id: u64, at: Vec2, size: f32, wrap: f32, view: Rect, open: &mut HashSet<u64>) {
     let (line, gap, inset, mut y) = ((size * LINE).round(), ui.px(S8), ui.px(S12), at.y);
     let (place, spot, runnable) = (ui.place, ui.spot.take(), std::mem::replace(&mut ui.runnable, false));
     for (k, (h, cut)) in heights(ui, quotes, id, size, wrap, open, true).into_iter().enumerate() {
         let shown = Rect { y, h, ..view }.intersect(&view);
+        let (quote, text) = &quotes[k];
+        let inset = if *quote { inset } else { 0.0 };
         if shown.h > 0.0 {
             ui.place = hash_of(("quote", id, k));
-            ui.fill(Rect::new(at.x, y, ui.px(2.0), h).intersect(&view), ui.px(1.0), veil(super::HAIR, 0.3));
-            ui.markdown(&quotes[k], Vec2::new(at.x + inset, y), size, DIM, wrap - inset, shown);
+            if *quote {
+                ui.fill(Rect::new(at.x, y, ui.px(2.0), h).intersect(&view), ui.px(1.0), veil(super::HAIR, 0.3));
+                ui.markdown(text, Vec2::new(at.x + inset, y), size, DIM, wrap - inset, shown);
+            } else {
+                ui.selectable(text, Vec2::new(at.x, y), size, TEXT, Font::Text, wrap, Some(shown));
+            }
             ui.soften(Rect { y, h, ..view }, 0.0, cut.map_or(0.0, |c| c.1));
         }
         y += h;
         if let Some((id, _)) = cut {
-            inspect::show_more(ui, id, &format!("quote:{id}"), "quote", Vec2::new(at.x + inset, y), size, view, open);
+            inspect::show_more(ui, id, &format!("quote:{id}"), if *quote { "quote" } else { "message" }, Vec2::new(at.x + inset, y), size, view, open);
             y += line;
         }
         y += gap;
@@ -254,17 +310,19 @@ pub fn sent(ui: &mut Ui, quotes: &[String], id: u64, at: Vec2, size: f32, wrap: 
     (ui.place, ui.spot, ui.runnable) = (place, spot, runnable);
 }
 
-pub fn chips(ui: &mut Ui, quotes: &mut Vec<String>, scroll: &mut Scroll, view: Rect) {
-    let (small, pad, cross, gap) = (ui.px(12.0), ui.px(S12), ui.px(24.0), ui.px(S8));
-    let room = ui.px(CHIP) - pad - cross - ui.px(S4);
-    let labels: Vec<(String, f32)> = quotes.iter().map(|q| {
+pub fn labels(ui: &mut Ui, quotes: &[String]) -> Vec<(String, f32)> {
+    let (small, rest) = (ui.px(12.0), ui.px(S12 + 24.0 + S4));
+    let room = ui.px(CHIP) - rest;
+    quotes.iter().map(|q| {
         let head: String = plain(&q.chars().take(200).collect::<String>()).split_whitespace().collect::<Vec<_>>().join(" ");
         let label = ui.fit(&format!("“{head}”"), small, Font::Text, room);
-        let w = ui.measure(&label, small, Font::Text) + pad + cross + ui.px(S4);
+        let w = ui.measure(&label, small, Font::Text) + rest;
         (label, w)
-    }).collect();
-    let all = labels.iter().map(|l| l.1 + gap).sum::<f32>() - gap;
-    let mut x = view.x - ui.sideways(scroll, view, all);
+    }).collect()
+}
+
+pub fn chips(ui: &mut Ui, quotes: &mut Vec<String>, labels: &[(String, f32)], view: Rect, mut x: f32) -> f32 {
+    let (small, pad, cross, gap) = (ui.px(12.0), ui.px(S12), ui.px(24.0), ui.px(S8));
     let mut removed = None;
     for (k, (label, w)) in labels.iter().enumerate() {
         let whole = Rect::new(x, view.y, *w, view.h);
@@ -292,6 +350,7 @@ pub fn chips(ui: &mut Ui, quotes: &mut Vec<String>, scroll: &mut Scroll, view: R
     if let Some(k) = removed {
         quotes.remove(k);
     }
+    x
 }
 
 pub struct Messages<'a> {
@@ -326,13 +385,21 @@ impl Messages<'_> {
         let marks = std::mem::take(&mut ui.quoting.marks);
         let held = ui.selection.as_ref().filter(|s| s.span.is_some_and(|x| x.0.chat == self.chat));
         let (ends, dragging) = (held.and_then(Selection::ends), held.is_some_and(|s| s.dragging));
-        if let Some((ends, i)) = ends.zip(ui.input.keys.iter().position(|k| *k == Key::Shortcut("Ctrl+C".into()))) {
-            ui.input.keys.remove(i);
-            Ui::copy(self.taken(ui, ends, false));
+        let field = ui.quoting.field.take();
+        if let Some(f) = field.filter(|_| dragging && ui.input.pressed) {
+            ui.inputs[f].deselect();
+        }
+        let elsewhere = field.is_some_and(|f| ui.inputs[f].selected());
+        if let Some((ends, i)) = ends.zip(ui.input.keys.iter().position(|k| *k == Key::Shortcut("Ctrl+C".into()))).filter(|_| !elsewhere) {
+            let text = self.taken(ui, ends, false);
+            if !text.is_empty() {
+                ui.input.keys.remove(i);
+                Ui::copy(text);
+            }
         }
         let ready = ends.filter(|e| ui.quoting.on && !dragging && self.quotable(e));
         if ui.quoting.on && ui.input.secondary && ui.hovered(self.view) {
-            let said = match (ends, self.under) {
+            let said = match (ends.filter(|e| self.quotable(e)), self.under) {
                 (Some(e), _) => Some((self.taken(ui, e, true), self.taken(ui, e, false))),
                 (None, Some(i)) if (self.theirs)(i) == Some(true) => Some((self.rows[i].0.trim().to_string(), self.rows[i].0.to_string())),
                 _ => None,
@@ -356,7 +423,9 @@ impl Messages<'_> {
                 ui.fill(r, ui.px(ROUND), FLOAT);
                 ui.fill(r, ui.px(ROUND), KEY);
                 if spot.is_some() {
-                    pick |= ui.button(r);
+                    if ui.button(r) {
+                        (pick, ui.quoting.tapped) = (true, Some(r));
+                    }
                     ui.open_menus.push(r);
                     let tip = format!("Quote this in your next message ({})", ui.quoting.key);
                     ui.hint(r, &tip);
@@ -399,6 +468,25 @@ impl Messages<'_> {
 const REPLY: &str = "Reply";
 
 impl Ui {
+    pub(super) fn pass_double(&mut self) {
+        let i = &mut self.input;
+        if i.pressed && i.double && i.cursor.zip(self.quoting.tapped).is_some_and(|(p, r)| r.contains(p)) {
+            (i.pressed, i.double) = (false, false);
+        }
+        if i.pressed {
+            self.quoting.tapped = None;
+        }
+    }
+
+    pub(super) fn follow(&mut self, chat: u64, slid: &[usize]) {
+        self.quoting.slid = slid.len();
+        let Some(s) = self.selection.as_mut().filter(|s| s.span.is_some_and(|x| x.0.chat == chat)) else { return };
+        for &at in slid.get(s.slid..).unwrap_or_default() {
+            s.span = s.span.map(|(a, b)| (a.pushed(at), b.pushed(at)));
+        }
+        s.slid = slid.len();
+    }
+
     pub(super) fn mark_cell(&mut self, r: Rect) {
         let covers = |here: Spot| self.selection.as_ref().and_then(Selection::ends).is_some_and(|(a, b)| a.0 != b.0 && (a.0..=b.0).contains(&here));
         if self.spot.is_some_and(covers) && r.w > 0.0 && r.h > 0.0 {
@@ -442,11 +530,16 @@ impl Ui {
     pub(super) fn sideways(&mut self, s: &mut Scroll, view: Rect, all: f32) -> f32 {
         let over = (all - view.w).max(0.0);
         let wheel = if over > 0.0 && self.hovered(view) { std::mem::take(&mut self.input.scroll) + std::mem::take(&mut self.input.pan) } else { 0.0 };
-        s.target = if all > s.content { over } else { super::wheeled(s.pos, s.target, -wheel * self.px(60.0)).clamp(0.0, over) };
-        s.content = all;
+        s.target = if all > s.content || view.w < s.wide { over } else { super::wheeled(s.pos, s.target, -wheel * self.px(60.0)).clamp(0.0, over) };
+        (s.content, s.wide) = (all, view.w);
         super::ease(&mut s.pos, s.target, super::SCROLL_RATE, self.dt);
         s.pos.min(over).round()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub static COPIED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
 #[cfg(test)]
@@ -487,6 +580,56 @@ mod tests {
         assert_eq!(split(&lead(&quotes, "")), (quotes, ""), "quotes alone");
         assert_eq!(lead(&[], "plain"), "plain");
         assert_eq!(split("\n>_< hi"), (Vec::new(), "\n>_< hi"), "a face is no quote");
+    }
+
+    #[test]
+    fn a_list_in_a_quote_keeps_its_bar_and_comes_back_as_it_was_written() {
+        let mut ui = Ui::new();
+        for text in ["> - one\n> - two", "> before\n\n> - one\n>   - deep\n\nafter", "- > in a list"] {
+            let doc = ui.doc(text).1;
+            let shown: String = doc.0.iter().filter_map(|p| if let Piece::Text(runs) = p { Some(runs.iter().map(|r| r.0.as_str()).collect::<String>()) } else { None }).collect();
+            assert!(shown.lines().filter(|l| !l.trim().is_empty() && *l != "after").all(|l| l.matches('▎').count() == 1), "{text:?}: {shown:?}");
+            assert!(!ui.excerpt(text, 13.0, ALL.0, ALL.1, true).contains('*'), "{text:?}");
+        }
+        assert_eq!(ui.excerpt("> - one\n> - two", 13.0, ALL.0, ALL.1, true), "> - one\n> - two");
+        assert_eq!(ui.excerpt("- > in a list", 13.0, ALL.0, ALL.1, true), "- > in a list");
+    }
+
+    #[test]
+    fn a_message_put_back_keeps_its_place_before_what_is_in_the_box() {
+        let draft = |text: &str, quotes: &[&str]| Draft { text: text.into(), quotes: quotes.iter().map(|q| q.to_string()).collect(), ..Draft::default() };
+        assert_eq!(before("> q1\n\nfirst", draft("", &[]), &[]), draft("first", &["q1"]));
+        assert_eq!(before("> q1\n\nfirst", draft("third", &["q3"]), &[]), draft("first\n\n> q3\n\nthird", &["q1"]));
+        assert_eq!(before("> q1", draft("third", &["q3"]), &[]), draft("third", &["q1", "q3"]));
+        assert_eq!(before("first", draft("third", &[]), &[]), draft("first\n\nthird", &[]));
+    }
+
+    #[test]
+    fn a_quote_further_down_a_sent_message_is_a_part_of_its_own() {
+        let part = |quote: bool, text: &str| (quote, text.to_string());
+        assert_eq!(parts("> q1\n\nfirst\n\n> q2\n>\n> more\n\nsecond"), (vec![part(true, "q1"), part(false, "first"), part(true, "q2\n\nmore")], "second"));
+        assert_eq!(parts("run\n> npm test\n\n>_<"), (Vec::new(), "run\n> npm test\n\n>_<"), "only a paragraph of its own is a quote");
+        assert_eq!(parts("first\n\n> last"), (vec![part(false, "first"), part(true, "last")], ""));
+    }
+
+    #[test]
+    fn quotes_text_and_notes_of_one_message_come_back_as_they_went() {
+        let quotes = vec!["first one".to_string(), "- a list\n- of two".to_string()];
+        let marks = crate::marks::load(&serde_json::json!([{"id": "a", "note": "smaller", "name": "button", "lines": ["Selector: #a"]}, {"id": "b", "note": "> bold", "name": "p", "lines": ["Selector: p"]}]));
+        let sent = crate::marks::join(&lead(&quotes, "do these"), &marks, std::path::Path::new("."));
+        let at = |s: &str| sent.find(s).unwrap();
+        assert!(at("> first one") < at("> - a list") && at("> - a list") < at("do these") && at("do these") < at("Note 1: "));
+        let back = before(&sent, Draft::default(), &marks);
+        assert_eq!((back.quotes, back.text.as_str()), (quotes, "do these"));
+        assert_eq!(back.marks.iter().map(|m| m.note.as_str()).collect::<Vec<_>>(), ["smaller", "> bold"]);
+    }
+
+    #[test]
+    fn the_newest_chip_stays_in_view_when_the_row_gets_narrower() {
+        let (mut ui, mut s) = (Ui::new(), super::super::Scroll::default());
+        ui.dt = 1.0;
+        let mut rest = |w: f32| (0..60).map(|_| ui.sideways(&mut s, Rect::new(0.0, 0.0, w, 24.0), 300.0)).last();
+        assert_eq!((rest(400.0), rest(200.0), rest(400.0)), (Some(0.0), Some(100.0), Some(0.0)));
     }
 
     #[test]

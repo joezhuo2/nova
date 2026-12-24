@@ -1,5 +1,5 @@
 use crate::agents::{Agent, Source};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum When {
@@ -23,17 +23,22 @@ pub struct Schedule {
     pub title: String,
     pub failed: Option<String>,
     pub waiting: Option<u64>,
+    pub queued: bool,
+    pub stall: Option<u64>,
 }
 
 pub const FIND_SECS: u64 = 30;
 pub const NOT_FOUND: &str = "The chat was not found";
 pub const HELD: &str = "Open in another program";
+pub const CLOSED: &str = "Nova closed before it ran";
+pub const PAUSED: &str = "Its project is paused";
 
 #[derive(Debug, PartialEq)]
 pub enum Step {
     Wait,
     Queue,
     Send,
+    Seek(&'static str),
     Fail(String),
 }
 
@@ -42,9 +47,25 @@ impl Schedule {
         self.chat.as_deref().filter(|c| !c.is_empty())
     }
 
+    pub fn rest(&mut self) {
+        (self.waiting, self.queued, self.stall) = (None, false, None);
+    }
+
+    pub fn patience(&mut self, step: Step, now: u64) -> Step {
+        match step {
+            Step::Seek(why) if now.saturating_sub(*self.stall.get_or_insert(now)) >= FIND_SECS => Step::Fail(why.into()),
+            Step::Seek(_) => step,
+            _ => {
+                self.stall = None;
+                step
+            }
+        }
+    }
+
     pub fn aim(&mut self, chat: Option<(String, String)>) {
         let (chat, title) = chat.unzip();
-        (self.chat, self.title, self.failed, self.waiting) = (chat, title.unwrap_or_default(), None, None);
+        (self.chat, self.title, self.failed) = (chat, title.unwrap_or_default(), None);
+        self.rest();
     }
 }
 
@@ -56,9 +77,8 @@ pub fn target(args: &str) -> (Option<bool>, &str) {
     }
 }
 
-pub fn step(a: Option<&Agent>, live: bool, hold: bool, stuck: Option<String>, waited: u64, now: u64) -> Step {
-    let late = |why: &str| if waited < FIND_SECS { Step::Wait } else { Step::Fail(why.into()) };
-    let Some(a) = a else { return late(NOT_FOUND) };
+pub fn step(a: Option<&Agent>, live: bool, hold: bool, held: bool, stuck: Option<String>, now: u64) -> Step {
+    let Some(a) = a else { return Step::Seek(NOT_FOUND) };
     if hold || a.limited_until.is_some_and(|u| u > now) {
         return Step::Wait;
     }
@@ -66,9 +86,45 @@ pub fn step(a: Option<&Agent>, live: bool, hold: bool, stuck: Option<String>, wa
         _ if live && a.busy() => Step::Queue,
         _ if live => Step::Send,
         Some(why) => Step::Fail(why),
-        None if a.source == Source::External && a.ended.is_none() => late(HELD),
+        None if held || (a.source == Source::External && a.ended.is_none()) => Step::Seek(HELD),
         None => Step::Send,
     }
+}
+
+pub fn reopen(list: &mut [Schedule], catch_up: bool) -> bool {
+    let mut changed = false;
+    for s in list.iter_mut().filter(|s| s.waiting.is_some() && !catch_up) {
+        s.rest();
+        (s.failed, changed) = (Some(CLOSED.into()), true);
+    }
+    changed
+}
+
+pub fn sent(list: &mut [Schedule], chat: &str, text: &str) -> bool {
+    let mut changed = false;
+    for s in list.iter_mut().filter(|s| s.queued && s.bound() == Some(chat) && crate::agents::relay::leads(text, &s.prompt)) {
+        s.rest();
+        (s.failed, changed) = (None, true);
+    }
+    changed
+}
+
+pub fn behind<'a>(list: &'a [Schedule], chat: &str, text: &str) -> Option<&'a Schedule> {
+    list.iter().find(|s| s.bound() == Some(chat) && (s.prompt == text || (s.queued && crate::agents::relay::leads(text, &s.prompt))))
+}
+
+pub fn unsent(list: &mut [Schedule], run: &Schedule, id: &str) -> Option<usize> {
+    let same = |s: &Schedule| (&s.prompt, s.when, &s.folder) == (&run.prompt, run.when, &run.folder) && (s.chat == run.chat || s.bound() == Some(id));
+    let i = list.iter().position(same)?;
+    if list[i].bound() == Some(id) && run.bound() != Some(id) {
+        (list[i].chat, list[i].title) = (run.chat.clone(), run.title.clone());
+    }
+    Some(i)
+}
+
+pub fn lost(folder: Option<&Path>) -> Option<String> {
+    let gone = folder.filter(|f| crate::remote::split(f).is_none() && !crate::config::in_wsl(f) && !f.is_dir())?;
+    Some(format!("Its folder {} is gone", crate::config::folder_name(gone).unwrap_or_else(|| gone.display().to_string())))
 }
 
 impl When {
@@ -147,6 +203,21 @@ mod tests {
     }
 
     #[test]
+    fn a_start_that_fails_late_is_found_and_gives_its_chat_back() {
+        let run = |prompt: &str, chat: Option<&str>| Schedule { when: When::Every(60), prompt: prompt.into(), folder: Some("/work".into()), model: "m".into(), effort: String::new(), mode: "auto".into(), next: 9, chat: chat.map(Into::into), title: String::new(), failed: None, waiting: None, queued: false, stall: None };
+        let (new, keep, on) = (run("a", None), run("b", Some("")), run("c", Some("old")));
+        let mut list = vec![new.clone(), keep.clone(), on.clone()];
+        list[1].aim(Some(("made".into(), "Tidy up".into())));
+        assert_eq!(unsent(&mut list, &new, "x"), Some(0));
+        assert_eq!(unsent(&mut list, &keep, "made"), Some(1));
+        assert_eq!(list[1], keep, "the next run starts a chat again");
+        assert_eq!(unsent(&mut list, &on, "old"), Some(2));
+        assert_eq!(list[2].bound(), Some("old"));
+        list.remove(0);
+        assert_eq!(unsent(&mut list, &new, "x"), None, "removed meanwhile");
+    }
+
+    #[test]
     fn the_word_before_the_time_picks_the_chat() {
         assert_eq!(target("here every 30m go"), (Some(true), "every 30m go"));
         assert_eq!(target("new daily 09:00 go"), (Some(false), "daily 09:00 go"));
@@ -159,31 +230,78 @@ mod tests {
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "m".into(), mode: "auto".into() });
         let mut a = store.get("a").unwrap().clone();
-        let fail = |why: &str| Step::Fail(why.into());
-        assert_eq!(step(None, false, false, None, 5, 100), Step::Wait, "its transcript may still be loading");
-        assert_eq!(step(None, false, false, None, FIND_SECS, 100), fail(NOT_FOUND));
+        let held = Step::Seek(HELD);
+        assert_eq!(step(None, false, false, false, None, 100), Step::Seek(NOT_FOUND), "its transcript may still be loading");
         a.status = Status::Waiting;
-        assert_eq!(step(Some(&a), true, false, None, 0, 100), Step::Send);
-        assert_eq!(step(Some(&a), false, false, None, 0, 100), Step::Send, "an ended chat is resumed");
-        assert_eq!(step(Some(&a), true, true, None, 0, 100), Step::Wait, "a restarting chat is not sent to");
-        assert_eq!(step(Some(&a), false, false, Some("no".into()), 0, 100), fail("no"));
+        assert_eq!(step(Some(&a), true, false, false, None, 100), Step::Send);
+        assert_eq!(step(Some(&a), false, false, false, None, 100), Step::Send, "an ended chat is resumed");
+        assert_eq!(step(Some(&a), true, true, false, None, 100), Step::Wait, "a restarting chat is not sent to");
+        assert_eq!(step(Some(&a), false, false, false, Some("no".into()), 100), Step::Fail("no".into()));
         for busy in [Status::Working, Status::NeedsPermission] {
             a.status = busy;
-            assert_eq!(step(Some(&a), true, false, None, 0, 100), Step::Queue);
+            assert_eq!(step(Some(&a), true, false, false, None, 100), Step::Queue);
         }
         (a.status, a.limited_until) = (Status::Waiting, Some(101));
-        assert_eq!(step(Some(&a), true, false, None, 999, 100), Step::Wait, "a usage limit is waited out");
-        assert_eq!(step(Some(&a), true, false, None, 999, 101), Step::Send);
+        assert_eq!(step(Some(&a), true, false, false, None, 100), Step::Wait, "a usage limit is waited out");
+        assert_eq!(step(Some(&a), true, false, false, None, 101), Step::Send);
         (a.source, a.ended) = (Source::External, None);
-        assert_eq!(step(Some(&a), false, false, None, 0, 200), Step::Wait);
-        assert_eq!(step(Some(&a), false, false, None, FIND_SECS, 200), fail(HELD));
+        assert_eq!(step(Some(&a), false, false, false, None, 200), held);
         a.ended = Some(std::time::SystemTime::now());
-        assert_eq!(step(Some(&a), false, false, None, 0, 200), Step::Send);
+        assert_eq!(step(Some(&a), false, false, false, None, 200), Step::Send);
+        assert_eq!(step(Some(&a), false, false, true, None, 200), held, "a chat the store calls ended can be open elsewhere by now");
+    }
+
+    fn one(chat: Option<&str>, waiting: Option<u64>) -> Schedule {
+        Schedule { when: When::Every(600), prompt: "go".into(), folder: None, model: "m".into(), effort: "high".into(), mode: "auto".into(), next: 1000, chat: chat.map(Into::into), title: String::new(), failed: None, waiting, queued: false, stall: None }
+    }
+
+    #[test]
+    fn only_the_time_a_chat_could_not_be_reached_counts_against_a_run() {
+        let mut s = one(Some("a"), Some(0));
+        assert_eq!(s.patience(Step::Seek(HELD), 9000), Step::Seek(HELD), "hours at a usage limit do not count");
+        assert_eq!(s.patience(Step::Seek(HELD), 9000 + FIND_SECS), Step::Fail(HELD.into()));
+        assert_eq!(s.patience(Step::Wait, 9100), Step::Wait);
+        assert_eq!(s.patience(Step::Seek(HELD), 9200), Step::Seek(HELD));
+    }
+
+    #[test]
+    fn a_run_that_waited_when_nova_closed_runs_or_says_it_did_not() {
+        let mut list = vec![one(Some("a"), Some(5)), one(None, None)];
+        assert!(!reopen(&mut list, true) && list[0].waiting == Some(5));
+        assert!(reopen(&mut list, false));
+        assert_eq!((list[0].waiting, list[0].failed.as_deref(), list[1].failed.as_deref()), (None, Some(CLOSED), None));
+        assert!(!reopen(&mut list, false));
+    }
+
+    #[test]
+    fn a_queued_run_is_done_once_its_prompt_is_sent() {
+        let mut list = vec![Schedule { queued: true, ..one(Some("a"), Some(5)) }, one(Some("a"), Some(5))];
+        assert!(!sent(&mut list, "b", "go") && !sent(&mut list, "a", "going"));
+        assert!(sent(&mut list, "a", "go\n\nand more"));
+        assert_eq!((list[0].waiting, list[0].queued, list[1].waiting), (None, false, Some(5)));
+    }
+
+    #[test]
+    fn a_folder_that_is_gone_is_named() {
+        let here = std::env::temp_dir();
+        assert_eq!((lost(None), lost(Some(&here))), (None, None));
+        assert_eq!(lost(Some(&here.join("nova-no-such"))).as_deref(), Some("Its folder nova-no-such is gone"));
+    }
+
+    #[test]
+    fn a_sent_prompt_is_traced_back_to_the_schedule_that_queued_it() {
+        let mut list = vec![one(Some("a"), None)];
+        let prompt = list[0].prompt.clone();
+        let more = format!("{prompt}\n\nand mine");
+        assert!(behind(&list, "a", &prompt).is_some() && behind(&list, "b", &prompt).is_none());
+        assert!(behind(&list, "a", &more).is_none(), "nothing of it was queued");
+        list[0].queued = true;
+        assert!(behind(&list, "a", &more).is_some() && behind(&list, "a", "mine").is_none());
     }
 
     #[test]
     fn due_schedules_fire_once_and_move_past_now() {
-        let at = |when, next| Schedule { when, prompt: "go".into(), folder: None, model: "m".into(), effort: "high".into(), mode: "auto".into(), next, chat: None, title: String::new(), failed: None, waiting: None };
+        let at = |when, next| Schedule { when, prompt: "go".into(), folder: None, model: "m".into(), effort: "high".into(), mode: "auto".into(), next, chat: None, title: String::new(), failed: None, waiting: None, queued: false, stall: None };
         // 1970-01-02 08:00 UTC, in a zone two hours ahead of UTC: 10:00 local
         let now = 86_400 + 8 * 3600;
         let mut list = vec![at(When::Every(600), 1000), at(When::Every(600), now + 100), at(When::Daily(9 * 60), 0)];
