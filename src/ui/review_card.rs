@@ -48,6 +48,8 @@ pub struct Card {
     reveal: bool,
     opened: HashSet<String>,
     dirty: Option<f32>,
+    anchor: u32,
+    warned: bool,
     tree: Tree,
 }
 
@@ -139,13 +141,20 @@ fn heading(d: &Draft) -> String {
     }
 }
 
+fn lost(p: &Pull, d: &Draft) -> String {
+    match review::file(p, &d.path) {
+        Some(_) => format!("New commits changed its place. It was on: {}", d.text.trim()),
+        None => format!("{} is not in this diff any more", review::safe(d.path.rsplit('/').next().unwrap_or_default())),
+    }
+}
+
 fn web_only(ui: &mut Ui) {
     ui.link.take_if(|l| !l.starts_with("https://") && !l.starts_with("http://"));
     ui.preview = None;
 }
 
-fn said_height(ui: &mut Ui, s: &Said, w: f32) -> f32 {
-    ui.px(ROW_LIST) + ui.markdown_height(&s.text, ui.px(13.0), w) + ui.px(S8)
+fn said_height(ui: &mut Ui, s: &Said, w: f32, near: bool) -> f32 {
+    ui.px(ROW_LIST) + ui.tall(&s.text, ui.px(13.0), w, true, near) + ui.px(S8)
 }
 
 fn say(ui: &mut Ui, who: &str, side: &str, text: &str, at: Rect, view: Rect) -> f32 {
@@ -191,7 +200,7 @@ impl Card {
     }
 
     fn save(&mut self, wait: bool) {
-        if self.dirty.take().is_some() {
+        if self.dirty.take().is_some() || review::unsaved(STORE).is_some() {
             review::keep(STORE, review::render(self.kept.get_or_insert_with(Default::default)), wait);
         }
     }
@@ -217,6 +226,7 @@ impl Card {
     }
 
     fn fill(&mut self, ui: &mut Ui) {
+        self.anchor = self.mine().open.as_ref().map_or(0, |o| o.0.start.unwrap_or(o.0.line));
         let [comment, message] = *self.inputs.get_or_insert_with(|| [ui.new_input(), ui.new_input()]);
         let (body, said) = {
             let k = self.mine();
@@ -224,6 +234,17 @@ impl Card {
         };
         ui.set_input(comment, &body);
         ui.set_input(message, &said);
+    }
+
+    fn refill(&mut self, ui: &mut Ui) {
+        let Some([comment, message]) = self.inputs else { return };
+        let k = self.mine();
+        let (body, said) = (k.open.as_ref().map_or(String::new(), |o| o.0.body.clone()), k.message.clone());
+        for (input, text) in [(comment, body), (message, said)] {
+            if ui.inputs[input].text() != text {
+                ui.set_input(input, &text);
+            }
+        }
     }
 
     fn compose(&mut self, ui: &mut Ui, d: Draft, editing: Option<usize>) {
@@ -244,6 +265,7 @@ impl Card {
         if let Some([comment, _]) = self.inputs {
             ui.set_input(comment, &d.body);
         }
+        self.anchor = d.start.unwrap_or(d.line);
         self.change(ui.time, |k| k.open = Some((d, editing)));
         (self.typing, self.reveal) = (Some(Typing::Comment), true);
     }
@@ -296,30 +318,68 @@ impl Shell {
 
     pub(super) fn tend_pull(&mut self, ui: &mut Ui) {
         let demo = self.repos.demo.is_some();
-        let c = &mut self.code.review;
+        let mut c = &mut self.code.review;
         if c.number == 0 {
             return;
         }
         c.read_inputs(ui);
-        let (pull, sent) = {
-            let l = review::lock(&c.hub);
-            (l.pull.clone(), l.sent.clone())
+        let (pull, ended) = {
+            let mut l = review::lock(&c.hub);
+            (l.pull.clone(), std::mem::take(&mut l.ended))
         };
         if let Some(p) = pull.filter(|p| p.whole && c.mine().commit != p.commit) {
             let was = std::mem::replace(&mut c.mine().commit, p.commit.clone());
-            c.change(ui.time, |k| k.drafts.iter_mut().chain(k.open.iter_mut().map(|o| &mut o.0)).for_each(|d| review::settle(&p, d)));
-            if !was.is_empty() && !c.mine().drafts.is_empty() {
-                (self.notice_ok, self.notice) = (true, Some("The branch has new commits. Your comments moved with their lines".into()));
+            c.change(ui.time, |k| {
+                k.drafts.iter_mut().chain(k.open.iter_mut().map(|o| &mut o.0)).chain(k.posted.iter_mut().flat_map(|p| &mut p.1)).for_each(|d| review::settle(&p, d));
+            });
+            let k = c.mine();
+            if k.sent == Sent::Moved {
+                k.sent = Sent::No;
+            }
+            let (all, lost) = (k.drafts.len(), k.drafts.iter().filter(|d| d.lost).count());
+            c.anchor = c.mine().open.as_ref().map_or(0, |o| o.0.start.unwrap_or(o.0.line));
+            if !was.is_empty() && all > 0 {
+                let said = match lost {
+                    0 => "Your comments moved with their lines".to_string(),
+                    1 => "1 comment lost its line and needs a new place".into(),
+                    n => format!("{n} comments lost their line and need a new place"),
+                };
+                (self.notice_ok, self.notice) = (lost == 0, Some(format!("The branch has new commits. {said}")));
             }
         }
-        if sent == Sent::Done {
-            c.change(ui.time, |k| (k.message, k.drafts, k.open, k.event) = (String::new(), Vec::new(), None, 0));
-            (c.finishing, c.typing, c.dirty) = (false, None, Some(f32::MIN));
-            c.fill(ui);
-            review::lock(&c.hub).sent = Sent::No;
-            (self.notice_ok, self.notice) = (true, Some(format!("Your review of #{} is on GitHub", c.number)));
-            self.load_pull();
+        for (id, sent) in ended {
+            let (here, done) = (id == c.id(), sent == Sent::Done);
+            let seen = here && self.open && self.panels.iter().any(|p| p.pull && !p.closing);
+            let said = match &sent {
+                Sent::Done => Some(format!("Your review of {id} is on GitHub")),
+                _ if seen => None,
+                Sent::Failed(e) => Some(format!("Your review of {id} was not sent. {e}")),
+                Sent::Moved => Some(format!("Your review of {id} was not sent: the branch got new commits")),
+                _ => Some(format!("{}, so your review of {id} may or may not be there. Open it to choose", review::SILENT)),
+            };
+            if let Some(said) = said {
+                (self.notice_ok, self.notice) = (done, Some(said));
+            }
+            if let Some(k) = c.kept.as_mut().and_then(|k| k.get_mut(&id)) {
+                k.end(sent);
+                k.at = crate::context::now();
+            }
+            c.dirty = Some(f32::MIN);
+            if done && here {
+                c.refill(ui);
+                if c.mine().message.is_empty() {
+                    c.finishing = false;
+                    c.typing.take_if(|t| *t == Typing::Message);
+                }
+                self.load_pull();
+            }
+            c = &mut self.code.review;
         }
+        let bad = review::unsaved(STORE);
+        if let Some(e) = bad.as_ref().filter(|_| !c.warned) {
+            (self.notice_ok, self.notice) = (false, Some(e.clone()));
+        }
+        c.warned = bad.is_some();
         let c = &mut self.code.review;
         if !demo && c.dirty.is_some_and(|t| ui.time - t > SAVE_SECS) {
             c.save(false);
@@ -346,10 +406,11 @@ impl Shell {
     }
 
     pub(super) fn pull_card(&mut self, ui: &mut Ui, area: Rect, focused: bool) -> Option<Action> {
-        let (pull, busy, error, sent) = {
+        let (pull, busy, error) = {
             let l = review::lock(&self.code.review.hub);
-            (l.pull.clone(), l.busy, l.error.clone(), l.sent.clone())
+            (l.pull.clone(), l.busy, l.error.clone())
         };
+        let sent = self.code.review.mine().sent.clone();
         let Some(p) = pull else {
             let well = ui.well(area);
             let view = Rect { x: well.x + ui.px(S8), w: well.w - ui.px(S16), ..well };
@@ -387,8 +448,9 @@ impl Shell {
         let right = Rect { x: area.x + list_w + gap, w: area.w - list_w - gap, ..area };
         let foot = self.pull_foot_height(ui, &p, &sent, &error, right);
         let body = Rect { h: (right.h - foot).max(0.0), ..right };
-        let file = self.code.review.pick.clone().and_then(|x| p.files.iter().find(|f| f.path == x));
+        let file = self.code.review.pick.clone().and_then(|x| review::file(&p, &x));
         match file {
+            _ if body.h < ui.px(ROW) * 3.0 => {}
             Some(f) => self.pull_file(ui, &p, f, body, focused, keyed),
             None => self.pull_over(ui, &p, body, focused, keyed),
         }
@@ -467,7 +529,7 @@ impl Shell {
             };
             let f = &p.files[n];
             let k = c.mine();
-            let (viewed, notes) = (seen(k, f), k.drafts.iter().filter(|d| d.path == f.path).count());
+            let (viewed, notes) = (seen(k, f), k.drafts.iter().chain(k.open.iter().filter(|o| o.1.is_none()).map(|o| &o.0)).filter(|d| d.path == f.path).count());
             let talks = notes + c.tree.talks.get(&f.path).copied().unwrap_or(0);
             let tick = Rect::new(label.x, r.y + ((row - ui.px(16.0)) * 0.5).round(), ui.px(16.0), ui.px(16.0));
             if tick.within(&view) {
@@ -592,7 +654,8 @@ impl Shell {
             match first {
                 _ if open => self.code.review.typing = Some(Typing::Comment),
                 Some((line, left)) => {
-                    let d = Draft { path: f.path.clone(), left, start: None, line, text: review::text_at(&f.hunks, line, left), body: String::new() };
+                    let mut d = Draft::default();
+                    review::aim(f, &mut d, None, line, left);
                     self.code.review.compose(ui, d, None);
                 }
                 None => {}
@@ -616,8 +679,8 @@ impl Shell {
         if f.hunks.is_empty() && beds.is_empty() {
             return;
         }
-        let rows = beds.iter().map(|(b, at)| (*at, self.bed_height(ui, p, &kept, b, w))).collect();
-        let range = writing.map(|(d, _)| (d.start.unwrap_or(d.line), d.line, d.left));
+        let rows = beds.iter().map(|(b, at)| (*at, self.bed_height(ui, p, &kept, b, w, false))).collect();
+        let range = writing.filter(|o| !o.0.lost).map(|(d, _)| (d.start.unwrap_or(d.line), d.line, d.left));
         let slots = inspect::Slots { rows, range, ..Default::default() };
         let files = [(f.path.as_str(), f.hunks.as_slice())];
         let d = inspect::Diffs { files: &files, folder: Path::new(""), accepted: None, split: self.config.diff_split, notes: &[], commenting: None, unfolded: &HashSet::new(), texts: &HashMap::new(), foldable: &[], whose: &|_| None, empty: "", slots: Some(&slots) };
@@ -635,19 +698,24 @@ impl Shell {
             if !writing && !r.overlaps(&view) {
                 continue;
             }
-            let h = self.bed_height(ui, p, &kept, &beds[k].0, r.w).min(r.h);
+            let h = self.bed_height(ui, p, &kept, &beds[k].0, r.w, true).min(r.h);
             act = self.bed(ui, p, &kept, &beds[k].0, Rect { h, ..r }, view, focused).or(act);
         }
         self.bed_do(ui, act);
         match picked {
-            Some(inspect::DiffPick::Line(path, line, sign)) => {
-                let left = sign == '-';
-                let text = review::text_at(&f.hunks, line, left);
-                match (writing, ui.input.mods.shift_key()) {
-                    (Some((d, _)), true) if d.left == left => self.code.review.reach(ui.time, f, line, left),
+            Some(inspect::DiffPick::Line(_, line, sign)) => {
+                let (left, c) = (sign == '-', &mut self.code.review);
+                match writing {
+                    Some((d, _)) if ui.input.mods.shift_key() && d.left == left && !d.lost => c.reach(ui.time, f, line, left),
+                    Some((d, Some(_))) if d.lost => {
+                        c.put(ui.time, f, line, left);
+                        (c.typing, c.reveal, c.dragging) = (Some(Typing::Comment), true, true);
+                    }
                     _ => {
-                        self.code.review.compose(ui, Draft { path, left, start: None, line, text, body: String::new() }, None);
-                        self.code.review.dragging = true;
+                        let mut d = Draft::default();
+                        review::aim(f, &mut d, None, line, left);
+                        c.compose(ui, d, None);
+                        c.dragging = true;
                     }
                 }
             }
@@ -657,20 +725,20 @@ impl Shell {
         self.code.review.dragging &= ui.input.down;
     }
 
-    fn bed_height(&self, ui: &mut Ui, p: &Pull, kept: &Kept, bed: &Bed, w: f32) -> f32 {
+    fn bed_height(&self, ui: &mut Ui, p: &Pull, kept: &Kept, bed: &Bed, w: f32, near: bool) -> f32 {
         let (pad, inner) = (ui.px(S8), w - ui.px(S32));
         match bed {
             Bed::Talk(t) => {
                 let (head, open) = (ui.px(ROW_LIST), !t.resolved || self.code.review.opened.contains(&t.id));
                 let folds = t.resolved || t.at.is_none();
                 let e = if t.resolved { ui.collapse(&format!("review-thread:{}", t.id), open) } else { 1.0 };
-                let body: f32 = if e > 0.0 { t.said.iter().map(|s| said_height(ui, s, inner)).sum::<f32>() + if t.more > 0 { head } else { 0.0 } } else { 0.0 };
+                let body: f32 = if e > 0.0 { t.said.iter().map(|s| said_height(ui, s, inner, near)).sum::<f32>() + if t.more > 0 { head } else { 0.0 } } else { 0.0 };
                 (body * e) + if folds { head } else { 0.0 } + pad * 2.0
             }
             Bed::Note(i) => {
                 let d = &kept.drafts[*i];
-                let lost = if review::fits(p, d) { 0.0 } else { ui.px(ROW_LIST) };
-                ui.px(ROW_LIST) + lost + ui.markdown_height(&d.body, ui.px(13.0), inner) + pad * 3.0
+                let gone = if review::fits(p, d) { 0.0 } else { ui.px(ROW_LIST) };
+                ui.px(ROW_LIST) + gone + ui.tall(&d.body, ui.px(13.0), inner, true, near) + pad * 3.0
             }
             Bed::Write => {
                 let h = self.code.review.inputs.map_or(0.0, |i| box_height(ui, i[0], [3, 10]));
@@ -724,7 +792,7 @@ impl Shell {
             }
             Bed::Note(i) => {
                 let d = &kept.drafts[*i];
-                let lost = !review::fits(p, d);
+                let (stray, here) = (!review::fits(p, d), review::file(p, &d.path).is_some());
                 let row = Rect { y: inner.y - ui.px(S4), h: ui.px(ROW), ..inner };
                 let asked = format!("review-draft:{i}:{}", kept.at);
                 let sure = self.removing.as_ref().is_some_and(|(n, t)| *n == asked && ui.time - t < CONFIRM_SECS);
@@ -741,11 +809,18 @@ impl Shell {
                         self.removing = Some((asked, ui.time));
                     }
                 }
-                let other = if lost {
+                let other = if stray {
                     let tip = "Adds this comment to the review's message";
                     let (at, hit) = chip(ui, Chip { key: &format!("review-move:{i}"), word: "To message", tip, off: None, on: false }, bin.x - pad, row, view);
                     act = if hit { Some(Do::Move(*i)) } else { act };
-                    at
+                    if here {
+                        let tip = "Then click the number of the line it belongs to";
+                        let (at, hit) = chip(ui, Chip { key: &format!("review-place:{i}"), word: "Place it", tip, off: None, on: false }, at.x - ui.px(S4), row, view);
+                        act = if hit { Some(Do::Edit(*i)) } else { act };
+                        at
+                    } else {
+                        at
+                    }
                 } else {
                     let at = icon_chip(ui, &format!("review-edit:{i}"), inspect::EDIT, bin.x - pad, row, view);
                     ui.hint(at.intersect(&view), "Edit this comment");
@@ -753,12 +828,16 @@ impl Shell {
                     act = if ui.clicked(at.intersect(&view)) { Some(Do::Edit(*i)) } else { act };
                     at
                 };
-                let who = format!("{} · not sent yet", heading(d));
+                let who = if stray { "Not sent yet".into() } else { format!("{} · not sent yet", heading(d)) };
                 let who = ui.fit(&who, small, Font::Text, other.x - inner.x - pad);
                 ui.text_in(&who, row, small, AMBER, Font::Text, Some(clip));
                 let mut y = inner.y + head;
-                if lost {
-                    let said = ui.fit(&format!("{} is not in this diff any more", if review::folder(&d.path).is_empty() { d.path.clone() } else { d.path.rsplit('/').next().unwrap_or_default().into() }), small, Font::Text, inner.w);
+                if stray {
+                    let (whole, line) = (lost(p, d), Rect { y, h: head, ..inner });
+                    let said = ui.fit(&whole, small, Font::Text, inner.w);
+                    if said != whole {
+                        ui.hint(line.intersect(&clip), &whole);
+                    }
                     ui.text_in(&said, Rect { y, h: head, ..inner }, small, DIM, Font::Text, Some(clip));
                     y += head;
                 }
@@ -768,7 +847,13 @@ impl Shell {
             }
             Bed::Write => {
                 let (Some((d, editing)), Some([input, _])) = (&kept.open, self.code.review.inputs) else { return None };
-                ui.text_in(&heading(d), Rect { h: head, ..inner }, small, AMBER, Font::Text, Some(clip));
+                let head_said = match review::file(p, &d.path) {
+                    Some(_) if d.lost => "Click the number of the line it belongs to".into(),
+                    Some(_) => heading(d),
+                    None => lost(p, d),
+                };
+                let head_said = ui.fit(&head_said, small, Font::Text, inner.w);
+                ui.text_in(&head_said, Rect { h: head, ..inner }, small, AMBER, Font::Text, Some(clip));
                 let tall = box_height(ui, input, [3, 10]);
                 let field = Rect { y: inner.y + head, h: tall, ..inner };
                 let typing = focused && self.code.review.typing == Some(Typing::Comment);
@@ -902,9 +987,12 @@ impl Shell {
             ui.describe(format!("review-by:{i}"), Role::Comment, format!("{} {did}: {}", s.author, s.text), Rect { y: from, h: y - from, ..view }.intersect(&view));
         }
         let mut act = None;
-        for (i, _) in kept.drafts.iter().enumerate().filter(|(_, d)| p.whole && !p.files.iter().any(|f| f.path == d.path)) {
-            let h = self.bed_height(ui, p, &kept, &Bed::Note(i), view.w);
-            act = self.bed(ui, p, &kept, &Bed::Note(i), Rect { y, h, ..view }, view, focused).or(act);
+        let gone = |d: &Draft| p.whole && review::file(p, &d.path).is_none();
+        let open = kept.open.as_ref().filter(|o| gone(&o.0));
+        let beds = kept.drafts.iter().enumerate().filter(|(i, d)| gone(d) && !open.is_some_and(|o| o.1 == Some(*i))).map(|(i, _)| Bed::Note(i));
+        for bed in beds.chain(open.map(|_| Bed::Write)) {
+            let h = self.bed_height(ui, p, &kept, &bed, view.w, true);
+            act = self.bed(ui, p, &kept, &bed, Rect { y, h, ..view }, view, focused).or(act);
             y += h;
         }
         self.code.review.over.content = y - top;
@@ -917,8 +1005,10 @@ impl Shell {
         let n = c.mine().drafts.len();
         match (sent, error) {
             (Sent::Failed(e), _) => (format!("Not sent. {e}. Your comments are kept"), true),
+            (Sent::Unsure, _) => (format!("{}, so your review may or may not be there. Look at the pull request on GitHub, then choose", review::SILENT), true),
             (Sent::Moved, _) => ("The branch got new commits after you loaded it. Your comments are kept".into(), true),
             (_, Some(e)) => (e.clone(), true),
+            _ if c.warned && c.mine().unsent() => (review::unsaved(STORE).unwrap_or_default(), true),
             (Sent::Busy, _) => ("Sending your review…".into(), false),
             _ if n > 0 => (format!("{} not sent yet", inspect::plural(n, "comment")), false),
             _ if !p.shut.is_empty() => (p.shut.into(), false),
@@ -927,24 +1017,26 @@ impl Shell {
     }
 
     fn pull_foot_height(&mut self, ui: &mut Ui, p: &Pull, sent: &Sent, error: &Option<String>, area: Rect) -> f32 {
-        let e = ui.collapse("review-finish", self.code.review.finishing);
+        let e = ui.collapse("review-finish", self.code.review.finishing || *sent == Sent::Unsure);
         let (said, bad) = self.pull_said(p, sent, error);
         let note = if bad { (ui.wrapped_height(&said, ui.px(12.0), area.w)).max(ui.px(S16)) + ui.px(S8) } else { 0.0 };
         let tight = tight(ui, area);
         let input = self.code.review.inputs.map_or(0.0, |i| box_height(ui, i[1], if tight { [1, 3] } else { [3, 8] }));
         let more = if tight { ui.px(ROW) } else { 0.0 };
-        ui.px(S16) + note + ((input + ui.px(S8) + more) * e).round() + ui.px(ROW)
+        let h = ui.px(S16) + note + ((input + ui.px(S8) + more) * e).round() + ui.px(ROW);
+        if area.h - h < ui.px(240.0) { h + ((area.h - h).max(0.0) * e).round() } else { h }
     }
 
     fn pull_foot(&mut self, ui: &mut Ui, p: &Arc<Pull>, sent: &Sent, error: &Option<String>, area: Rect, focused: bool) -> Option<Action> {
         let (small, row_h, gap) = (ui.px(12.0), ui.px(ROW), ui.px(S8));
         let demo = self.repos.demo.is_some();
-        let e = ui.collapse("review-finish", self.code.review.finishing);
+        let finishing = self.code.review.finishing || *sent == Sent::Unsure;
+        let e = ui.collapse("review-finish", finishing);
         let (said, bad) = self.pull_said(p, sent, error);
         let mut y = area.y + ui.px(S16);
         if bad {
             let h = ui.wrapped_height(&said, small, area.w);
-            ui.wrapped(&said, Vec2::new(area.x, y), small, if *sent == Sent::Moved { AMBER } else { RED }, Font::Text, area.w, Some(area));
+            ui.wrapped(&said, Vec2::new(area.x, y), small, if matches!(sent, Sent::Moved | Sent::Unsure) { AMBER } else { RED }, Font::Text, area.w, Some(area));
             ui.describe("review-said", Role::Label, said.clone(), Rect { y, h, ..area });
             y += h.max(ui.px(S16)) + gap;
         }
@@ -956,14 +1048,14 @@ impl Shell {
         let mut submit = false;
         let typing = focused && self.code.review.typing == Some(Typing::Message);
         if e > 0.0 {
-            let field = Rect { y, h: box_height(ui, input, if tight { [1, 3] } else { [3, 8] }), ..area };
             let view = Rect { y, h: (events.y - y - gap).max(0.0), ..area };
+            let field = Rect { h: box_height(ui, input, if tight { [1, 3] } else { [3, 8] }).max(view.h), ..view };
             submit = typing && ui.input.mods.control_key() && ui.key(NamedKey::Enter);
             if text_box(ui, input, field, view, typing, "Message for the whole review", "review-message") {
                 self.code.review.typing = Some(Typing::Message);
             }
         }
-        if self.code.review.finishing {
+        if finishing {
             let mut x = area.x;
             let widths: Vec<f32> = review::EVENTS.iter().map(|v| ui.measure(v.0, small, Font::Text) + ui.px(S24)).collect();
             for (i, (word, _)) in review::EVENTS.iter().enumerate() {
@@ -981,15 +1073,28 @@ impl Shell {
             }
             let busy = *sent == Sent::Busy;
             let off = if busy { Some("Sending your review…") } else { review::unready(p, &kept) };
-            let word = if busy { "Sending…" } else if *sent == Sent::Moved { "Submit anyway" } else { "Submit review" };
+            let word = match sent {
+                Sent::Busy => "Sending…",
+                Sent::Moved => "Submit anyway",
+                Sent::Unsure => "Send again",
+                _ => "Submit review",
+            };
             let tip = if *sent == Sent::Moved { "Sends it against the commit you read" } else { "Sends the message and every comment as one review (Ctrl+Enter)" };
-            let (at, hit) = chip(ui, Chip { key: "review-submit", word, tip, off, on: off.is_none() }, area.x + area.w, row, area);
-            let (at, second) = match sent {
+            let (at, hit) = chip(ui, Chip { key: "review-submit", word, tip, off, on: off.is_none() && *sent != Sent::Unsure }, area.x + area.w, row, area);
+            let (_, second) = match sent {
                 Sent::Moved => chip(ui, Chip { key: "review-newer", word: "Load new commits", tip: "Your comments move with their lines", off: None, on: false }, at.x - gap, row, area),
+                Sent::Unsure => chip(ui, Chip { key: "review-there", word: "It is there", tip: "Removes what was sent from this card", off: None, on: false }, at.x - gap, row, area),
                 _ => chip(ui, Chip { key: "review-hide", word: "Hide", tip: "Keeps your message", off: None, on: false }, at.x - gap, row, area),
             };
-            _ = at;
-            if second && *sent == Sent::Moved {
+            if second && *sent == Sent::Unsure {
+                let c = &mut self.code.review;
+                c.read_inputs(ui);
+                c.change(ui.time, Kept::landed);
+                c.finishing = !c.mine().message.is_empty();
+                c.typing.take_if(|t| *t == Typing::Message);
+                c.refill(ui);
+                self.load_pull();
+            } else if second && *sent == Sent::Moved {
                 self.load_pull();
             } else if second {
                 (self.code.review.finishing, self.code.review.typing) = (false, None);
@@ -1001,8 +1106,8 @@ impl Shell {
                     let c = &mut self.code.review;
                     c.read_inputs(ui);
                     c.dirty = Some(f32::MIN);
-                    let k = c.mine().clone();
-                    review::submit(&c.hub, &k, *sent == Sent::Moved);
+                    let (id, hub) = (c.id(), c.hub.clone());
+                    review::submit(&hub, &id, p, c.mine(), *sent == Sent::Moved);
                 }
             }
             return None;
@@ -1039,33 +1144,30 @@ impl Card {
         });
     }
 
+    fn put(&mut self, time: f32, f: &File, line: u32, left: bool) {
+        self.anchor = line;
+        self.change(time, |k| k.open.iter_mut().for_each(|o| review::aim(f, &mut o.0, None, line, left)));
+    }
+
     fn reach(&mut self, time: f32, f: &File, line: u32, left: bool) {
-        let Some((d, _)) = self.mine().open.clone().filter(|o| o.0.left == left) else { return };
-        let from = d.start.unwrap_or(d.line);
-        let (a, b) = if line < from { (line, d.line) } else if line > d.line { (from, line) } else { return };
-        if review::holds(&f.hunks, a, b, left) {
-            self.change(time, |k| {
-                if let Some((d, _)) = &mut k.open {
-                    (d.start, d.line, d.text) = ((a < b).then_some(a), b, review::text_at(&f.hunks, b, left));
-                }
-            });
+        let Some((d, _)) = self.mine().open.clone().filter(|o| o.0.left == left && o.0.path == f.path && !o.0.lost) else { return };
+        let (a, b) = (line.min(self.anchor), line.max(self.anchor));
+        if (d.start.unwrap_or(d.line), d.line) != (a, b) && review::holds(&f.hunks, a, b, left) {
+            self.change(time, |k| k.open.iter_mut().for_each(|o| review::aim(f, &mut o.0, Some(a), b, left)));
         }
     }
 
     fn nudge(&mut self, time: f32, f: &File, step: i32, wider: bool) {
         let Some((d, _)) = self.mine().open.clone().filter(|o| step != 0 && o.0.path == f.path) else { return };
-        if wider {
-            let to = if step < 0 { d.start.unwrap_or(d.line).saturating_sub(1) } else { d.line + 1 };
-            return self.reach(time, f, to, d.left);
+        if wider && !d.lost {
+            let end = if d.line == self.anchor { d.start.unwrap_or(d.line) } else { d.line };
+            return self.reach(time, f, end.saturating_add_signed(step), d.left);
         }
         let spots: Vec<(u32, bool)> = f.hunks.iter().flat_map(review::walk).map(|l| if l.0 == '-' { (l.1, true) } else { (l.2, false) }).collect();
-        let at = spots.iter().position(|s| *s == (d.line, d.left)).map_or(0, |i| (i as i32 + step).clamp(0, spots.len() as i32 - 1) as usize);
+        let near = spots.iter().enumerate().min_by_key(|(_, s)| (s.1 != d.left, s.0.abs_diff(d.line))).map_or(0, |s| s.0);
+        let at = if d.lost { near } else { (near as i32 + step).clamp(0, spots.len() as i32 - 1) as usize };
         if let Some(&(line, left)) = spots.get(at) {
-            self.change(time, |k| {
-                if let Some((d, _)) = &mut k.open {
-                    (d.start, d.line, d.left, d.text) = (None, line, left, review::text_at(&f.hunks, line, left));
-                }
-            });
+            self.put(time, f, line, left);
         }
     }
 }
@@ -1088,7 +1190,11 @@ mod tests {
         shell.tend_pull(&mut ui);
         let p = review::lock(&shell.code.review.hub).pull.clone().unwrap();
         let f = p.files.iter().find(|f| f.path == "src/limits.rs").unwrap();
-        let start = |line| Draft { path: f.path.clone(), left: false, start: None, line, text: review::text_at(&f.hunks, line, false), body: String::new() };
+        let start = |line| {
+            let mut d = Draft::default();
+            review::aim(f, &mut d, None, line, false);
+            d
+        };
         shell.code.review.compose(&mut ui, start(10), None);
         shell.code.review.nudge(0.0, f, 1, true);
         shell.code.review.reach(0.0, f, 46, false);
@@ -1126,16 +1232,76 @@ mod tests {
     }
 
     #[test]
-    fn a_sent_review_empties_the_drafts_and_a_failed_one_keeps_them() {
+    fn a_selection_shrinks_and_turns_around_its_first_line() {
+        let (mut ui, mut shell) = open();
+        let p = review::lock(&shell.code.review.hub).pull.clone().unwrap();
+        let f = review::file(&p, "src/limits.rs").unwrap();
+        let c = &mut shell.code.review;
+        let mut d = Draft::default();
+        review::aim(f, &mut d, None, 7, false);
+        c.compose(&mut ui, d, None);
+        let to = |c: &mut Card, line| {
+            c.reach(0.0, f, line, false);
+            let d = &c.mine().open.as_ref().unwrap().0;
+            (d.start, d.line)
+        };
+        assert_eq!([10, 8, 7, 5, 9].map(|line| to(c, line)), [(Some(7), 10), (Some(7), 8), (None, 7), (Some(5), 7), (Some(7), 9)]);
+        let step = |c: &mut Card, by| {
+            c.nudge(0.0, f, by, true);
+            let d = &c.mine().open.as_ref().unwrap().0;
+            (d.start, d.line)
+        };
+        assert_eq!([-1, -1, -1, 1, 1].map(|by| step(c, by)), [(Some(7), 8), (None, 7), (Some(6), 7), (None, 7), (Some(7), 8)]);
+    }
+
+    #[test]
+    fn a_comment_that_lost_its_line_is_placed_with_a_new_one() {
+        let (mut ui, mut shell) = open();
+        let p = review::lock(&shell.code.review.hub).pull.clone().unwrap();
+        let f = review::file(&p, "src/limits.rs").unwrap();
+        let c = &mut shell.code.review;
+        c.mine().drafts.push(Draft { path: f.path.clone(), line: 700, body: "Why?".into(), lost: true, ..Draft::default() });
+        shell.bed_do(&mut ui, Some(Do::Edit(0)));
+        let c = &mut shell.code.review;
+        c.put(0.0, f, 9, false);
+        shell.bed_do(&mut ui, Some(Do::Add));
+        let d = &shell.code.review.mine().drafts;
+        assert!(d.len() == 1 && d[0].line == 9 && d[0].body == "Why?" && review::fits(&p, &d[0]));
+    }
+
+    #[test]
+    fn a_half_typed_comment_of_a_file_that_is_gone_is_in_the_overview() {
+        let (mut ui, mut shell) = open();
+        ui.begin(Vec2::new(1400.0, 900.0), 1.0, 0.016);
+        shell.code.review.mine().open = Some((Draft { path: "src/gone.rs".into(), line: 3, body: "Half".into(), ..Draft::default() }, None));
+        let p = review::lock(&shell.code.review.hub).pull.clone().unwrap();
+        shell.code.review.fill(&mut ui);
+        shell.pull_over(&mut ui, &p, Rect::new(0.0, 0.0, 900.0, 3000.0), true, true);
+        assert!(ui.access.iter().any(|a| a.key == "review-comment" && a.value.as_deref() == Some("Half")) && ui.access.iter().any(|a| a.key == "review-cancel"));
+    }
+
+    #[test]
+    fn a_result_reaches_its_own_pull_request_whatever_is_open() {
         let (mut ui, mut shell) = open();
         let message = shell.code.review.inputs.unwrap()[1];
         ui.set_input(message, "Nice");
-        review::lock(&shell.code.review.hub).sent = Sent::Failed("offline".into());
         shell.tend_pull(&mut ui);
-        assert_eq!(shell.code.review.mine().message, "Nice");
-        review::lock(&shell.code.review.hub).sent = Sent::Done;
-        shell.tend_pull(&mut ui);
-        assert!(shell.code.review.mine().message.is_empty() && ui.inputs[message].text().is_empty());
-        assert_eq!(review::lock(&shell.code.review.hub).sent, Sent::No);
+        let (hub, p) = (shell.code.review.hub.clone(), review::lock(&shell.code.review.hub).pull.clone().unwrap());
+        assert!(review::submit(&hub, "joe/nova#42", &p, shell.code.review.mine(), false));
+        ui.set_input(message, "Nice\nand more");
+        let end = |shell: &mut Shell, ui: &mut Ui, sent| {
+            review::lock(&hub).ended.push(("joe/nova#42".into(), sent));
+            shell.notice = None;
+            shell.tend_pull(ui);
+            shell.notice.take()
+        };
+        assert!(end(&mut shell, &mut ui, Sent::Unsure).is_none() && shell.code.review.mine().sent == Sent::Unsure, "the open card says it itself");
+        shell.open_pull(&mut ui, "joe/nova", 7, PathBuf::new());
+        ui.set_input(message, "Other");
+        assert!(end(&mut shell, &mut ui, Sent::Unsure).is_some_and(|n| n.contains("joe/nova#42 may or may not be there")));
+        assert!(end(&mut shell, &mut ui, Sent::Done).is_some_and(|n| n.contains("joe/nova#42 is on GitHub")));
+        assert_eq!(shell.code.review.mine().message, "Other");
+        shell.open_pull(&mut ui, "joe/nova", 42, PathBuf::new());
+        assert_eq!(ui.inputs[message].text(), "and more", "only what was sent is cleared");
     }
 }

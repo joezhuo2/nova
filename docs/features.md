@@ -1274,7 +1274,13 @@ rows stay, and so does the thinking orb.
   comments stay on this PC, also after a restart, until **Finish review** sends
   them as one review: Comment, Approve or Request changes. You can only comment
   on your own pull request. If the branch got new commits, Nova says so before
-  it sends anything, and your comments move with their lines. **Review with an
+  it sends anything, and your comments move with their lines. A comment whose
+  line is not certain any more asks for a new place: **Place it**, then the
+  line's number. You can close the card or open another pull request while a
+  review is sent: a notice tells how it ended, and what you typed meanwhile
+  stays. When GitHub does not answer, the card keeps saying that the review may
+  or may not be there until you choose **Send again** or **It is there**.
+  **Review with an
   agent** starts a chat with the Review specialization that gives its findings
   there and posts nothing. It needs the GitHub CLI (`gh`), signed in.
 - **New issue** in Source control or the command palette, or `/issue TITLE`,
