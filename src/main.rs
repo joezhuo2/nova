@@ -499,14 +499,15 @@ impl State {
     }
 
     fn stop(&mut self, id: &str) {
-        let root = root_of(&self.store, id);
-        if let Some(w) = self.persisting.get_mut(root) {
+        let root = root_of(&self.store, id).to_string();
+        if let Some(w) = self.persisting.get_mut(&root) {
             w.stop();
         }
+        self.limit_seen(&root);
         if let Some(Err(e)) = self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.interrupt()) {
             self.shell.notice = Some(format!("Could not stop: {e}"));
         }
-        if self.shell.handoff.as_deref() == Some(root) {
+        if self.shell.handoff.as_deref() == Some(root.as_str()) {
             self.shell.handoff = None;
             (self.shell.notice_ok, self.shell.notice) = (false, Some("Handoff stopped, so no new chat was started".into()));
         }
@@ -579,10 +580,8 @@ impl State {
             Some(false) => c.as_thread(true),
             None => {}
         }
-        if let Some(key) = self.store.logins.get(id) {
-            let (provider, name) = accounts::split(key);
-            c.use_login(provider, name);
-        }
+        let model = self.store.get(id).map_or("", |a| a.model.as_str());
+        c.stay_on(self.store.logins.get(id).map(String::as_str), model, accounts::exists);
         c
     }
 
@@ -679,14 +678,18 @@ impl State {
         let a = self.store.get(id).filter(|_| !text.is_empty())?;
         let said: Vec<(bool, &str)> = a.messages.iter().filter(|m| !m.thinking && m.text != skip && !m.text.starts_with(agents::handoff::MOVED)).map(|m| (m.user, m.text.as_str())).collect();
         let name = agents::acp::provider(&a.model).map_or("Claude", |p| p.0.name);
-        let (prompt, title) = (agents::handoff::carried(&a.title, name, &said, text), a.title.clone());
+        let why = match a.limited_until.filter(|u| *u > context::now()) {
+            Some(until) => format!("stopped because {}", agents::handoff::stopped(&self.shell.own_key(&self.store, a), until)),
+            None => format!("{name} could not resume"),
+        };
+        let (prompt, title) = (agents::handoff::carried(&a.title, name, &why, &said, text), agents::handoff::titled(&a.title));
         let config = self.handoff_config(a, to);
         self.rejoin(id, self.store.called.contains_key(id));
         let new = self.launch_as(config, &prompt, true);
         self.joining = None;
         let new = new?;
         self.relink(id, &new);
-        self.store.apply(&new, AgentEvent::Title(format!("Handoff: {title}").chars().take(60).collect()));
+        self.store.apply(&new, AgentEvent::Title(title));
         self.scene.sync(&self.store);
         self.shell.follow(&mut self.ui, id, &new);
         Some(new)
@@ -2063,7 +2066,11 @@ impl State {
         }
     }
 
-    fn launch_as(&mut self, c: Config, prompt: &str, tools: bool) -> Option<String> {
+    fn launch_as(&mut self, mut c: Config, prompt: &str, tools: bool) -> Option<String> {
+        self.settle_logins();
+        for (p, name) in c.settle_logins(accounts::exists).into_iter().filter(|l| !accounts::gone(&l.1)) {
+            (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("The login {name} could not be read, so this chat uses {}", accounts::main_name(&p))));
+        }
         let folder = match c.folder.clone().map_or_else(config::scratch_dir, Ok) {
             Ok(folder) => folder,
             Err(e) => {
@@ -2118,14 +2125,15 @@ impl State {
         }
         let own = join.task.or_else(|| from.and_then(|f| self.project_memory(f)));
         let on = self.shell.config.shared_memory || own.is_some() || ultra.is_some();
-        let known = own.or_else(|| from.and_then(|f| self.store.task(f).cloned()));
-        let task = context::pick(on, known, folder, from);
+        let known = own.or_else(|| from.and_then(|f| self.store.task(f).cloned().or_else(|| context::find(folder, f))));
+        let home = self.shell.config.project_at(folder).map(|i| self.shell.config.projects[i].folder.clone()).filter(|f| remote::split(f).is_none());
+        let task = context::pick(on, known, home.as_deref().unwrap_or(folder), from);
         let s = self.calls.as_mut()?;
         let token = s.token();
         let timed = self.shell.config.estimates;
         let on = |video| !make::usable(&self.shell.config.providers, video).is_empty();
         s.makes = [(make::IMAGE, on(false)), (make::VIDEO, on(true))].iter().filter(|m| m.1).map(|m| m.0).collect::<Vec<_>>().join(" ");
-        args.extend(s.args(&token, calls, self.shell.config.computer && cfg!(windows) && !self.demo, timed, task.as_deref(), role.as_deref()));
+        args.extend(s.args(&token, calls, self.shell.config.computer && cfg!(windows) && !self.demo, timed, task.as_deref().map(|t| (t, called)), role.as_deref()));
         if timed {
             calls::tell_time(args);
         }
@@ -2154,7 +2162,7 @@ impl State {
         if let (Some(s), Some((token, calls, task))) = (&self.calls, token) {
             s.bind(token, id, calls);
             if let Some((dir, called)) = task {
-                if let Err(e) = context::join(&dir, id) {
+                if let Err(e) = context::join(&dir, id, &self.shell.config.projects) {
                     self.shell.notice = Some(format!("Could not make the shared memory folder {}: {e}", dir.display()));
                 }
                 self.store.tasks.insert(id.into(), (dir, called));
@@ -2469,6 +2477,10 @@ impl State {
                     ui::bar::set_models(self.shell.config.picks());
                 }
                 self.learn_commands(folder, line.as_ref().and_then(agents::parse::commands).unwrap_or_default());
+                continue;
+            }
+            if line.as_ref().is_some_and(|l| l["type"] == "nova_logins") {
+                self.move_on(&id);
                 continue;
             }
             if let Some(models) = line.as_ref().filter(|l| l["type"] == "nova_models").and_then(|l| l["models"].as_array()) {
@@ -3143,6 +3155,12 @@ impl State {
         }
     }
 
+    fn settle_logins(&mut self) {
+        if let Some(said) = self.shell.settle_logins() {
+            _ = self.notify(toast::note(toast::Kind::Asked, "Login not found", &said));
+        }
+    }
+
     fn sign_in(&mut self, id: &str, login: Option<String>) {
         if self.demo {
             return (self.shell.notice_ok, self.shell.notice) = (true, Some("The demo opens no sign-in".into()));
@@ -3326,6 +3344,7 @@ impl State {
 
     fn took_over(&mut self, from: &str, new: &str) {
         self.resets.retain(|r| r.0 != from);
+        self.limit_seen(from);
         let now = context::now();
         let Some(a) = self.store.get(from) else { return };
         let own = self.shell.own_key(&self.store, a);
@@ -3333,19 +3352,33 @@ impl State {
         self.shell.handoffs.started(new, tried);
     }
 
+    fn limit_seen(&mut self, id: &str) -> bool {
+        self.store.get(id).and_then(|a| a.limited_until).is_some_and(|until| self.shell.handoffs.first(id, until))
+    }
+
     fn on_limit(&mut self, id: &str) {
+        let limited = self.store.get(id).is_some_and(|a| a.parent.is_none() && a.limited_until.is_some_and(|u| u > context::now()));
+        if self.demo {
+            self.move_on(id);
+        } else if limited && (self.shell.config.switch_login || self.shell.config.switch_on_limit) {
+            let (tx, proxy, id) = (self.lines.0.clone(), self.proxy.clone(), id.to_string());
+            self.shell.look_at_logins(move || {
+                let _ = tx.send((id, Some(serde_json::json!({"type": "nova_logins"}))));
+                let _ = proxy.send_event(UserEvent::Lines);
+            });
+        }
+    }
+
+    fn move_on(&mut self, id: &str) {
         let now = context::now();
         let Some(a) = self.store.get(id).filter(|a| a.parent.is_none() && !a.busy() && a.pending_permission.is_none()).cloned() else { return };
         let Some(until) = a.limited_until.filter(|u| *u > now) else { return };
         let (logins, providers) = (self.shell.config.switch_login, self.shell.config.switch_on_limit);
-        if !(logins || providers) || !self.shell.handoffs.first(id, until) {
+        if !(logins || providers) || !self.limit_seen(id) {
             return;
         }
-        if !self.demo {
-            self.shell.look_at_logins();
-        }
         let own = self.shell.own_key(&self.store, &a);
-        let why = format!("{} {}", agents::handoff::login_label(&own), if until == u64::MAX { "reached the spend cap" } else { "reached its usage limit" });
+        let why = agents::handoff::stopped(&own, until);
         let said = match self.shell.moves_to(&self.store, &a, now) {
             None if !providers && !self.shell.has_spare(&own) => return,
             None => format!("{why} and no other {} has usage left, so this chat waits for the limit to reset", if providers { "provider".into() } else { format!("{} login", ui::bar::provider_name(accounts::split(&own).0)) }),
@@ -3390,7 +3423,7 @@ impl State {
                 let Some(new) = new else { return };
                 self.relink(id, &new);
                 self.took_over(id, &new);
-                self.store.apply(&new, AgentEvent::Title(format!("Handoff: {title}").chars().take(60).collect()));
+                self.store.apply(&new, AgentEvent::Title(agents::handoff::titled(&title)));
                 self.scene.sync(&self.store);
                 self.shell.open_aimed(&mut self.ui, new);
             }
@@ -4230,6 +4263,9 @@ impl ApplicationHandler<UserEvent> for App {
                 });
                 s.restoring = Some(rx);
             }
+            if !s.demo {
+                s.settle_logins();
+            }
             for p in agents::acp::PROVIDERS.iter().filter(|p| !s.demo && s.shell.config.providers.iter().any(|x| x == p.id)) {
                 s.discover(p, s.shell.config.login_of(p.id).map(String::from));
             }
@@ -4307,6 +4343,7 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     s.apply_settings();
                     s.shell.stale_accounts();
+                    s.settle_logins();
                 } else {
                     s.shell.stop_dictation();
                     s.shell.unpeek();

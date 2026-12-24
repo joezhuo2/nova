@@ -9499,21 +9499,28 @@ impl Shell {
                 p.adding = None;
             } else if ui.key(NamedKey::Enter) {
                 let name = ui.inputs[p.input].text();
-                p.adding = None;
-                ui.set_input(p.input, "");
-                if let Some(k) = j.checked_sub(login_rows::ADD) {
-                    return self.add_login(k, &name);
+                let login = j >= login_rows::ADD || j < crate::accounts::KINDS.len();
+                let refused = crate::accounts::refused(&name).filter(|_| login);
+                if refused.is_none() {
+                    (p.adding, self.row) = (None, None);
+                    ui.set_input(p.input, "");
                 }
-                match crate::accounts::KINDS.get(j).map(|kind| crate::accounts::create(kind, &name)) {
-                    None => self.add_server(&name),
-                    Some(Ok((name, path))) => {
-                        self.use_account(Some(name));
-                        if j == 0 {
-                            return Some(Action::Slash(None, "login".into(), String::new()));
+                if let Some(why) = refused {
+                    (self.notice_ok, self.notice) = (false, Some(why));
+                } else if let Some(k) = j.checked_sub(login_rows::ADD) {
+                    return self.add_login(k, &name);
+                } else {
+                    match crate::accounts::KINDS.get(j).map(|kind| crate::accounts::create(kind, &name)) {
+                        None => self.add_server(&name),
+                        Some(Ok((name, path))) => {
+                            self.use_account(Some(name));
+                            if j == 0 {
+                                return Some(Action::Slash(None, "login".into(), String::new()));
+                            }
+                            _ = crate::platform::open(&path);
                         }
-                        _ = crate::platform::open(&path);
+                        Some(Err(e)) => (self.notice_ok, self.notice) = (false, Some(e)),
                     }
-                    Some(Err(e)) => (self.notice_ok, self.notice) = (false, Some(e)),
                 }
             }
         }
@@ -13999,7 +14006,7 @@ mod tests {
                 frame(ui, shell, Vec::new());
             }
         };
-        shell.login_states.lock().unwrap().insert("codex/Work".into(), State { signed: true, pays: false, plan: Some("plus".into()) });
+        shell.login_states.lock().unwrap().insert("codex/Work".into(), State { signed: true, pays: Some(false), plan: Some("plus".into()) });
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);
@@ -14022,6 +14029,29 @@ mod tests {
         settle(&mut ui, &mut shell);
         assert_eq!((value(&ui, "login:codex/Work").as_deref(), shell.config.login_key("codex:gpt-6").as_str()), (Some("in use"), "codex/Work"));
         assert_eq!(shell.ranking(), ["claude".to_string(), "codex".into(), format!("codex/{long}"), "codex/Work".into()]);
+        let r = ui.access.iter().find(|a| a.key == format!("login:codex/{long}")).unwrap().rect;
+        let cross = |ui: &mut Ui, shell: &mut Shell, double: bool| {
+            (ui.input.cursor, ui.input.pressed, ui.input.double) = (Some(Vec2::new(r.x + r.w - ui.px(20.0), r.y + r.h * 0.5)), true, double);
+            frame(ui, shell, Vec::new());
+            shell.removing.is_some()
+        };
+        assert!(cross(&mut ui, &mut shell, false) && cross(&mut ui, &mut shell, true), "the second click of a double click still asks");
+        assert!(!cross(&mut ui, &mut shell, false), "a click of its own removes it");
+    }
+
+    #[test]
+    fn a_refused_login_name_stays_in_its_field() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { providers: vec!["codex".into()], ..Config::default() });
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);
+        let p = shell.panels.last_mut().unwrap();
+        p.adding = Some(login_rows::ADD);
+        let input = p.input;
+        ui.set_input(input, "NUL");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert_eq!((shell.panels.last().unwrap().adding, ui.inputs[input].text().as_str(), shell.notice_ok), (Some(login_rows::ADD), "NUL", false));
+        assert!(shell.notice.as_deref().is_some_and(|n| n.contains("reserves the name NUL")));
     }
 
     #[test]
@@ -14047,7 +14077,7 @@ mod tests {
         let kinds = [(crate::accounts::DEFAULT, "Subscription"), ("Home", "Claude login"), ("Key", "API key"), ("Spare", "Codex login"), ("Work", "Codex login")];
         shell.accounts = (false, kinds.map(|(n, k)| Account { name: n.into(), kind: k.into() }).to_vec());
         for (key, pays) in [("claude", false), ("claude/Home", false), ("claude/Key", true), ("codex", false), ("codex/Spare", true), ("codex/Work", false)] {
-            shell.login_states.lock().unwrap().insert(key.into(), State { signed: true, pays, plan: None });
+            shell.login_states.lock().unwrap().insert(key.into(), State { signed: true, pays: Some(pays), plan: None });
         }
         let mut store = Store::default();
         let full = |at| vec![("5h".to_string(), Window { used: 1.0, resets_at: at })];

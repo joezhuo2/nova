@@ -54,7 +54,7 @@ const SETTINGS: &str = "settings.json";
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
     pub signed: bool,
-    pub pays: bool,
+    pub pays: Option<bool>,
     pub plan: Option<String>,
 }
 
@@ -90,6 +90,14 @@ pub fn exists(name: &str) -> bool {
     file(name).is_some_and(|f| f.is_file())
 }
 
+pub fn gone(name: &str) -> bool {
+    dir().is_some_and(|d| gone_from(&d, name))
+}
+
+fn gone_from(dir: &Path, name: &str) -> bool {
+    std::fs::read_dir(dir).is_ok() && matches!(dir.join(format!("{name}.env")).try_exists(), Ok(false))
+}
+
 pub fn main_base(provider: &str, home: &Path) -> Option<PathBuf> {
     let l = login(provider)?;
     let own = std::env::var_os(l.var).filter(|v| !v.is_empty() && std::env::home_dir().as_deref() == Some(home));
@@ -107,7 +115,8 @@ pub fn bases(provider: &str) -> Vec<PathBuf> {
 }
 
 pub fn homes() -> Vec<PathBuf> {
-    list().into_iter().filter(|a| a.provider() != CLAUDE).filter_map(|a| Some(dir()?.join(a.name))).collect()
+    let home = |a: Account| Some(base(a.provider(), &a.name)?.ancestors().nth(Path::new(login(a.provider())?.dir).components().count())?.to_path_buf());
+    list().into_iter().filter_map(home).collect()
 }
 
 pub fn carry(name: &str) {
@@ -185,22 +194,36 @@ fn paid(vars: &[(String, String)]) -> bool {
     vars.iter().any(|(k, v)| !v.is_empty() && v != "0" && (k.ends_with("_API_KEY") || k.ends_with("_AUTH_TOKEN") || k.starts_with("CLAUDE_CODE_USE_")))
 }
 
+fn claude(known: &Value, token: &Value) -> State {
+    let (account, set) = (&known["oauthAccount"], |v: &Value| v.as_str().is_some_and(|s| !s.is_empty()));
+    let pays = match account["organizationType"].as_str() {
+        _ if set(&known["primaryApiKey"]) => Some(true),
+        Some(kind) => Some(!kind.starts_with("claude_")),
+        None => set(&token["claudeAiOauth"]["subscriptionType"]).then_some(false),
+    };
+    State { signed: account.is_object(), pays, plan: None }
+}
+
+fn claude_at(vars: &[(String, String)]) -> State {
+    let own = vars.iter().rev().find(|v| v.0 == "CLAUDE_CONFIG_DIR").map(|v| PathBuf::from(&v.1));
+    let home = std::env::home_dir().unwrap_or_default();
+    let (known, token) = own.map_or_else(|| (home.clone(), home.join(".claude")), |d| (d.clone(), d));
+    let found = claude(&json(&known.join(".claude.json")), &json(&token.join(".credentials.json")));
+    State { pays: paid(vars).then_some(true).or(found.pays), ..found }
+}
+
 fn state(a: &Account) -> State {
     let vars = env(Some(&a.name));
-    let has = |k: &str| vars.iter().rev().find(|v| v.0 == k).map(|v| PathBuf::from(&v.1));
     match PROVIDERS.iter().find(|p| p.id == a.provider()) {
-        Some(p) => base(p.id, &a.name).map_or(State::default(), |b| State { pays: paid(&vars) || acp::pays(p, &b), ..of(p, &b) }),
-        None if a.name == DEFAULT => State { signed: true, ..State::default() },
-        None if a.kind == KINDS[0] => {
-            let known = has("CLAUDE_CONFIG_DIR").and_then(|d| std::fs::read_to_string(d.join(".claude.json")).ok());
-            State { signed: known.is_some_and(|t| t.contains("\"oauthAccount\"")), pays: paid(&vars), plan: None }
-        }
-        None => State { signed: true, pays: true, plan: None },
+        Some(p) => base(p.id, &a.name).map_or(State::default(), |b| State { pays: Some(paid(&vars) || acp::pays(p, &b)), ..of(p, &b) }),
+        None if a.name == DEFAULT => claude_at(&std::env::var("CLAUDE_CONFIG_DIR").ok().map(|d| ("CLAUDE_CONFIG_DIR".to_string(), d)).into_iter().chain(crate::config::launch_env()).collect::<Vec<_>>()),
+        None if a.kind == KINDS[0] => claude_at(&vars),
+        None => State { signed: true, pays: Some(true), plan: None },
     }
 }
 
 fn of(p: &Provider, base: &Path) -> State {
-    State { signed: acp::signed_at(p, base), pays: acp::pays(p, base), plan: (p.id == "codex").then(|| acp::codex_plan(base)).flatten() }
+    State { signed: acp::signed_at(p, base), pays: Some(acp::pays(p, base)), plan: (p.id == "codex").then(|| acp::codex_plan(base)).flatten() }
 }
 
 pub fn states() -> HashMap<String, State> {
@@ -209,7 +232,7 @@ pub fn states() -> HashMap<String, State> {
     let mut all: HashMap<String, State> = list().iter().map(|a| (a.key(), state(a))).chain(mains).collect();
     let set: Vec<_> = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"].iter().filter_map(|k| Some((k.to_string(), std::env::var(k).ok()?))).chain(crate::config::launch_env()).collect();
     if paid(&set) {
-        all.iter_mut().filter(|s| split(s.0).0 == CLAUDE).for_each(|s| s.1.pays = true);
+        all.iter_mut().filter(|s| split(s.0).0 == CLAUDE).for_each(|s| (s.1.signed, s.1.pays) = (true, Some(true)));
     }
     all
 }
@@ -229,6 +252,22 @@ pub fn folder() -> Option<PathBuf> {
 /// Letters, digits, spaces, dashes and underscores, so a name is a safe file name.
 pub fn clean(name: &str) -> String {
     name.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')).collect::<String>().trim().to_string()
+}
+
+const NAME_CHARS: usize = 40;
+
+pub fn refused(name: &str) -> Option<String> {
+    let name = clean(name);
+    let low = name.to_lowercase();
+    let port = |p: &str| low.strip_prefix(p).is_some_and(|n| n.chars().count() == 1 && "123456789¹²³".contains(n));
+    if name.chars().count() > NAME_CHARS {
+        return Some(format!("Use at most {NAME_CHARS} characters for the name"));
+    }
+    (["nul", "con", "prn", "aux"].contains(&low.as_str()) || port("com") || port("lpt")).then(|| format!("Windows reserves the name {name}: use another one"))
+}
+
+fn numbered(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    (1..).map(|n| if n == 1 { base.to_string() } else { format!("{base} {n}") }).find(|n| !taken(n)).unwrap_or_default()
 }
 
 fn kind_of(text: &str) -> String {
@@ -279,15 +318,15 @@ pub fn env(name: Option<&str>) -> Vec<(String, String)> {
     vars
 }
 
-fn template(kind: &str, name: &str) -> Option<String> {
+fn template(kind: &str, name: &str, folder: &str) -> Option<String> {
     let body = match kind {
-        "Claude login" => format!("CLAUDE_CONFIG_DIR={}\n", dir()?.join(name).display()),
+        "Claude login" => format!("CLAUDE_CONFIG_DIR={}\n", dir()?.join(folder).display()),
         "API key" => format!("# The key is kept in {STORE} as {KEY_TARGET}{name}\n"),
         "Bedrock" => "CLAUDE_CODE_USE_BEDROCK=1\nAWS_REGION=us-east-1\nAWS_PROFILE=default\n".into(),
         "Vertex" => "CLAUDE_CODE_USE_VERTEX=1\nCLOUD_ML_REGION=us-east5\nANTHROPIC_VERTEX_PROJECT_ID=your-project-id\n".into(),
         _ => {
             let l = login(PROVIDERS.iter().find(|p| login_kind(p) == kind)?.id)?;
-            format!("{}={}\n", l.var, dir()?.join(name).join(l.dir).display())
+            format!("{}={}\n", l.var, dir()?.join(folder).join(l.dir).display())
         }
     };
     Some(format!("{HEAD}{kind}\n{body}"))
@@ -295,13 +334,21 @@ fn template(kind: &str, name: &str) -> Option<String> {
 
 /// Writes a new account file; a name already taken gets a number after it.
 pub fn create(kind: &str, name: &str) -> Result<(String, PathBuf), String> {
+    if let Some(why) = refused(name) {
+        return Err(why);
+    }
     let base = Some(clean(name)).filter(|n| !n.is_empty() && n != DEFAULT).unwrap_or_else(|| kind.to_string());
     let taken: Vec<String> = list().into_iter().map(|a| a.name).chain(PROVIDERS.iter().map(|p| main_name(p.id))).map(|n| n.to_lowercase()).collect();
-    let name = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} {n}") }).find(|n| !taken.contains(&n.to_lowercase())).unwrap_or(base);
-    let (Some(path), Some(text)) = (file(&name), template(kind, &name)) else { return Err(crate::config::DIR_UNSET.into()) };
+    let name = numbered(&base, |n| taken.contains(&n.to_lowercase()));
+    let folder = numbered(&name, |n| dir().is_some_and(|d| d.join(n).exists()));
+    let (Some(path), Some(text)) = (file(&name), template(kind, &name, &folder)) else { return Err(crate::config::DIR_UNSET.into()) };
     _ = path.parent().map(std::fs::create_dir_all);
     std::fs::write(&path, text).map_err(|e| format!("Could not save the account: {e}"))?;
-    carry(&name);
+    if let Some(at) = PROVIDERS.iter().find(|p| login_kind(p) == kind).and_then(|p| self::base(p.id, &name)) {
+        _ = std::fs::create_dir_all(at);
+        let made = name.clone();
+        std::thread::spawn(move || carry(&made));
+    }
     Ok((name, path))
 }
 
@@ -509,9 +556,9 @@ mod tests {
     #[test]
     fn names_are_cleaned_and_kinds_read_from_the_head_line() {
         assert_eq!(clean(" Work key: 2/.. "), "Work key 2");
-        assert_eq!(kind_of(&template("Bedrock", "b").unwrap()), "Bedrock");
+        assert_eq!(kind_of(&template("Bedrock", "b", "b").unwrap()), "Bedrock");
         assert_eq!(kind_of("FOO=1"), "Env profile");
-        assert!(template("Claude login", "Work").unwrap().contains("CLAUDE_CONFIG_DIR="));
+        assert!(template("Claude login", "Work", "Work 2").unwrap().trim_end().ends_with("Work 2"));
         assert!(env(Some(DEFAULT)).is_empty() && env(None).is_empty());
     }
 
@@ -519,7 +566,7 @@ mod tests {
     fn each_provider_login_gets_its_own_folder_variable_and_the_rest_have_none() {
         let line = |id: &str| {
             let p = PROVIDERS.iter().find(|p| p.id == id).unwrap();
-            template(&login_kind(p), "Work").map(|t| t.lines().last().unwrap().replace('\\', "/"))
+            template(&login_kind(p), "Work", "Work").map(|t| t.lines().last().unwrap().replace('\\', "/"))
         };
         for (id, var, end) in [("codex", "CODEX_HOME", "Work/.codex"), ("gemini", "GEMINI_CLI_HOME", "Work"), ("qwen", "QWEN_HOME", "Work/.qwen"), ("copilot", "COPILOT_HOME", "Work/.copilot"), ("grok", "GROK_HOME", "Work/.grok"), ("opencode", "XDG_DATA_HOME", "Work/.local/share")] {
             let line = line(id).unwrap();
@@ -570,8 +617,40 @@ mod tests {
         let vars = |k: &str, v: &str| paid(&[(k.to_string(), v.to_string())]);
         assert!(vars("ANTHROPIC_API_KEY", "x") && vars("CLAUDE_CODE_USE_BEDROCK", "1") && vars("CLAUDE_CODE_USE_VERTEX", "1") && vars("ANTHROPIC_AUTH_TOKEN", "x"));
         assert!(!vars("CLAUDE_CONFIG_DIR", "/w") && !vars("CODEX_HOME", "/w") && !vars("CLAUDE_CODE_USE_BEDROCK", "0"));
-        let of = |kind: &str| state(&Account { name: "nova-no-such-account".into(), kind: kind.into() }).pays;
-        assert!(of("API key") && of("Bedrock") && of("Vertex") && of("Env profile") && !of("Claude login"));
+        let of = |kind: &str| state(&Account { name: "nova-no-such-account".into(), kind: kind.into() }).pays == Some(true);
+        assert!(of("API key") && of("Bedrock") && of("Vertex") && of("Env profile"));
+    }
+
+    #[test]
+    fn a_claude_login_counts_as_a_subscription_only_when_its_files_say_so() {
+        let of = |known: Value, token: Value| Some(claude(&known, &token)).map(|s| (s.signed, s.pays)).unwrap();
+        let kind = |t: &str| serde_json::json!({"oauthAccount": {"organizationType": t}});
+        let plan = serde_json::json!({"claudeAiOauth": {"subscriptionType": "max"}});
+        assert_eq!((of(kind("claude_max"), Value::Null), of(kind("api"), plan.clone())), ((true, Some(false)), (true, Some(true))), "a Console organisation pays per use");
+        assert_eq!((of(serde_json::json!({"oauthAccount": {}}), plan), of(serde_json::json!({"oauthAccount": {}}), Value::Null)), ((true, Some(false)), (true, None)), "nothing known is said to be unknown");
+        assert_eq!(of(serde_json::json!({"primaryApiKey": "x", "oauthAccount": {"organizationType": "claude_pro"}}), Value::Null), (true, Some(true)));
+        assert!(!of(Value::Null, Value::Null).0);
+    }
+
+    #[test]
+    fn a_login_is_gone_only_when_its_folder_can_be_read_and_has_no_such_file() {
+        let base = std::env::temp_dir().join(format!("nova-gone-{}", std::process::id()));
+        assert!(!gone_from(&base, "Work"), "a folder that is not there says nothing");
+        std::fs::create_dir_all(&base).unwrap();
+        assert!(gone_from(&base, "Work"));
+        std::fs::write(base.join("Work.env"), "A=1").unwrap();
+        assert!(!gone_from(&base, "Work"));
+        _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_name_windows_reserves_or_that_is_too_long_is_refused_and_a_used_folder_is_not_taken_over() {
+        for name in ["NUL", "con", " Prn ", "aux", "COM1", "lpt9", "com¹"] {
+            assert!(refused(name).is_some_and(|w| w.contains("reserves")), "{name}");
+        }
+        assert!(["Work", "COM", "COM10", "console", "", &"é".repeat(40)].iter().all(|n| refused(n).is_none()));
+        assert!(refused(&"x".repeat(41)).is_some_and(|w| w.contains("40")));
+        assert_eq!(numbered("Work", |n| ["Work", "Work 2"].contains(&n)), "Work 3");
     }
 
     #[test]

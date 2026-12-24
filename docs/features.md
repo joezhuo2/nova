@@ -318,8 +318,9 @@ rows stay, and so does the thinking orb.
   Accounts, **Add a Codex login…** adds another Codex subscription, and the same
   works for opencode, Copilot, Gemini, Qwen and Grok. Give it a name and sign in
   in the console window that opens. Click a login to use it for new chats, click
-  its chip to sign in again, and × twice to remove it (its folder stays). Kiro
-  and Antigravity keep one login for the whole computer, so they are listed under
+  its chip to sign in again, and × twice, not as a double click, to remove it. Its
+  folder with the sign-in stays, and a new login never takes over an old folder,
+  even with the same name. Kiro and Antigravity keep one login for the whole computer, so they are listed under
   **One login only**.
   - Each login has its own folder in `%APPDATA%\nova\accounts`. When a chat
     starts there, Nova copies the CLI's settings and instruction files, such as
@@ -329,7 +330,8 @@ rows stay, and so does the thinking orb.
     its logins share them.
   - A chat stays on its login, also after a restart. **Hand off** lists the other
     logins under **Same model, another login**. If you remove a login, its chats
-    carry on in a new chat on the login you use now.
+    carry on in a new chat on the login you use now. If the file of the login that
+    new chats use is gone, Nova goes back to the main login and says so once.
   - The usage rings, their details and the usage alerts are kept for each login.
     The bar shows the open chat's login, or the one new chats use, and names it
     when you have more than one. The model list follows the same login: models
@@ -432,11 +434,20 @@ rows stay, and so does the thinking orb.
 - Settings > Behaviour > **Shared memory for a chat and its subagents** (off
   by default) gives a new chat and the agents it starts one memory for the
   task: its goal, decisions, facts, failed attempts, tests and blockers, kept
-  as markdown files in `.nova/context/<task>` in the chat's folder. The agents
+  as markdown files in `.nova/context/<task>` in the chat's folder. In a Nova
+  project the files are in the project's folder, also for a chat in a worktree,
+  and all its chats share facts, failed attempts and blockers in
+  `.nova/context/project`; goals, decisions and tests stay with the task. When
+  a chat from before v0.6.13 opens again, its facts, failed attempts and
+  blockers are copied there, and the old files are kept as `.md.moved`. The agents
   get four tools to search, read, add to and retire entries. Claude chats and
   their subagents are shown the entries when they start, and new ones from
   other agents after their next tool call; other providers' chats have to read
-  them. Once the chat has
+  them. A start shows at most 6,000 characters: your own entries, then the
+  newest of each kind, blockers and failed attempts first. The rest follows
+  with your next messages. A new goal strikes the agents' goals that are more
+  than 10 minutes older, with the reason; they stay in the file, and your own
+  goals are never struck. Once the chat has
   started a subagent it shows a **Context** tab (`Ctrl+7`), where you read and
   edit the files; lines you change are marked as yours. Nova adds `.nova/` to
   the repository's `.git/info/exclude`, so the files stay out of git.
@@ -452,8 +463,11 @@ rows stay, and so does the thinking orb.
   its model. It starts a new chat with the conversation so far, and a line in
   both chats names the login. When no login has usage left, Nova says so once
   and the chat waits for its reset. By itself, Nova never moves a chat from a
-  subscription to an API key, Bedrock or Vertex, with this switch or the one
-  for other providers; the **Continue on** chips still offer those. Codex says
+  subscription to an API key, Bedrock or Vertex, or to a login it does not know
+  to be signed in, with this switch or the one for other providers. A Claude
+  login whose files do not name a subscription is left out too; the
+  **Continue on** chips still offer those. A chat you stop or move yourself is
+  not moved again for the same limit. Codex says
   exactly when a limit is reached; for the other CLIs Nova reads it from the
   error message, and assumes an hour when no reset time is given.
 - Settings > Behaviour > **Continue a chat when its usage limit resets** (off
@@ -1480,6 +1494,8 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
   **Reopen**, brings it back. The coordinator can resolve threads too.
 - The coordinator and its threads share one memory for the project, in
   `.nova/context/project`, whether or not shared memory is on for other chats.
+  With it on, the project's other chats share its facts, failed attempts and
+  blockers.
 - When the coordinator resolves a thread, Nova asks it to retire entries that
   are outdated and, once no thread is working, to save what later sessions need
   where your own instructions keep long-term notes. **Resolve** on the Threads

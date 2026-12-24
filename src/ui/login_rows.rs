@@ -113,6 +113,9 @@ impl Shell {
             ui.describe(key, Role::Button, format!("Sign in to {}", line.name), chip.intersect(&view));
             ui.access[node + 1].value = Some(line.chip.to_lowercase()).filter(|c| c != "sign in").map(|c| if c == "signed in" { c } else { format!("signed in, {c}") });
         }
+        if hit && on_cross && confirm && ui.input.double {
+            return Did::Nothing;
+        }
         if hit && on_cross && confirm {
             self.removing = None;
             return Did::Remove;

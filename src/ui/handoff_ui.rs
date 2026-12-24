@@ -51,8 +51,26 @@ impl Shell {
         }
     }
 
-    pub fn look_at_logins(&mut self) {
-        *self.login_states.lock().unwrap() = crate::accounts::states();
+    pub fn look_at_logins(&self, done: impl FnOnce() + Send + 'static) {
+        let states = self.login_states.clone();
+        std::thread::spawn(move || {
+            let found = crate::accounts::states();
+            *states.lock().unwrap() = found;
+            done();
+        });
+    }
+
+    pub fn settle_logins(&mut self) -> Option<String> {
+        let gone = self.config.settle_logins(|n| !crate::accounts::gone(n));
+        if gone.is_empty() {
+            return None;
+        }
+        self.config.save();
+        self.check_cli();
+        let said = |(p, name): &(String, String)| format!("The login {name} is gone, so new {} chats use {}", login_rows::provider_name(p), crate::accounts::main_name(p));
+        let said = gone.iter().map(said).collect::<Vec<_>>().join(". ");
+        (self.notice_ok, self.notice, self.accounts.0) = (false, Some(said.clone()), true);
+        Some(said)
     }
 
     pub(super) fn login_state(&self, key: &str) -> Option<crate::accounts::State> {
@@ -77,7 +95,7 @@ impl Shell {
     }
 
     pub(super) fn locked_for(&self, target: Option<&Agent>, model: &str) -> Option<String> {
-        let own = target.and_then(|a| self.saved_logins().remove(&a.id));
+        let own = target.map(|a| self.saved_logins().remove(&a.id).unwrap_or_else(|| handoff::key(&a.model, None)));
         self.locked_on(own.as_deref(), model)
     }
 
@@ -112,7 +130,7 @@ impl Shell {
         let claude = p == handoff::CLAUDE;
         let signed = match name {
             _ if claude && key == self.default_key(p) => !store.signed_out,
-            None => claude || self.signed_in(p),
+            None => claude || self.login_state(key).map_or_else(|| self.signed_in(p), |s| s.signed),
             Some(_) => self.login_state(key).is_none_or(|s| s.signed),
         };
         let full = match claude {
@@ -140,8 +158,9 @@ impl Shell {
     pub fn moves_to(&mut self, store: &Store, a: &Agent, now: u64) -> Option<(String, Dest)> {
         let own = self.own_key(store, a);
         let mut all = self.continue_on(store, a, now);
-        let pays = |k: &str| self.login_state(k).map_or(k.contains('/'), |s| s.pays);
-        all.retain(|(k, _)| handoff::by_itself(&own, k, pays));
+        let pays = |k: &str| self.login_state(k).map_or(self.repos.demo.is_some().then(|| k.contains('/')), |s| s.pays);
+        let signed = |k: &str| self.repos.demo.is_some() || self.login_state(k).is_some_and(|s| s.signed);
+        all.retain(|(k, _)| signed(k) && handoff::by_itself(&own, k, pays));
         let same = all.iter().position(|(k, _)| self.config.switch_login && handoff::split(k).0 == handoff::split(&own).0);
         let at = same.or((self.config.switch_on_limit && !all.is_empty()).then_some(0))?;
         Some(all.swap_remove(at))
