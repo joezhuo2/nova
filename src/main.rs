@@ -579,10 +579,8 @@ impl State {
             Some(false) => c.as_thread(true),
             None => {}
         }
-        if let Some(key) = self.store.logins.get(id) {
-            let (provider, name) = accounts::split(key);
-            c.use_login(provider, name);
-        }
+        let model = self.store.get(id).map_or("", |a| a.model.as_str());
+        c.stay_on(self.store.logins.get(id).map(String::as_str), model, accounts::exists);
         c
     }
 
@@ -679,14 +677,18 @@ impl State {
         let a = self.store.get(id).filter(|_| !text.is_empty())?;
         let said: Vec<(bool, &str)> = a.messages.iter().filter(|m| !m.thinking && m.text != skip && !m.text.starts_with(agents::handoff::MOVED)).map(|m| (m.user, m.text.as_str())).collect();
         let name = agents::acp::provider(&a.model).map_or("Claude", |p| p.0.name);
-        let (prompt, title) = (agents::handoff::carried(&a.title, name, &said, text), a.title.clone());
+        let why = match a.limited_until.filter(|u| *u > context::now()) {
+            Some(until) => format!("stopped because {}", agents::handoff::stopped(&self.shell.own_key(&self.store, a), until)),
+            None => format!("{name} could not resume"),
+        };
+        let (prompt, title) = (agents::handoff::carried(&a.title, name, &why, &said, text), agents::handoff::titled(&a.title));
         let config = self.handoff_config(a, to);
         self.rejoin(id, self.store.called.contains_key(id));
         let new = self.launch_as(config, &prompt, true);
         self.joining = None;
         let new = new?;
         self.relink(id, &new);
-        self.store.apply(&new, AgentEvent::Title(format!("Handoff: {title}").chars().take(60).collect()));
+        self.store.apply(&new, AgentEvent::Title(title));
         self.scene.sync(&self.store);
         self.shell.follow(&mut self.ui, id, &new);
         Some(new)
@@ -2063,7 +2065,9 @@ impl State {
         }
     }
 
-    fn launch_as(&mut self, c: Config, prompt: &str, tools: bool) -> Option<String> {
+    fn launch_as(&mut self, mut c: Config, prompt: &str, tools: bool) -> Option<String> {
+        self.settle_logins();
+        c.settle_logins(accounts::exists);
         let folder = match c.folder.clone().map_or_else(config::scratch_dir, Ok) {
             Ok(folder) => folder,
             Err(e) => {
@@ -2469,6 +2473,10 @@ impl State {
                     ui::bar::set_models(self.shell.config.picks());
                 }
                 self.learn_commands(folder, line.as_ref().and_then(agents::parse::commands).unwrap_or_default());
+                continue;
+            }
+            if line.as_ref().is_some_and(|l| l["type"] == "nova_logins") {
+                self.move_on(&id);
                 continue;
             }
             if let Some(models) = line.as_ref().filter(|l| l["type"] == "nova_models").and_then(|l| l["models"].as_array()) {
@@ -3143,6 +3151,12 @@ impl State {
         }
     }
 
+    fn settle_logins(&mut self) {
+        if let Some(said) = self.shell.settle_logins() {
+            _ = self.notify(toast::note(toast::Kind::Asked, "Login not found", &said));
+        }
+    }
+
     fn sign_in(&mut self, id: &str, login: Option<String>) {
         if self.demo {
             return (self.shell.notice_ok, self.shell.notice) = (true, Some("The demo opens no sign-in".into()));
@@ -3334,6 +3348,19 @@ impl State {
     }
 
     fn on_limit(&mut self, id: &str) {
+        let limited = self.store.get(id).is_some_and(|a| a.parent.is_none() && a.limited_until.is_some_and(|u| u > context::now()));
+        if self.demo {
+            self.move_on(id);
+        } else if limited && (self.shell.config.switch_login || self.shell.config.switch_on_limit) {
+            let (tx, proxy, id) = (self.lines.0.clone(), self.proxy.clone(), id.to_string());
+            self.shell.look_at_logins(move || {
+                let _ = tx.send((id, Some(serde_json::json!({"type": "nova_logins"}))));
+                let _ = proxy.send_event(UserEvent::Lines);
+            });
+        }
+    }
+
+    fn move_on(&mut self, id: &str) {
         let now = context::now();
         let Some(a) = self.store.get(id).filter(|a| a.parent.is_none() && !a.busy() && a.pending_permission.is_none()).cloned() else { return };
         let Some(until) = a.limited_until.filter(|u| *u > now) else { return };
@@ -3341,11 +3368,8 @@ impl State {
         if !(logins || providers) || !self.shell.handoffs.first(id, until) {
             return;
         }
-        if !self.demo {
-            self.shell.look_at_logins();
-        }
         let own = self.shell.own_key(&self.store, &a);
-        let why = format!("{} {}", agents::handoff::login_label(&own), if until == u64::MAX { "reached the spend cap" } else { "reached its usage limit" });
+        let why = agents::handoff::stopped(&own, until);
         let said = match self.shell.moves_to(&self.store, &a, now) {
             None if !providers && !self.shell.has_spare(&own) => return,
             None => format!("{why} and no other {} has usage left, so this chat waits for the limit to reset", if providers { "provider".into() } else { format!("{} login", ui::bar::provider_name(accounts::split(&own).0)) }),
@@ -3390,7 +3414,7 @@ impl State {
                 let Some(new) = new else { return };
                 self.relink(id, &new);
                 self.took_over(id, &new);
-                self.store.apply(&new, AgentEvent::Title(format!("Handoff: {title}").chars().take(60).collect()));
+                self.store.apply(&new, AgentEvent::Title(agents::handoff::titled(&title)));
                 self.scene.sync(&self.store);
                 self.shell.open_aimed(&mut self.ui, new);
             }
@@ -4230,6 +4254,9 @@ impl ApplicationHandler<UserEvent> for App {
                 });
                 s.restoring = Some(rx);
             }
+            if !s.demo {
+                s.settle_logins();
+            }
             for p in agents::acp::PROVIDERS.iter().filter(|p| !s.demo && s.shell.config.providers.iter().any(|x| x == p.id)) {
                 s.discover(p, s.shell.config.login_of(p.id).map(String::from));
             }
@@ -4307,6 +4334,7 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     s.apply_settings();
                     s.shell.stale_accounts();
+                    s.settle_logins();
                 } else {
                     s.shell.stop_dictation();
                     s.shell.unpeek();
