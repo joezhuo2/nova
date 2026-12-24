@@ -505,7 +505,9 @@ pub fn ci_label(ci: crate::agents::git::Ci, asking: bool) -> Part {
     (text.into(), if asking { DIM } else { tone })
 }
 
-pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Option<crate::agents::git::Ci>, open: [bool; 2], left: Option<(u64, u64)>, spare: f32) -> (f32, [Rect; 2]) {
+const COST_TIP: &str = "An estimate at API prices for this chat and its subagents, not what a subscription is charged";
+
+pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Option<crate::agents::git::Ci>, open: [bool; 2], left: Option<(u64, u64)>, cost: Option<f64>, spare: f32) -> (f32, [Rect; 2]) {
     let size = ui.px(12.0);
     let trouble = match (&a.retry, a.limited_until) {
         (_, Some(u64::MAX)) => Some(("Reached the spend cap".to_string(), RED)),
@@ -522,8 +524,10 @@ pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Optio
     }
     let estimate = left.map(|(secs, at)| (format!("~{} left", remaining(secs)), format!("Updated {} ago", ago(now.saturating_sub(at)))));
     let beside = |parts: &[Part]| parts.iter().position(|p| p.0.starts_with(CLOCK)).or_else(|| parts.iter().position(|p| p.0.starts_with(METER)).map(|i| i + 1)).map_or(0, |i| i + 1);
-    let build = |nums: [f64; 6], full: bool, calls: bool, timed: bool| {
+    let price = cost.map(crate::cost::words);
+    let build = |nums: [f64; 6], full: bool, calls: bool, timed: bool, priced: bool| {
         let mut parts = stat_parts(a, nums, full, calls, now, ci);
+        parts.splice(2..2, price.clone().filter(|_| priced).map(|p| (p, DIM)));
         if let Some((said, _)) = estimate.as_ref().filter(|_| timed) {
             parts.insert(beside(&parts), (said.clone(), DIM));
         }
@@ -533,12 +537,13 @@ pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Optio
     };
     let (mut full, mut calls) = (true, true);
     for narrower in [(false, true), (false, false)] {
-        if spaced_width(ui, &build(goal, full, calls, false), size, STAT_GAP) > row.w {
+        if spaced_width(ui, &build(goal, full, calls, false, true), size, STAT_GAP) > row.w {
             (full, calls) = narrower;
         }
     }
-    let timed = estimate.is_some() && spaced_width(ui, &build(goal, full, calls, true), size, STAT_GAP) + spare <= row.w;
-    let mut parts = build(nums, full, calls, timed);
+    let priced = price.is_some() && spaced_width(ui, &build(goal, full, calls, false, true), size, STAT_GAP) + spare <= row.w;
+    let timed = estimate.is_some() && spaced_width(ui, &build(goal, full, calls, true, priced), size, STAT_GAP) + spare <= row.w;
+    let mut parts = build(nums, full, calls, timed, priced);
     let at = parts.iter().position(|p| p.0.starts_with(METER)).unwrap_or(0);
     let space = ui.measure("a a", size, Font::Text) - ui.measure("aa", size, Font::Text);
     let x = row.x + if at > 0 { spaced_width(ui, &parts[..at], size, STAT_GAP) + space * STAT_GAP } else { 0.0 };
@@ -559,12 +564,17 @@ pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Optio
     if ring.w > wide {
         ui.arc(Vec2::new(x + wide * 0.5, row.y + row.h * 0.5), wide * 0.5, ui.px(2.0), nums[0] as f32 / 100.0, linear(tone), super::RING_TRACK, None);
     }
-    ui.describe("stats", accesskit::Role::Label, join(&build(goal, full, calls, timed)), row);
+    ui.describe("stats", accesskit::Role::Label, join(&build(goal, full, calls, timed, priced)), row);
     let place = |ui: &mut Ui, i: usize| Rect { x: row.x + spaced_width(ui, &parts[..i], size, STAT_GAP) + space * STAT_GAP, w: spaced_width(ui, &parts[i..=i], size, STAT_GAP), ..row };
     if let Some(i) = parts.iter().position(|p| p.0.starts_with(REPAIR)).filter(|_| a.steps_total > 0) {
         let (at, table) = (place(ui, i), tool_table(a));
         ui.hint(at, &table);
         ui.describe("tool-counts", accesskit::Role::Label, format!("Tool calls: {}", table.replace('\t', " ").replace('\n', ", ")), at);
+    }
+    if let Some(i) = price.as_ref().filter(|_| priced).and_then(|p| parts.iter().position(|x| x.0 == *p)) {
+        let at = place(ui, i);
+        ui.hint(at, COST_TIP);
+        ui.describe("cost", accesskit::Role::Label, format!("{}. {COST_TIP}", parts[i].0), at);
     }
     if let Some((said, when)) = estimate.as_ref().filter(|_| timed) {
         let at = place(ui, beside(&parts));
@@ -572,7 +582,7 @@ pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Optio
         ui.describe("time-left", accesskit::Role::Label, format!("{said}. {when}"), at);
     }
     spaced(ui, &parts, Vec2::new(row.x, row.y + ((row.h - (size * LINE).round()) * 0.5).round()), size, row, STAT_GAP);
-    (spaced_width(ui, &build(goal, full, calls, timed), size, STAT_GAP), [ring, changes])
+    (spaced_width(ui, &build(goal, full, calls, timed, priced), size, STAT_GAP), [ring, changes])
 }
 
 fn state_parts(a: &Agent, tone: [u8; 4], pct: f32, tokens: u64) -> Vec<Part> {
@@ -2123,7 +2133,7 @@ mod tests {
         let a = store.get("a").unwrap();
         assert_eq!(tool_table(a), "Bash\t3\ntime_left (nova)\t2\nRead\t1");
         let mut ui = ui_at(Vec2::ZERO, false);
-        stats(&mut ui, a, &Touched::of(a), Rect::new(0.0, 0.0, 900.0, 20.0), 0, None, [false; 2], None, 0.0);
+        stats(&mut ui, a, &Touched::of(a), Rect::new(0.0, 0.0, 900.0, 20.0), 0, None, [false; 2], None, None, 0.0);
         assert_eq!(ui.access.iter().find(|n| n.key == "tool-counts").unwrap().label, "Tool calls: Bash 3, time_left (nova) 2, Read 1");
         let many = agent((0..15).flat_map(|i| calls(&format!("T{i:02}"), 1)).collect());
         let table = tool_table(many.get("a").unwrap());
@@ -2135,14 +2145,14 @@ mod tests {
         let store = agent(vec![AgentEvent::Status(Status::Working), AgentEvent::Retry { attempt: 1, max: 10, at: 105, error: "server_error".into() }]);
         let said = |now| {
             let mut ui = ui_at(Vec2::ZERO, false);
-            stats(&mut ui, store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), Rect::new(0.0, 0.0, 900.0, 20.0), now, None, [false; 2], None, 0.0);
+            stats(&mut ui, store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), Rect::new(0.0, 0.0, 900.0, 20.0), now, None, [false; 2], None, None, 0.0);
             ui.access.iter().find(|n| n.key == "stats").unwrap().label.clone()
         };
         assert!(said(100).starts_with("API error, retry 1 of 10 in 5s"));
         let timed = |w: f32, left: Option<(u64, u64)>, spare: f32| {
             let mut ui = ui_at(Vec2::ZERO, false);
             let a = store.get("a").unwrap();
-            let used = stats(&mut ui, a, &Touched::of(a), Rect::new(0.0, 0.0, w, 20.0), 5000, None, [false; 2], left, spare).0;
+            let used = stats(&mut ui, a, &Touched::of(a), Rect::new(0.0, 0.0, w, 20.0), 5000, None, [false; 2], left, None, spare).0;
             let label = |key: &str| ui.access.iter().find(|n| n.key == key).map(|n| (n.label.clone(), n.rect));
             (used, label("stats").unwrap().0, label("time-left"))
         };
@@ -2155,6 +2165,16 @@ mod tests {
         for (w, spare) in [(plain.ceil(), 0.0), (wide - 1.0, 0.0), (wide + 10.0, 60.0)] {
             assert_eq!(timed(w, Some((1500, 4820)), spare).1, line, "at {w} the estimate gives way and the rest stays as it was");
         }
+        let priced = |w: f32| {
+            let mut ui = ui_at(Vec2::ZERO, false);
+            let a = store.get("a").unwrap();
+            let used = stats(&mut ui, a, &Touched::of(a), Rect::new(0.0, 0.0, w, 20.0), 5000, None, [false; 2], None, Some(0.42), 0.0).0;
+            let label = |key: &str| ui.access.iter().find(|n| n.key == key).map(|n| n.label.clone());
+            (used, label("stats").unwrap(), label("cost"))
+        };
+        let (used, stats_line, tip) = priced(900.0);
+        assert!(used > plain && stats_line.contains("~$0.42") && tip.unwrap().starts_with("~$0.42. An estimate at API prices"));
+        assert!(!priced(60.0).1.contains('$') && priced(60.0).2.is_none(), "a narrow row leaves it out");
         assert!(!said(105).contains("retry") && !said(160).contains("retry"), "once the retry is sent the agent is just working");
     }
 

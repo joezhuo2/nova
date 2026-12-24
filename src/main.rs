@@ -8,6 +8,7 @@ mod calls;
 mod computer;
 mod config;
 mod context;
+mod cost;
 mod crash;
 mod devices;
 mod dispatch;
@@ -1598,7 +1599,7 @@ impl State {
             }
             TrayEvent::FrameRate | TrayEvent::StarDensity | TrayEvent::Theme | TrayEvent::Zoom | TrayEvent::Quick => {}
             TrayEvent::Downloaded { ok: false, manual: true } => self.toast(&toast::note(toast::Kind::Asked, "Update failed", "The download did not finish. Try again from the More menu.")),
-            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::BendSpace | TrayEvent::BendStrands | TrayEvent::OpenOnSend | TrayEvent::LinksInPreview | TrayEvent::BlinkingStars | TrayEvent::Console | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::ToolsInMessages | TrayEvent::ExpandSteps | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::AlertSubagents | TrayEvent::AlertScripted | TrayEvent::AlertPermission | TrayEvent::AlertQuestion | TrayEvent::AlertPlan | TrayEvent::AlertFinished | TrayEvent::AlertFailed | TrayEvent::AlertLimit | TrayEvent::AlertUpdates | TrayEvent::AlertRunning | TrayEvent::QuietHours | TrayEvent::Notifications => {
+            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::BendSpace | TrayEvent::BendStrands | TrayEvent::OpenOnSend | TrayEvent::LinksInPreview | TrayEvent::BlinkingStars | TrayEvent::Console | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::ToolsInMessages | TrayEvent::ExpandSteps | TrayEvent::CostEstimate | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::AlertSubagents | TrayEvent::AlertScripted | TrayEvent::AlertPermission | TrayEvent::AlertQuestion | TrayEvent::AlertPlan | TrayEvent::AlertFinished | TrayEvent::AlertFailed | TrayEvent::AlertLimit | TrayEvent::AlertUpdates | TrayEvent::AlertRunning | TrayEvent::QuietHours | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
@@ -1608,6 +1609,7 @@ impl State {
                     TrayEvent::VimKeys => c.vim ^= true,
                     TrayEvent::ToolsInMessages => c.tools_in_messages ^= true,
                     TrayEvent::ExpandSteps => c.expand_steps ^= true,
+                    TrayEvent::CostEstimate => c.cost_estimate ^= true,
                     TrayEvent::KeepAwake => c.keep_awake ^= true,
                     TrayEvent::QuietFullscreen => c.quiet_fullscreen ^= true,
                     TrayEvent::AlertSubagents => c.alert_subagents ^= true,
@@ -4113,6 +4115,8 @@ impl ApplicationHandler<UserEvent> for App {
         shell.system_light = window.theme() == Some(Theme::Light);
         shell.lit = shell.config.light(shell.system_light);
         let proxy = self.proxy.clone();
+        let lines = self.proxy.clone();
+        shell.costs.wake = Some(std::sync::Arc::new(move || _ = lines.send_event(UserEvent::Lines)));
         shell.previews.attach(&window, move || _ = proxy.send_event(UserEvent::Lines));
         shell.previews.phones.on = cfg!(target_os = "macos") && !self.args.demo;
         if self.args.demo {

@@ -191,7 +191,7 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 38] = [
+const TOGGLES: [(&str, TrayEvent); 39] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -224,6 +224,7 @@ const TOGGLES: [(&str, TrayEvent); 38] = [
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Tool calls in the Messages tab", TrayEvent::ToolsInMessages),
     ("Expand thoughts, tool calls and hook notes", TrayEvent::ExpandSteps),
+    ("Cost estimate", TrayEvent::CostEstimate),
     ("Open a new chat's card when you send it", TrayEvent::OpenOnSend),
     ("Open web links in Nova's preview", TrayEvent::LinksInPreview),
     ("Keep the PC awake while agents work", TrayEvent::KeepAwake),
@@ -233,7 +234,7 @@ const TOGGLES: [(&str, TrayEvent); 38] = [
 ];
 // no Launch at login: it starts Nova in the tray, which only Windows has
 #[cfg(unix)]
-const TOGGLES: [(&str, TrayEvent); 33] = [
+const TOGGLES: [(&str, TrayEvent); 34] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -262,6 +263,7 @@ const TOGGLES: [(&str, TrayEvent); 33] = [
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Tool calls in the Messages tab", TrayEvent::ToolsInMessages),
     ("Expand thoughts, tool calls and hook notes", TrayEvent::ExpandSteps),
+    ("Cost estimate", TrayEvent::CostEstimate),
     ("Open a new chat's card when you send it", TrayEvent::OpenOnSend),
     ("Keep the computer awake while agents work", TrayEvent::KeepAwake),
     ("Console layout", TrayEvent::Console),
@@ -892,6 +894,7 @@ pub struct Shell {
     memory: crate::memory::Shared,
     memory_at: f32,
     transcript_paths: Cache<String, Option<PathBuf>>,
+    pub costs: crate::cost::Costs,
     planning: Option<(String, String, std::sync::mpsc::Receiver<Option<crate::agents::undo::Plan>>)>,
     undoing: Option<(String, PathBuf, Vec<String>, bool, std::sync::mpsc::Receiver<Undone>)>,
     pub pilot: crate::pr::Pilot,
@@ -2341,6 +2344,7 @@ impl Shell {
             memory: Arc::default(),
             memory_at: 0.0,
             transcript_paths: Cache::default(),
+            costs: Default::default(),
             planning: None,
             undoing: None,
             pilot: crate::pr::Pilot::default(),
@@ -4995,6 +4999,15 @@ impl Shell {
             self.config.save();
             self.removed(format!("Removed the schedule: {}", inspect::short(&s.prompt.replace('\n', " "), 40)), Undo::Schedule(i, s));
         }
+    }
+
+    fn cost(&mut self, store: &Store, a: &Agent) -> Option<f64> {
+        let provider = crate::agents::acp::provider(&a.model).map(|p| p.0.id);
+        if !self.config.cost_estimate || a.parent.is_some() || provider.is_some_and(|p| p != "codex") || crate::remote::split(&a.folder).is_some() {
+            return None;
+        }
+        let tokens = store.agents.iter().filter(|x| x.id == a.id || x.parent.as_ref() == Some(&a.id)).map(|x| x.tokens).sum();
+        self.costs.of(&a.id, provider.is_some(), (tokens, a.busy()), &self.roots)
     }
 
     fn refresh_providers(&mut self, ui: &Ui) {
@@ -8021,7 +8034,8 @@ impl Shell {
             if folded {
                 let at = title.x + ui.measure(&shown, big, Font::Title) + ui.px(S16);
                 let room = Rect { x: at, w: (title.x + title.w - at).max(0.0), ..row };
-                let (_, [ring, changes]) = inspect::stats(ui, a, &touched, room, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)], v.store.left(&a.id), 0.0);
+                let cost = self.cost(v.store, a);
+                let (_, [ring, changes]) = inspect::stats(ui, a, &touched, room, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)], v.store.left(&a.id), cost, 0.0);
                 p.ring = ring;
                 action = self.context_ring(ui, a, ring).or(action);
                 self.changed_files(ui, a, &touched, changes);
@@ -8506,7 +8520,8 @@ impl Shell {
             let used = if folded {
                 0.0
             } else {
-                let (w, [ring, changes]) = inspect::stats(ui, a, &touched, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)], v.store.left(&a.id), if line.is_some() { ui.px(78.0) } else { 0.0 });
+                let cost = self.cost(v.store, a);
+                let (w, [ring, changes]) = inspect::stats(ui, a, &touched, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)], v.store.left(&a.id), cost, if line.is_some() { ui.px(78.0) } else { 0.0 });
                 action = self.context_ring(ui, a, ring).or(action);
                 self.changed_files(ui, a, &touched, changes);
                 w + ui.px(S16)
@@ -9403,6 +9418,7 @@ impl Shell {
             TrayEvent::VimKeys => c.vim,
             TrayEvent::ToolsInMessages => c.tools_in_messages,
             TrayEvent::ExpandSteps => c.expand_steps,
+            TrayEvent::CostEstimate => c.cost_estimate,
             TrayEvent::KeepAwake => c.keep_awake,
             TrayEvent::QuietFullscreen => c.quiet_fullscreen,
             TrayEvent::AlertSubagents => c.alert_subagents,
@@ -9489,7 +9505,7 @@ impl Shell {
         let scene = [TrayEvent::Console, TrayEvent::Theme, TrayEvent::Zoom, TrayEvent::ReduceMotion, TrayEvent::FrameRate, TrayEvent::HoverTips, TrayEvent::EmptyHint, TrayEvent::CursorTrail, TrayEvent::BendSpace, TrayEvent::BendStrands, TrayEvent::BlinkingStars, TrayEvent::StarDensity].map(toggle_at);
         let visual: Vec<usize> = scene.into_iter().chain(fade_row..=step_row).chain(colors..launch).collect();
         let alerts: Vec<usize> = TOGGLES.iter().filter(|t| alert_row(t.1)).map(|t| toggle_at(t.1)).collect();
-        let chat = [TrayEvent::ExpandSteps].map(toggle_at);
+        let chat = [TrayEvent::ExpandSteps, TrayEvent::CostEstimate].map(toggle_at);
         let general = (HOTKEYS.len() + 1..voice_row).filter(|i| !bar_rows.contains(i) && !visual.contains(i) && !alerts.contains(i) && !chat.contains(i)).collect();
         let (pulls, folders, standards) = (launch + MERGE_ROW - 3, launch + LAUNCH.len(), limits + 6 + away.len());
         let agents = (launch..pulls).chain(folders..standards).collect();
@@ -13960,9 +13976,9 @@ mod tests {
         assert!(!shell.config.artifacts && click(&mut ui, &mut shell, "launch:16").is_none() && shell.config.artifacts, "Claude Artifacts, off until switched on");
         assert!(!shell.config.share && click(&mut ui, &mut shell, "launch:13").is_none() && shell.config.share, "sharing with every CLI, off until switched on");
         assert!(!shell.config.continue_on_reset && click(&mut ui, &mut shell, "launch:14").is_none() && shell.config.continue_on_reset, "carrying on after a limit resets, off until switched on");
-        assert!(!shell.config.computer && click(&mut ui, &mut shell, "launch:17").is_none() && shell.config.computer, "computer use, off until switched on");
         shell.panels.last_mut().unwrap().scroll.target = 260.0;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert!(!shell.config.computer && click(&mut ui, &mut shell, "launch:17").is_none() && shell.config.computer, "computer use, off until switched on");
         assert!(!shell.config.timeline && click(&mut ui, &mut shell, "launch:18").is_none() && shell.config.timeline, "the plan timeline, off until switched on");
         assert!(!shell.config.estimates && click(&mut ui, &mut shell, "launch:19").is_none() && shell.config.estimates, "time estimates, off until switched on");
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);

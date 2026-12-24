@@ -121,6 +121,8 @@
   fingerprints, not the contents of a server's settings.
 - Continuing a chat on another provider sends that chat's messages to the
   provider you pick, or to the next one in your list when the switch is on.
+- The cost estimate, off by default, reads the open chat's own session files on
+  this computer and uses a price list built into Nova. It sends nothing.
 - Usage history reads the session files of the other provider CLIs on this
   PC and sends nothing.
 - The System card reads this computer's load and, for every running process,

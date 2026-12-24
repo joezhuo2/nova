@@ -1132,6 +1132,12 @@ rows stay, and so does the thinking orb.
     Off folds everything between two messages into one row, such as "2
     thoughts, 5 tool calls", in every chat at once. A row you open or close
     yourself stays that way. Requests that wait for you are never folded.
+  - **Cost estimate** (Behaviour, off by default) shows what a Claude or Codex
+    chat would cost at API prices, like ~$0.42, after its token count. It counts
+    input, output, cache reads and cache writes by model, subagents included,
+    from the whole transcript, so a resumed chat keeps its total. It is not what
+    a subscription is charged. A chat that used a model without a known price
+    shows no number.
 - **Voice** (Windows only), the last section, for dictation and voice chat.
   **Microphone** is the system default or one you pick; if that one is not
   connected, Nova says so and listens to the default. **Pause that ends a

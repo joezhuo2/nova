@@ -46,6 +46,7 @@ pub enum TrayEvent {
     VimKeys,
     ToolsInMessages,
     ExpandSteps,
+    CostEstimate,
     KeepAwake,
     #[cfg_attr(unix, allow(dead_code))]
     QuietFullscreen,
