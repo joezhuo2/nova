@@ -83,6 +83,8 @@ mod system_card;
 mod cloud_card;
 #[path = "source_card.rs"]
 pub mod source_card;
+#[path = "issue_card.rs"]
+mod issue_card;
 #[path = "review_card.rs"]
 mod review_card;
 #[path = "worktrees_card.rs"]
@@ -1164,6 +1166,7 @@ struct Panel {
     cloud: bool,
     source: bool,
     pull: bool,
+    issue: bool,
     worktrees: bool,
     parked: Vec<Panel>,
     rail: Rubber,
@@ -1231,6 +1234,7 @@ impl Panel {
             (self.notes, "notes"),
             (self.dashboard, "dashboard"),
             (self.pull, "pull"),
+            (self.issue, "issue"),
         ];
         kinds.into_iter().find(|k| k.0).map_or("", |k| k.1)
     }
@@ -1249,7 +1253,7 @@ impl Panel {
     }
 
     fn sized(&self) -> bool {
-        self.settings || self.notes || self.dashboard || self.pull || self.group().is_some()
+        self.settings || self.notes || self.dashboard || self.pull || self.issue || self.group().is_some()
     }
 
     fn same(&self, new: &Panel) -> bool {
@@ -2507,6 +2511,7 @@ impl Shell {
                 Some(p) if p.settings && p.finding => "settings-search".into(),
                 Some(p) if self.library.typing && p.group().is_some_and(|g| g.0 == library_card::LIBRARY) => "library-search".into(),
                 Some(p) if p.notes && p.finding => "notes-search".into(),
+                Some(p) if p.issue => self.code.issue.focus_key().into(),
                 Some(p) if p.pull && self.code.review.typing_key().is_some() => self.code.review.typing_key().unwrap_or_default().into(),
                 Some(p) if p.settings => item_key(self.row.unwrap_or(0), self.color_rows().len()),
                 Some(p) if p.claude && p.adding.is_some() => "claude-field".into(),
@@ -3191,7 +3196,7 @@ impl Shell {
                 }
                 let new = self.seat(ui, text, new);
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
-                let grow = if new.sized() { let [w, h] = if new.dashboard { [COLUMN, WIDE_CARD[1]] } else if new.pull { review_card::SIZE } else { WIDE_CARD }; Vec2::new(ui.px(w - 640.0), ui.px(h - 240.0)) } else if new.card() { Vec2::new(-ui.px(160.0), f32::INFINITY) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
+                let grow = if new.sized() { let [w, h] = if new.dashboard { [COLUMN, WIDE_CARD[1]] } else if new.pull { review_card::SIZE } else if new.issue { issue_card::SIZE } else { WIDE_CARD }; Vec2::new(ui.px(w - 640.0), ui.px(h - 240.0)) } else if new.card() { Vec2::new(-ui.px(160.0), f32::INFINITY) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
                 self.panels.push(Panel { dock_t: self.console_t.round(), expanded: new.expanded || new.card(), grow, offset: Vec2::splat(ui.px(28.0) * stacked), rail: Rubber::new(group.map_or(0, |g| g.1) as f32), from, ..new });
             }
         }
@@ -3999,6 +4004,7 @@ impl Shell {
 
     pub fn save_drafts(&mut self, ui: &Ui) {
         self.code.review.flush(ui, self.repos.demo.is_some());
+        self.code.issue.flush(ui, self.repos.demo.is_some());
         let Some(file) = self.drafts_file.clone() else { return };
         if let Some(job) = self.drafts_job.take() {
             _ = job.join();
@@ -4144,6 +4150,7 @@ impl Shell {
         self.serve_projects();
         self.note_code(ui.time, v.store);
         self.tend_pull(ui);
+        self.tend_issue(ui);
         let news = self.dispatch.iter().find_map(|d| {
             let mut d = crate::dispatch::lock(d);
             d.news.take().map(|n| (n, d.url.clone().filter(|_| d.up())))
@@ -6794,6 +6801,7 @@ impl Shell {
             ("update", _) => return Some(Action::Tray(TrayEvent::Update)),
             ("feedback", _) => self.feedback(ui, ""),
             ("report", _) => self.report(ui, ""),
+            ("issue", _) => self.open_issue(ui, "", folder),
             ("about", _) => self.toggle_about(ui),
             _ => {}
         }
@@ -6820,7 +6828,7 @@ impl Shell {
     }
 
     fn commands(&mut self, ui: &Ui, v: &View, tasks: usize, card: &[(String, &'static str)], chat: bool, query: &str) -> Vec<Command> {
-        let more: Vec<(String, &'static str)> = self.more_items(tasks).into_iter().chain(self.tab_items(tasks)).collect();
+        let more: Vec<(String, &'static str)> = self.more_items(tasks).into_iter().chain(self.tab_items(tasks)).chain([(format!("{FEEDBACK} New issue\tWrite a GitHub issue for one of your projects"), "issue")]).collect();
         let taken: Vec<&str> = more.iter().chain(card).map(|m| m.1).collect();
         let hotkey = |id: &str| HOTKEYS.iter().find(|h| h.0 == id).map_or(String::new(), |h| self.config.key(h.0).to_string());
         let trim = |text: &str, key: &str| text.strip_suffix(&format!(" · {key}")).filter(|_| !key.is_empty()).unwrap_or(text).to_string();
@@ -8532,6 +8540,7 @@ impl Shell {
                 (_, "dashboard") => (VIEW, "Dashboard", "dashboard", "dashboard-title"),
                 (_, "doctor") => (help::HEALTH, "Doctor", "doctor", "doctor-title"),
                 (_, "report") => (MAX_WARNING, "Report a bug", "report", "report-title"),
+                (_, "issue") => (FEEDBACK, "New issue", "new issue", "issue-head"),
                 (_, "pull") => (HANDOFF, "Pull request", "pull request", "pull-title"),
                 (_, "about") => (help::ABOUT, "About Nova", "about", "about-title"),
                 _ => (help::NOTES, "Release notes", "release notes", "notes-title"),
@@ -8544,7 +8553,7 @@ impl Shell {
             let name = place.as_deref().unwrap_or(name);
             let row = Rect::new(x, rect.y, inner_w, head);
             let pin = self.header_buttons(ui, p, row, focused, "panel", body);
-            let pin = if p.dashboard { self.arrange_chip(ui, p, row, pin) } else if p.pull { self.pull_chips(ui, row, pin) } else { pin };
+            let pin = if p.dashboard { self.arrange_chip(ui, p, row, pin) } else if p.pull { self.pull_chips(ui, row, pin) } else if p.source { self.issue_chip(ui, row, pin) } else { pin };
             ui.text_in(icon, row, small, DIM, Font::Icon, None);
             let title = Rect { x: x + ui.px(S24), w: pin.x - x - ui.px(S32), ..row };
             ui.text_in(name, title, ui.px(14.0), TEXT, Font::Title, Some(title));
@@ -8614,6 +8623,8 @@ impl Shell {
                 self.devices_card(ui, p, area, focused);
             } else if history > 1.0 && p.workflows {
                 self.workflows_card(ui, p, area, focused);
+            } else if history > 1.0 && p.issue {
+                self.issue_card(ui, p, below_line(ui, area), focused);
             } else if history > 1.0 && p.pull {
                 action = self.pull_card(ui, below_line(ui, area), focused);
             } else if history > 1.0 && p.source {
@@ -13799,7 +13810,7 @@ mod tests {
         let url = ui.link.take().unwrap_or_default();
         assert!(url.starts_with("https://github.com/joezhuo2/nova/issues/new?body=") && url.ends_with("&title=Paste%20%26%20crash"), "{url}");
         assert!(!url.contains("Users") && !url.contains("%5C"), "no paths go into the link: {url}");
-        for name in ["doctor", "logout", "release-notes", "feedback", "bug"] {
+        for name in ["doctor", "logout", "release-notes", "feedback", "bug", "issue"] {
             shell.open_prompt(&mut ui, &format!("/{name}"));
             let action = frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
             assert!(matches!(action, Some(Action::Slash(None, ref n, _)) if n == name), "/{name} is Nova's own");

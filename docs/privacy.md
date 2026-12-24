@@ -140,6 +140,9 @@
   you have not sent and your viewed marks stay in `%APPDATA%/nova/reviews.json`.
   Only **Submit review** sends them to GitHub. **Review with an agent** gives the
   pull request's title and description to the model of the new chat.
+- The New issue form reads your repositories' labels, people, milestones and
+  templates through `gh`. Its draft stays in `%APPDATA%/nova/issue.json` until
+  **Create issue** sends it to GitHub.
 - Release notes download Claude Code's public changelog and send nothing about
   you. Feedback only opens a link in your browser; nothing is sent until you
   submit the issue on GitHub.

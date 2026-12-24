@@ -9,6 +9,7 @@ const SYNC_SECS: f32 = 3.0;
 pub struct Code {
     pub pulls: pulls::Hub,
     pub(super) review: review_card::Card,
+    pub(super) issue: issue_card::Card,
     pub(super) trees: worktrees_card::Hub,
     pub(super) sorts: [Sort; 2],
     synced: Option<(f32, usize, u64)>,

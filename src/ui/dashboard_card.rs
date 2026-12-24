@@ -46,6 +46,7 @@ pub(super) enum Go {
     Made(String, Card),
     Link(String),
     Pull(String, u64, PathBuf),
+    Issue,
     Folder(PathBuf),
 }
 
@@ -378,6 +379,7 @@ impl Shell {
             Go::Link(to) if self.repos.demo.is_some() => (self.notice_ok, self.notice) = (true, Some(format!("The demo opens nothing: {to}"))),
             Go::Link(to) => ui.link = Some(to),
             Go::Pull(repo, number, home) => self.open_pull(ui, &repo, number, home),
+            Go::Issue => self.open_issue(ui, "", None),
             Go::Folder(_) if self.repos.demo.is_some() => (self.notice_ok, self.notice) = (true, Some("The demo opens and removes nothing".into())),
             Go::Folder(path) => _ = crate::platform::open(&path),
             Go::Section("updates") => self.open_setup(ui),

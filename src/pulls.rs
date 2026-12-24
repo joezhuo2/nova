@@ -298,7 +298,7 @@ pub fn sync(hub: &Hub, found: Vec<Found>) {
     });
 }
 
-fn origin_of(folder: &Path) -> Option<String> {
+pub fn origin_of(folder: &Path) -> Option<String> {
     origin(&crate::agents::git::output(folder, "git", &["remote", "get-url", "origin"]).ok()?)
 }
 

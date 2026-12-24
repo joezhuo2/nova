@@ -50,6 +50,7 @@ camera to its strand; a message opens at the words you searched for.
 | Pull request: mark the file viewed, comment on its first change | `V`, `C` |
 | Pull request: move the comment's line, or widen it to more lines | `Alt+Up`, `Alt+Down`, with `Shift` to widen |
 | Pull request: add the comment, or submit the review | `Ctrl+Enter` |
+| New issue: next or previous field, create it | `Tab`, `Shift+Tab`, `Ctrl+Enter` |
 | Allow a permission | `Ctrl+Y` while one is asked |
 | Deny a permission | `Ctrl+N` |
 | Stop a working agent | `Ctrl+.` |

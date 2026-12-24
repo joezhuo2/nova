@@ -29,6 +29,7 @@ mod simulator;
 mod sites;
 mod memory;
 mod instructions;
+mod issue;
 mod local;
 mod make;
 mod modes;
@@ -3562,6 +3563,10 @@ impl State {
             "release-notes" => self.shell.open_notes(&mut self.ui),
             "feedback" => self.shell.feedback(&mut self.ui, args),
             "bug" => self.shell.report(&mut self.ui, args),
+            "issue" => {
+                let folder = a.map(|a| a.folder.clone());
+                self.shell.open_issue(&mut self.ui, args, folder);
+            }
             "vim" => {
                 _ = self.tray_event(TrayEvent::VimKeys);
                 let on = self.shell.config.vim;

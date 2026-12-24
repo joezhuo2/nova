@@ -1277,6 +1277,12 @@ rows stay, and so does the thinking orb.
   it sends anything, and your comments move with their lines. **Review with an
   agent** starts a chat with the Review specialization that gives its findings
   there and posts nothing. It needs the GitHub CLI (`gh`), signed in.
+- **New issue** in Source control or the command palette, or `/issue TITLE`,
+  opens a form: repository (your projects, the current one
+  first), title, Markdown description, labels, assignees and milestone. **Template**
+  fills in one of the repository's Markdown templates and keeps text you wrote.
+  Labels, assignees and milestone need the right to sort issues there. The
+  draft stays after a restart until **Create issue** sends it or you clear it.
 - **Worktrees**, a tab of the **Code** card, lists the extra git worktrees of
   your projects and of the folders your chats run in: branch, changes that are
   not committed, last change and the chat that works there. Sort by **Time** or
