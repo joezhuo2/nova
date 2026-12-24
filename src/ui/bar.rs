@@ -3442,7 +3442,7 @@ impl Shell {
         self.focus_on(ui, "", Panel { remotes: true, ..Panel::default() });
     }
 
-    // asks the remote for its claude off the UI thread; the Setup card for it opens if claude is missing or signed out
+    // asks the remote for its claude off the UI thread; the Installation tab for it opens if claude is missing or signed out
     pub fn check_remote(&mut self, folder: PathBuf) {
         let Some(h) = crate::remote::host(&folder) else { return };
         crate::remote::check(self.remote_hubs.entry(h.remote.target().into()).or_default(), folder.clone());
@@ -13986,7 +13986,7 @@ mod tests {
         shell.login_states.lock().unwrap().insert("codex/Work".into(), State { signed: true, pays: false, plan: Some("plus".into()) });
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
         settle(&mut ui, &mut shell);
-        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+5".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);
         settle(&mut ui, &mut shell);
         let value = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).unwrap_or_else(|| panic!("{key} is not on screen")).value.clone();
         let rows = shell.login_rows(1);

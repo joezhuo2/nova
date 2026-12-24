@@ -233,7 +233,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | All tabs and rows | Switches, dropdowns, numbers, hotkey rebinding | `ui/bar.rs` | `fn settings`, `SETTINGS_TABS` |
 | Visual tab | Display, scene and bar (with Blinking stars and Star density), strands, strand colours | `ui/bar.rs`, `scene/scene.wgsl` | `fn setting_rows`; `Config::stars`, `vs_star` |
 | Theme and Zoom rows (Visual, under Layout) | Theme dropdown (Dark, Light, Follow system) and zoom number for Console | `ui/bar.rs`, `config.rs` | `THEME_ROW`, `NUMBERS[7]`, `fn setting_rows`; `THEMES` |
-| Subheadings in every section but Accounts | Small group names above the first row of each group; hidden while searching | `ui/bar.rs` | `fn subheading`, `fn settings` |
+| Subheadings in every section | Small group names above the first row of each group; hidden while searching | `ui/bar.rs` | `fn subheading`, `fn settings` |
 | Section list on the left | One row per section with its icon, closer together in a low window; lines under the header and beside the list | `ui/bar.rs` | `fn rail`, `fn rail_fit`, `fn split_lines`, `SETTINGS_TABS`, `SETTINGS_ICONS` |
 | Settings search, above the rows | Matching rows from every section | `ui/bar.rs` | `fn search_bar`, `fn settings`, `fn setting_words` |
 | Notifications tab | The switch for all notifications, then one per kind (dimmed while the first is off), subagents, agents you did not start, alert sound, full screen and quiet hours | `ui/bar.rs`, `toast.rs`, `config.rs` | `TOGGLES`, `fn alert_row`, `fn alert_kind`; `enum Kind`; `Config::tells` |
