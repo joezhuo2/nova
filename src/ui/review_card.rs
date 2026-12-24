@@ -1022,12 +1022,12 @@ impl Shell {
     fn pull_said(&mut self, p: &Pull, sent: &Sent, error: &Option<String>) -> (String, bool) {
         let c = &mut self.code.review;
         let (n, doubt) = (c.mine().drafts.len(), c.mine().doubt());
-        const FIRST: &str = "The first one may or may not be there: look at the pull request on GitHub, then choose";
+        const FIRST: &str = "The first one may or may not be there: look at the pull request on GitHub, then choose below";
         match (sent, error) {
             (Sent::Failed(e), _) if doubt => (format!("Not sent again. {e}. {FIRST}"), true),
             (Sent::Moved, _) if doubt => (format!("Not sent again: the branch got new commits. {FIRST}"), true),
             (Sent::Failed(e), _) => (format!("Not sent. {e}. Your comments are kept"), true),
-            _ if doubt => (format!("{}, so your review may or may not be there. Look at the pull request on GitHub, then choose", review::SILENT), true),
+            _ if doubt => (format!("{}, so your review may or may not be there. Look at the pull request on GitHub, then choose below", review::SILENT), true),
             (Sent::Moved, _) => ("The branch got new commits after you loaded it. Your comments are kept".into(), true),
             (_, Some(e)) => (e.clone(), true),
             _ if c.warned && c.mine().unsent() => (review::unsaved(STORE).unwrap_or_default(), true),

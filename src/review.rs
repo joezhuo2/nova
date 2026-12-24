@@ -615,10 +615,10 @@ fn saved(path: &Path) -> Result<Option<String>, String> {
     };
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     match copy(path) {
-        Ok(()) => Err(format!("{name} {why}, so Nova starts without your drafts. The old file is kept as {name}.bad")),
+        Ok(()) => Err(format!("{name} {why}. Your old drafts are kept in {name}.bad")),
         Err(_) => {
             HELD.lock().unwrap_or_else(|e| e.into_inner()).push(path.into());
-            Err(format!("{name} {why}, so Nova starts without your drafts and saves nothing over it until it has a copy"))
+            Err(format!("{name} {why}. Nova saves nothing over it until it has a copy"))
         }
     }
 }

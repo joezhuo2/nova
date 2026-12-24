@@ -331,8 +331,8 @@ impl Shell {
         let here = self.code.issue.here.as_deref().and_then(crate::config::folder_name).filter(|_| missing && !demo);
         let doubt = !sending && !form.posted.is_empty();
         let (said, bad) = match (&sent, &error, reason) {
-            (Sent::Failed(e), ..) if doubt => (format!("Not created again. {e}. The first one may or may not be there: look at the repository's issues, then choose"), true),
-            _ if doubt => (format!("{}, so the issue may or may not be there. Look at the repository's issues, then choose", review::SILENT), true),
+            (Sent::Failed(e), ..) if doubt => (format!("Not created again. {e}. The first one may or may not be there: look at the repository's issues first"), true),
+            _ if doubt => (format!("{}, so the issue may or may not be there. Look at the repository's issues first", review::SILENT), true),
             (Sent::Failed(e), ..) => (format!("Not created. {e}. Your text is kept"), true),
             (Sent::Busy, ..) => ("Creating the issue…".into(), false),
             (_, Some(e), _) => (e.clone(), true),
