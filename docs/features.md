@@ -56,6 +56,7 @@ When an agent keeps a todo list (Claude's `TodoWrite`, or `TaskCreate` and `Task
 - While a permission, question or plan card is open, or subagents or background tasks run, it waits. A task that never ends, such as a dev server, holds it for ten minutes at most.
 - A message you send is answered first, then the goal goes on. When the goal needs you, your next message is the answer.
 - A fork starts without the goal; the chat it came from keeps it.
+- If the agent cannot start, `/goal ...` comes back in the message box and the goal does not run; Enter tries again. A draft you had there is stashed.
 - A goal is saved with its chat. After a restart it is paused until you press play.
 - You are notified once, when the goal is met, pauses by itself or needs you, under the notification settings for finished chats and questions. Rounds stay quiet.
 - The progress timeline shows each round as a dot after the todos, with what was left in its tooltip.
@@ -245,6 +246,14 @@ rows stay, and so does the thinking orb.
   also gives a thread a specialization that fits, and has another thread check
   changes you can see or that run in the background. A coordinator that is
   already running follows a change here once it restarts.
+- **Give agents your design system** (Settings > Behaviour, off by default) tells every new and
+  resumed chat, on any provider, which fonts, type scale, colours, spacing,
+  corners, component library, icons, motion and themes you like, plus free
+  notes. Agents use it only when they design or change an interface. What you
+  ask for and the project's own rules win. Every field is optional and only
+  filled ones are sent. Write colours as `#FF7A1A`, `rgb()` or `hsl()`, or pick
+  one with the dot; anything else is kept but not sent. Each project can have
+  its own values in its Design tab (see [Projects](#projects)).
 - **Compact at 40% of a 1M context** (Settings > Behaviour) shows what will
   really happen: until you click it, it follows Claude Code's own auto-compact
   window (its `settings.json`, the folder's, or its environment variables), and
@@ -1515,6 +1524,7 @@ forgets the project (with Undo) and never touches its folder.
 | Pinned files | Files sent as `@path` mentions with the first message of every new chat in the folder; the chat shows that message without them. Click one to preview, edit and save it there |
 | Memory | Every memory file Claude loads there, to edit, create and delete |
 | Settings | Default model, effort and permission mode, and the project's other folders |
+| Design | The project's own design system: a filled field wins over the one in Settings > Behaviour, an empty one uses it. A design file in the project, such as `DESIGN.md`, is read first by agents and wins over the fields; agents are told its full path (in a worktree, the worktree's own copy) once the file is there. It counts in all folders of the project and their worktrees, also while the switch in Settings is off. **Reset** clears the project's own values (with Undo), and the switch turns the design system off for this project |
 | Threads | The coordinator, the threads it started, and other chats in the folder |
 
 ### Coordinator and threads

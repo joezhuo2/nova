@@ -10,6 +10,7 @@ mod config;
 mod context;
 mod cost;
 mod crash;
+mod design;
 mod devices;
 mod dispatch;
 mod system;
@@ -727,7 +728,16 @@ impl State {
 
     fn args_for(&self, a: &agents::Agent) -> Vec<String> {
         let c = &self.config_of(&a.id);
-        Config { model: a.model.clone(), chrome: a.chrome.unwrap_or(c.chrome), add_dirs: c.dirs_for(&a.home), ..c.clone() }.launch_args(None)
+        Config { model: a.model.clone(), chrome: a.chrome.unwrap_or(c.chrome), add_dirs: c.dirs_for(&a.home), folder: Some(self.design_folder(a)), ..c.clone() }.launch_args(None)
+    }
+
+    fn rules_for(&self, a: &agents::Agent) -> String {
+        Config { folder: Some(self.design_folder(a)), ..self.config_of(&a.id) }.rules()
+    }
+
+    fn design_folder(&self, a: &agents::Agent) -> PathBuf {
+        let here = a.here();
+        if config::home_of(&here) == a.home { here } else { a.home.clone() }
     }
 
     fn resume(&mut self, from: &str, text: &str) {
@@ -765,7 +775,7 @@ impl State {
         let (launch, token, lead) = match self.shell.unborn.remove(from) {
             Some(u) => (Launch { model: Some(self.config_of(from).model_for(&model)), effort, mode, ..u.launch }, u.token, u.lead),
             None => {
-                let mut launch = Launch { folder: a.here(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork, args: self.args_for(a), env: self.config_of(from).agent_env(), modes: self.config_of(from).modes(), standards: self.config_of(from).standards(), login: self.config_of(from).login_key(&a.model) };
+                let mut launch = Launch { folder: a.here(), model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), resume: Some(from.into()), fork, args: self.args_for(a), env: self.config_of(from).agent_env(), modes: self.config_of(from).modes(), standards: self.rules_for(a), login: self.config_of(from).login_key(&a.model) };
                 let ultra = launch.modes.ultracode.then(|| launch.model.clone().unwrap_or_default());
                 let token = self.call_args(&launch.folder, Some(from), &mut launch.args, ultra.as_deref());
                 (launch, token, None)
@@ -1019,7 +1029,7 @@ impl State {
         let ultra = self.ultra(from).then_some(a.model.as_str());
         let folder = a.here();
         let token = self.call_args(&folder, Some(from), &mut args, ultra);
-        let launch = Launch { folder, model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), fork: resume.is_some(), resume, args, env, modes: self.config_of(from).modes(), standards: self.config_of(from).standards(), login: self.config_of(from).login_key(&a.model) };
+        let launch = Launch { folder, model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), fork: resume.is_some(), resume, args, env, modes: self.config_of(from).modes(), standards: self.rules_for(&a), login: self.config_of(from).login_key(&a.model) };
         let Some((id, _)) = self.start(&launch, "", token.as_ref()) else { return };
         self.took_calls(&id, Some(from), token);
         self.store.fork_at(from, &id, keep);
@@ -2123,9 +2133,10 @@ impl State {
     }
 
     fn draw_ring(&mut self) {
+        self.ui.hold_ring();
         let tab = self.ui.spare_tab || self.ui.input.keys.contains(&Key::Named(NamedKey::Tab));
         if self.ui.ring.is_none() && tab && self.shell.wants_keys() {
-            self.ui.ring = self.ui.tab_from(None, self.ui.input.mods.shift_key()).map(|a| a.key.clone());
+            self.ui.ring = self.ui.tab_from(self.shell.focus_key().filter(|k| k == "number-field").as_deref(), self.ui.input.mods.shift_key()).map(|a| a.key.clone());
         }
         let Some(at) = self.ui.ring.clone() else { return };
         let stops = self.ui.tab_stops();
@@ -2553,7 +2564,7 @@ impl State {
         let (mut args, sent) = (c.launch_args(Some(&folder)), if make::is(&c.model) { prompt.into() } else { c.with_pins(&home, prompt) });
         let token = if tools { self.call_args(&folder, None, &mut args, c.ultracode.then_some(c.model.as_str())) } else { None };
         let effort = c.modes().effort(&c.model, &c.effort);
-        let launch = Launch { folder, model: Some(c.model_for(&c.model)), effort: Some(effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env(), modes: c.modes(), standards: c.standards(), login: c.login_key(&c.model) };
+        let launch = Launch { folder, model: Some(c.model_for(&c.model)), effort: Some(effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env(), modes: c.modes(), standards: c.rules(), login: c.login_key(&c.model) };
         let note = self.shell.role_note((&c.role, ""), &sent).filter(|_| !sent.is_empty() && !make::is(&c.model));
         let (id, uuid) = self.start(&launch, &format!("{sent}{}", note.as_deref().unwrap_or_default()), token.as_ref())?;
         if self.shell.config.bring_back(&home) {
@@ -3775,13 +3786,13 @@ impl State {
         if self.demo {
             return (self.shell.notice_ok, self.shell.notice) = (true, Some("The demo teleports nothing".into()));
         }
-        let c = self.shell.config.clone();
+        let c = Config { folder: Some(folder.clone()), ..self.shell.config.clone() };
         let model = Some(c.model_for(&c.model)).filter(|_| local::claude(&c.model));
         let mut args = c.launch_args(None);
         args.extend(["--teleport".to_string(), agents::cloud::id(&url).unwrap_or_default().to_string()]);
         let token = self.call_args(&folder, None, &mut args, c.ultracode.then_some(c.model.as_str()));
         let effort = c.modes().effort(&c.model, &c.effort);
-        let launch = Launch { folder, model: model.clone(), effort: Some(effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env(), modes: c.modes(), standards: c.standards(), login: agents::handoff::join(accounts::CLAUDE, c.account.as_deref()) };
+        let launch = Launch { folder, model: model.clone(), effort: Some(effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env(), modes: c.modes(), standards: c.rules(), login: agents::handoff::join(accounts::CLAUDE, c.account.as_deref()) };
         let Some((id, _)) = self.start(&launch, "", token.as_ref()) else { return };
         self.took_calls(&id, None, token);
         self.store.fork(from, &id);
@@ -4326,7 +4337,7 @@ impl State {
         let strip = if self.shell.console() { DRAG_STRIP * self.ui.scale } else { DRAG_STRIP * self.window.scale_factor() as f32 };
         let caption = free && !self.scripted && self.cursor.is_some_and(|p| p.y < strip && !self.over_nucleus(p) && self.strand_at(p).is_none() && self.shell.label_at(p).is_none());
         if pressed && !std::mem::take(&mut self.ring_press) {
-            self.ui.ring = None;
+            (self.ui.ring, self.ui.ring_held) = (None, None);
         }
         let i = &mut self.ui.input;
         if pressed {

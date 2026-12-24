@@ -3,15 +3,17 @@ use crate::agents::git::Pr;
 use crate::config::{Project, Thread};
 
 pub(super) const PROJECTS: &str = "\u{E838}";
-const TABS: [&str; 5] = ["Instructions", "Pinned files", "Memory", "Settings", "Threads"];
-const TIPS: [&str; 5] = [
+const TABS: [&str; 6] = ["Instructions", "Pinned files", "Memory", "Settings", "Design", "Threads"];
+const TIPS: [&str; 6] = [
     "The folder's CLAUDE.md, which Claude reads at the start of every chat there",
     "Files sent as @ mentions with the first message of each new chat in the folder",
     "Every memory file Claude loads in this folder: read, edit, create and delete them here",
     "The model, effort and permission mode new chats here start with, and the project's folders",
+    "The fonts, colours, spacing and components agents use when they design something here",
     "The coordinator, the threads it started by status, and other chats in the folder",
 ];
-const THREADS: usize = 4;
+const DESIGN: usize = 4;
+const THREADS: usize = 5;
 const GROUPS: [&str; 6] = ["Ready for review", "Waiting on you", "Working", "Landing", "Idle", "Resolved"];
 const DEFAULTS: [&str; 3] = ["Model", "Effort", "Permission mode"];
 const UNSET: &str = "Bar's choice";
@@ -219,17 +221,25 @@ impl Shell {
         let (mut did, mut view, mut rows) = (None, area, Vec::new());
         let reading = matches!(p.tab, 1 | 2) && (p.file.as_ref().is_some_and(|f| f.focus && !f.locked) || p.adding.is_some());
         let mut viewing = false;
+        if p.tab != DESIGN || open.is_none() {
+            p.stop_typing(ui);
+        }
+        let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
         if let Some(i) = open {
             let pr = self.config.projects[i].clone();
-            let free = focused && p.adding.is_none() && p.menu.is_none() && p.file.as_ref().is_none_or(|f| !f.focus);
+            let free = focused && p.adding.is_none() && p.typing.is_none() && !picking && p.menu.is_none() && p.file.as_ref().is_none_or(|f| !f.focus);
             let step = free.then(|| self.tab_step(ui)).flatten().map(|s| cycle(p.tab, s, TABS.len()));
+            let mut tabs = TABS;
             let names = TABS.iter().map(|t| ui.measure(t, size, Font::Text) + ui.px(10.0)).sum::<f32>();
+            if names > area.w {
+                tabs[1] = "Files";
+            }
             let back_w = ui.measure("All projects", small, Font::Text) + ui.px(28.0);
             let bar = match names + back_w > area.w {
                 true => Rect { y: area.y + tab_h, ..area },
                 false => Rect { w: area.w - back_w, ..area },
             };
-            if let Some(t) = pills(ui, &TABS, p.tab, p.tab_pos, bar, "project-tab", &TIPS.map(String::from)).or(step) {
+            if let Some(t) = pills(ui, &tabs, p.tab, p.tab_pos, bar, "project-tab", &TIPS.map(String::from)).or(step) {
                 if p.tab == 1 && p.file.as_ref().is_some_and(|f| pr.pinned.contains(&f.path)) {
                     self.memory_show(ui, p, None);
                 }
@@ -303,6 +313,7 @@ impl Shell {
                     let chips = vec![("Add", Do::Folder, "Pick another folder that new chats in this project can read and edit")];
                     rows.push(Row { chips, ..line("project-folder-add", "Add a folder to this project…", TEXT) });
                 }
+                DESIGN => self.project_design(ui, p, i, view, focused),
                 _ => rows = self.thread_rows(v, &pr),
             }
         } else {
@@ -410,7 +421,7 @@ impl Shell {
             }
             ui.scroll_cue(p.scroll.pos, p.scroll.content, list);
         }
-        if open.is_some() && focused && !reading && p.adding.is_none() && p.menu.is_none() && ui.key(NamedKey::Escape) {
+        if open.is_some() && focused && !reading && !picking && p.typing.is_none() && p.adding.is_none() && p.menu.is_none() && ui.key(NamedKey::Escape) {
             did = Some(if viewing { Do::Shut } else { Do::Back });
         }
         let mut action = None;

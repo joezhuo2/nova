@@ -63,6 +63,8 @@ mod local_rows;
 mod remote_rows;
 #[path = "standard_rows.rs"]
 mod standard_rows;
+#[path = "design_rows.rs"]
+mod design_rows;
 #[path = "voice_rows.rs"]
 mod voice_rows;
 #[path = "handoff_ui.rs"]
@@ -484,6 +486,7 @@ struct Picker {
     name: String,
     hsv: [f32; 3],
     start: u32,
+    was: String,
     anchor: Rect,
     rect: Rect,
     /// What the pointer holds: the hue bar when true, the colour field when false.
@@ -511,6 +514,7 @@ struct SettingRows {
     limits: usize,
     away: Vec<remote_rows::Row>,
     rules: Vec<standard_rows::Row>,
+    designs: Vec<design_rows::Row>,
     items: usize,
     known: usize,
     logins: Vec<login_rows::Row>,
@@ -583,8 +587,8 @@ fn from_hsv([h, s, v]: [f32; 3]) -> u32 {
     part(5.0) << 16 | part(3.0) << 8 | part(1.0)
 }
 
-fn nudge([h, s, v]: [f32; 3], hue: bool, x: f32, y: f32) -> [f32; 3] {
-    if hue { [(h + x + y).clamp(0.0, 0.999), s, v] } else { [h, (s + x).clamp(0.0, 1.0), (v + y).clamp(0.05, 1.0)] }
+fn nudge([h, s, v]: [f32; 3], hue: bool, x: f32, y: f32, floor: f32) -> [f32; 3] {
+    if hue { [(h + x + y).clamp(0.0, 0.999), s, v] } else { [h, (s + x).clamp(0.0, 1.0), (v + y).clamp(floor, 1.0)] }
 }
 const CODE: &str = "\u{E943}";
 const JSON_MODES: &Choices = &[("Auto", "auto"), ("Manual", "default"), ("Accept edits", "acceptEdits"), ("Plan", "plan")];
@@ -797,6 +801,8 @@ pub struct Shell {
     shelled: Arc<Mutex<Vec<(Option<String>, String)>>>,
     env_seen: (f32, usize),
     standards_seen: (f32, [bool; 4]),
+    design_edit: Option<design_rows::Edit>,
+    design_seen: (f32, PathBuf, Option<&'static str>),
     own_compact: (f32, compact::Own),
     sessions: super::sessions::Sessions,
     pub card: Option<Rect>,
@@ -927,6 +933,7 @@ enum Undo {
     Connector(String, String, Value, Option<PathBuf>),
     Turn(String),
     Project(usize, crate::config::Project),
+    Design(PathBuf, Box<(crate::design::Fields, String, bool)>),
     Workflow(usize, crate::workflows::Rule),
     Rule(usize, crate::rules::Rule),
 }
@@ -1189,6 +1196,12 @@ struct Zoom {
 }
 
 impl Panel {
+    fn stop_typing(&mut self, ui: &mut Ui) {
+        if self.typing.take().is_some() {
+            ui.set_input(self.input, "");
+        }
+    }
+
     fn fresh(&self) -> bool {
         self.aim.is_none() && !self.card()
     }
@@ -2234,6 +2247,8 @@ impl Shell {
             shelled: Arc::default(),
             env_seen: (f32::MIN, 0),
             standards_seen: (f32::MIN, [false; 4]),
+            design_edit: None,
+            design_seen: (f32::MIN, PathBuf::new(), None),
             own_compact: (f32::MIN, compact::Own::default()),
             sessions,
             repos: Default::default(),
@@ -2558,7 +2573,7 @@ impl Shell {
         if self.open {
             return Some(match self.panels.last() {
                 Some(p) if p.settings && p.adding.is_some() => "account-field".into(),
-                Some(p) if p.settings && p.typing.is_some() => "number-field".into(),
+                Some(p) if (p.settings || p.projects) && p.typing.is_some() => "number-field".into(),
                 Some(p) if p.settings && p.finding => "settings-search".into(),
                 Some(p) if self.library.typing && p.group().is_some_and(|g| g.0 == library_card::LIBRARY) => "library-search".into(),
                 Some(p) if p.notes && p.finding => "notes-search".into(),
@@ -3888,6 +3903,10 @@ impl Shell {
                 c.projects.insert(i.min(c.projects.len()), p);
                 "Put back the project".into()
             }
+            Undo::Design(folder, old) => {
+                self.design_restore(ui, &folder, *old);
+                "Put back the project's design system".into()
+            }
             Undo::Workflow(i, r) => {
                 c.workflows.insert(i.min(c.workflows.len()), r);
                 "Put back the rule".into()
@@ -4322,6 +4341,7 @@ impl Shell {
                 _ => {}
             }
         }
+        self.design_settle();
         let terminal = self.panels.last().is_some_and(|p| self.open && !p.closing && p.aim.is_some() && p.expanded && (p.tab == TERMINAL_TAB || ui.typing.is_some()));
         if !terminal && !self.leaving() && self.palette.as_ref().is_none_or(|m| m.closing) && shortcut(ui, self.config.key("palette")) {
             self.open_palette(ui);
@@ -7288,7 +7308,8 @@ impl Shell {
             let iw = if loading { ui.px(22.0) } else { ui.measure(icon, size, Font::Icon) + ui.px(8.0) };
             let undo = self.undo.as_ref().is_some_and(|u| u.0 == notice);
             let uw = if undo { ui.measure("Undo", size, Font::Label) + ui.px(16.0) } else { 0.0 };
-            let w = ui.measure(&notice, size, Font::Text) + iw;
+            let said = ui.fit(&notice, size, Font::Text, (self.span - iw - uw - ui.px(S24) * 2.0).max(0.0));
+            let w = ui.measure(&said, size, Font::Text) + iw;
             let at = Rect::new(((self.span - w - uw) * 0.5).round(), lift - ui.px(28.0), w, (size * LINE).round());
             let a = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * fade) as u8];
             if ui.flat > 0.0 {
@@ -7304,7 +7325,10 @@ impl Shell {
             } else {
                 ui.text(icon, Vec2::new(at.x, at.y + ui.px(2.0)), size, a(tone), Font::Icon, None);
             }
-            ui.text(&notice, Vec2::new(at.x + iw, at.y), size, a(if self.notice_ok { TEXT } else { RED }), Font::Text, None);
+            if said != notice {
+                ui.hint(at, &notice);
+            }
+            ui.text(&said, Vec2::new(at.x + iw, at.y), size, a(if self.notice_ok { TEXT } else { RED }), Font::Text, None);
             ui.describe("notice", Role::Alert, notice.clone(), at);
             if undo {
                 let r = Rect::new(at.x + w + ui.px(4.0), at.y - ui.px(2.0), uw, at.h + ui.px(4.0));
@@ -9632,7 +9656,8 @@ impl Shell {
         let limits = launch + LAUNCH.len() + dirs + 2;
         let away = self.remote_rows();
         let rules = self.standard_rows();
-        let items = limits + 6 + away.len() + rules.len();
+        let designs = self.design_rows();
+        let items = limits + 6 + away.len() + rules.len() + designs.len();
         self.refresh_accounts();
         let known = self.accounts.1.iter().filter(|a| a.provider() == crate::accounts::CLAUDE).count();
         self.refresh_providers(ui);
@@ -9654,7 +9679,7 @@ impl Shell {
         let behaviour = (pulls..launch + MERGE_ROW + 3).chain(chat).chain(launch + MERGE_ROW + 3..folders).chain(standards..items).collect();
         let providers = (accounts_end..rings_row).chain(servers).chain([rings_row]).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
         let sections = [general, visual, agents, behaviour, (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers, alerts, (voice_row..colors).collect()];
-        SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, rules, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
+        SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, rules, designs, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
     }
 
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
@@ -9663,9 +9688,10 @@ impl Shell {
         let field = Rect { x: view.x + across, w: (view.w - across).max(0.0), h: ui.px(ROW), ..view };
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
-        let SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, rules, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
+        let SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, rules, designs, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
         let rule_at = |row| rules.iter().position(|r| *r == row).map_or(usize::MAX, |j| limits + 6 + away.len() + j);
         let (cpu_row, memory_row) = (rule_at(standard_rows::Row::Cpu), rule_at(standard_rows::Row::Memory));
+        let design_at = limits + 6 + away.len() + rules.len();
         let mut edited = false;
         if let Some(j) = p.adding.filter(|_| focused) {
             if ui.key(NamedKey::Escape) {
@@ -9698,8 +9724,8 @@ impl Shell {
             }
         }
         if p.typing.is_some() && focused && ui.key(NamedKey::Escape) {
-            p.typing = None;
-            ui.set_input(p.input, "");
+            self.design_undo();
+            p.stop_typing(ui);
         }
         let query = ui.inputs[self.search_input].text();
         if (focused && shortcut(ui, "Ctrl+F")) || (ui.input.pressed && ui.hovered(field)) {
@@ -9723,6 +9749,7 @@ impl Shell {
         }
         if let Some(i) = tab {
             (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
+            p.stop_typing(ui);
             ui.set_input(self.search_input, "");
         }
         let pill = self.settings_pill.toward(self.settings_tab as f32, ui.motion_dt());
@@ -9738,6 +9765,7 @@ impl Shell {
         let step = rail_fit(ui, side.h, stops.len());
         if let Some(i) = rail(ui, &stops, if searching { usize::MAX } else { self.settings_tab }, pill, (side.y, step), side) {
             (self.settings_tab, self.row, p.scroll) = (i, None, Scroll::default());
+            p.stop_typing(ui);
             ui.set_input(self.search_input, "");
         }
         ui.alpha = alpha;
@@ -9750,16 +9778,21 @@ impl Shell {
         };
         let over_picker = self.picker.as_ref().is_some_and(|k| ui.input.cursor.is_some_and(|c| k.rect.contains(c)));
         let (name_h, apart) = (ui.px(S24), ui.px(S16));
-        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits, limits + 6 + away.len()], [accounts_end, rings_row, switch_row, models_at, servers_at]).or_else(|| if i == items && logins.len() > 1 { Some("Claude") } else { self.login_head(&logins, i.checked_sub(items + known + ACCOUNT_ADDS.len())?) }).filter(|_| !searching)).collect();
+        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits, limits + 6 + away.len()], [accounts_end, rings_row, switch_row, models_at, servers_at]).or_else(|| design_rows::head(*designs.get(i.checked_sub(design_at)?)?, false)).or_else(|| if i == items && logins.len() > 1 { Some("Claude") } else { self.login_head(&logins, i.checked_sub(items + known + ACCOUNT_ADDS.len())?) }).filter(|_| !searching)).collect();
         let mut tall = 0.0;
         let head_h: Vec<f32> = heads.iter().enumerate().map(|(k, h)| h.map_or(0.0, |_| name_h + if k > 0 { apart } else { 0.0 })).collect();
-        let tops: Vec<f32> = head_h.iter().map(|h| (tall += h + row, tall - row).1).collect();
+        let deep = |ui: &Ui, i: usize| i.checked_sub(design_at).and_then(|j| designs.get(j)).map_or(row, |d| design_rows::tall(ui, *d));
+        let heights: Vec<f32> = rows.iter().map(|&i| deep(ui, i)).collect();
+        let tops: Vec<f32> = head_h.iter().zip(&heights).map(|(h, own)| (tall += h + own, tall - own).1).collect();
         let top_of = |k: usize| tops[k];
         let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
         if step != 0 && !rows.is_empty() {
             let k = self.row.and_then(|r| rows.iter().position(|&x| x == r)).map_or(0, |k| (k as i32 + step).clamp(0, rows.len() as i32 - 1) as usize);
             self.row = Some(rows[k]);
-            p.scroll.target = p.scroll.target.clamp(top_of(k) + row - view.h, top_of(k) - head_h[k]);
+            p.scroll.target = p.scroll.target.clamp((top_of(k) + heights[k] - view.h).min(top_of(k) - head_h[k]), top_of(k) - head_h[k]);
+        }
+        if let Some(k) = p.typing.filter(|_| focused && !ui.input.keys.is_empty()).and_then(|t| rows.iter().position(|&x| x == t)) {
+            p.scroll.target = p.scroll.target.clamp((top_of(k) + heights[k] - view.h).min(top_of(k) - head_h[k]), top_of(k) - head_h[k]);
         }
         let space = keyed && !p.finding && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
         let activate = keyed && (space || ui.key(NamedKey::Enter));
@@ -9771,14 +9804,14 @@ impl Shell {
         let mut action = None;
         let mut anchored = false;
         for (k, &i) in rows.iter().enumerate() {
-            let r = Rect::new(view.x, y0 + top_of(k), view.w, row);
+            let r = Rect::new(view.x, y0 + top_of(k), view.w, heights[k]);
             let head = Rect::new(r.x + inset, r.y - name_h, r.w - inset * 2.0, name_h);
             if let Some(name) = heads[k].filter(|_| head.intersect(&view).h >= 1.0) {
                 ui.text_in(name, head, ui.px(11.0), DIM, Font::Tag, Some(view));
                 ui.describe(format!("heading:{name}"), Role::Label, name, head.intersect(&view));
             }
             let shown = r.intersect(&view);
-            if shown.h < 1.0 {
+            if shown.h < 1.0 && (p.typing != Some(i) || !(design_at..design_at + designs.len()).contains(&i)) {
                 continue;
             }
             let hit = ui.clicked(shown) && !over_picker && (!busy || p.menu.as_ref().is_some_and(|m| m.0 == i));
@@ -9954,6 +9987,8 @@ impl Shell {
                 action = self.remote_row(ui, p, which, remote_rows::At { i, label, r, shown, view, busy, picked, anchored: &mut anchored }).or(action);
             } else if let Some(&which) = i.checked_sub(limits + 6 + away.len()).and_then(|j| rules.get(j)) {
                 self.standard_row(ui, which, remote_rows::At { i, label, r, shown, view, busy, picked, anchored: &mut anchored });
+            } else if let Some(&which) = i.checked_sub(design_at).and_then(|j| designs.get(j)) {
+                self.design_row(ui, p, which, design_rows::Cell { who: None, i, label, r, shown, view, picked, focused });
             } else if i == step_row || i == rate_row || i == density_row || i == shell_row || i == editor_row || i == theme_row {
                 let (head, list, now): ([&str; 2], &Choices, &str) = if i == step_row { (STEP_ROW, STEP_TEXTS, &self.config.step_text) } else if i == shell_row { (SHELL_ROW, crate::term::shells(), crate::term::chosen(&self.config.terminal_shell)) } else if i == editor_row { (EDITOR_ROW, editor::editors(), editor::chosen(&self.config.file_editor)) } else if i == density_row { (DENSITY_ROW, &crate::config::STAR_DENSITIES, &self.config.star_density) } else if i == theme_row { (THEME_ROW, &crate::config::THEMES, &self.config.theme) } else { (RATE_ROW, &crate::config::FRAME_RATES, &self.config.frame_rate) };
                 let at = list.iter().position(|c| c.1 == now).unwrap_or(0);
@@ -10450,6 +10485,17 @@ impl Shell {
         models.chain([("other".to_string(), "Other model strands".to_string())]).collect()
     }
 
+    fn paint(&mut self, k: &Picker, rgb: Option<u32>) {
+        match design_rows::slot_of(&k.key) {
+            Some((who, field)) => {
+                if let Some(slot) = self.design_slot(who, field) {
+                    *slot = rgb.map_or(k.was.clone(), |c| format!("#{c:06X}"));
+                }
+            }
+            None => self.set_strand_color(&k.key, rgb.unwrap_or(k.start)),
+        }
+    }
+
     fn set_strand_color(&mut self, key: &str, rgb: u32) {
         self.config.strand_colors.remove(key);
         crate::scene::live::set_model_colors(&self.config.strand_colors);
@@ -10463,6 +10509,8 @@ impl Shell {
     fn color_picker(&mut self, ui: &mut Ui, view: Rect, focused: bool) {
         let Some(mut k) = self.picker.take().filter(|k| k.seen) else { return };
         k.seen = false;
+        let (opened, slot) = (k.t <= 0.0, design_rows::slot_of(&k.key));
+        let floor = if slot.is_some() { 0.0 } else { 0.05 };
         k.t = (k.t + ui.motion_dt() / if k.closing { -FAST } else { FAST }).clamp(0.0, 1.0);
         if k.closing && k.t <= 0.0 {
             return;
@@ -10472,13 +10520,16 @@ impl Shell {
         let (below, above) = (k.anchor.y + k.anchor.h + ui.px(2.0), k.anchor.y - ui.px(2.0) - h);
         let y = if below + h > view.y + view.h && above >= view.y { above } else { below.min(ui.size.y - h - pad) };
         let x = (k.anchor.x + k.anchor.w - w).min(view.x + view.w - w).max(view.x);
+        let (right, left) = (k.anchor.x + k.anchor.w + ui.px(2.0), k.anchor.x - ui.px(2.0) - w);
+        let x = if y >= below || y + h <= k.anchor.y { x } else if right + w <= view.x + view.w || left < view.x { right } else { left };
         let rect = Rect::new(x.round(), y.round(), w, h);
         k.rect = rect;
         let sv = Rect::new(rect.x + pad, rect.y + pad, w - pad * 2.0, field);
         let bar = Rect::new(sv.x, sv.y + field + gap, sv.w, bar_h);
         if !k.closing {
+            ui.hint = None;
             match (k.drag, ui.input.cursor) {
-                (None, Some(c)) if ui.input.pressed && (sv.contains(c) || bar.contains(c)) => k.drag = Some(bar.contains(c)),
+                (None, Some(c)) if ui.input.pressed && !opened && (sv.contains(c) || bar.contains(c)) => k.drag = Some(bar.contains(c)),
                 (Some(_), _) if !ui.input.down => {
                     k.drag = None;
                     self.config.save();
@@ -10487,26 +10538,32 @@ impl Shell {
             }
             if let (Some(on_bar), Some(c)) = (k.drag, ui.input.cursor) {
                 let across = ((c.x - sv.x) / sv.w).clamp(0.0, 1.0);
-                // never black: 0 is how the config says "the default colour"
-                let hsv = if on_bar { [across.min(0.999), k.hsv[1], k.hsv[2]] } else { [k.hsv[0], across, (1.0 - (c.y - sv.y) / sv.h).clamp(0.05, 1.0)] };
+                // a strand is never black: 0 is how the config says "the default colour"
+                let hsv = if on_bar { [across.min(0.999), k.hsv[1], k.hsv[2]] } else { [k.hsv[0], across, (1.0 - (c.y - sv.y) / sv.h).clamp(floor, 1.0)] };
                 if hsv != k.hsv {
                     k.hsv = hsv;
-                    self.set_strand_color(&k.key.clone(), from_hsv(hsv));
+                    self.paint(&k, Some(from_hsv(hsv)));
                 }
             }
             if focused {
                 let step = if ui.input.mods.shift_key() { 0.1 } else { 0.02 };
                 let (x, y) = ((ui.key(NamedKey::ArrowRight) as i32 - ui.key(NamedKey::ArrowLeft) as i32) as f32 * step, (ui.key(NamedKey::ArrowUp) as i32 - ui.key(NamedKey::ArrowDown) as i32) as f32 * step);
-                let hsv = nudge(k.hsv, ui.ring.as_deref() == Some("color-hue"), x, y);
+                let hsv = nudge(k.hsv, ui.ring.as_deref() == Some("color-hue"), x, y, floor);
                 if hsv != k.hsv {
                     k.hsv = hsv;
-                    self.set_strand_color(&k.key.clone(), from_hsv(hsv));
+                    self.paint(&k, Some(from_hsv(hsv)));
                 }
             }
             let (accept, cancel) = (focused && ui.key(NamedKey::Enter), focused && ui.key(NamedKey::Escape));
             if cancel {
                 k.hsv = to_hsv(k.start);
-                self.set_strand_color(&k.key.clone(), k.start);
+                self.paint(&k, None);
+            }
+            if let (true, Some((who, field))) = (accept, slot) {
+                let now = self.design_slot(who, field).and_then(|s| crate::design::colours(field, s).first()?.1);
+                if now.map(|c| from_hsv(to_hsv(c))) != Some(from_hsv(k.hsv)) {
+                    self.paint(&k, Some(from_hsv(k.hsv)));
+                }
             }
             if accept || cancel {
                 self.config.save();
@@ -10532,8 +10589,8 @@ impl Shell {
         ui.text_in(&name, Rect { x: row.x + row.w - nw, ..row }, ui.px(12.0), DIM, Font::Text, None);
         ui.alpha = alpha;
         let n = ui.access.len();
-        ui.describe("color-picker", Role::ColorWell, format!("{name}, any colour: drag the field or use the arrows, Shift for bigger steps, Tab for the hue bar, Enter keeps it, Esc cancels"), sv);
-        ui.describe("color-hue", Role::Slider, format!("{name} hue: drag or use the arrows"), bar);
+        ui.describe("color-picker", Role::ColorWell, format!("{}, any colour: drag the field or use the arrows, Shift for bigger steps, Tab for the hue bar, Enter keeps it, Esc cancels", k.name), sv);
+        ui.describe("color-hue", Role::Slider, format!("{} hue: drag or use the arrows", k.name), bar);
         ui.access[n].value = Some(hex);
         if focused && !k.closing {
             ui.scope(n, true);
@@ -10577,7 +10634,10 @@ impl Shell {
                     let (j, away) = (k - LAUNCH.len() - dirs - 8, self.remote_rows());
                     match away.get(j) {
                         Some(&r) => self.remote_words(r),
-                        None => self.standard_rows().get(j - away.len()).map_or(String::new(), |&r| self.standard_words(r)),
+                        None => match self.standard_rows() {
+                            rules if j - away.len() < rules.len() => self.standard_words(rules[j - away.len()]),
+                            rules => self.design_rows().get(j - away.len() - rules.len()).map_or(String::new(), |&r| self.design_words(r)),
+                        },
                     }
                 }
                 None => NUMBERS[k - LAUNCH.len() - dirs].join("\t"),
@@ -11735,10 +11795,11 @@ mod tests {
 
     #[test]
     fn picker_arrows_move_saturation_and_value_or_the_hue_and_stop_at_the_edges() {
-        assert_eq!(nudge([0.5, 0.5, 0.5], false, 0.25, -0.25), [0.5, 0.75, 0.25], "right adds saturation, down takes value");
-        assert_eq!(nudge([0.5, 0.5, 0.5], true, 0.25, 0.0), [0.75, 0.5, 0.5], "on the hue bar the arrows move the hue");
-        assert_eq!(nudge([0.9, 1.0, 0.1], false, 0.5, -0.5), [0.9, 1.0, 0.05], "never past full or down to black");
-        assert_eq!(nudge([0.9, 1.0, 0.1], true, 0.5, 0.0)[0], 0.999);
+        assert_eq!(nudge([0.5, 0.5, 0.5], false, 0.25, -0.25, 0.05), [0.5, 0.75, 0.25], "right adds saturation, down takes value");
+        assert_eq!(nudge([0.5, 0.5, 0.5], true, 0.25, 0.0, 0.05), [0.75, 0.5, 0.5], "on the hue bar the arrows move the hue");
+        assert_eq!(nudge([0.9, 1.0, 0.1], false, 0.5, -0.5, 0.05), [0.9, 1.0, 0.05], "never past full or down to black");
+        assert_eq!(from_hsv(nudge([0.9, 1.0, 0.1], false, 0.5, -0.5, 0.0)), 0, "a design colour can be black");
+        assert_eq!(nudge([0.9, 1.0, 0.1], true, 0.5, 0.0, 0.05)[0], 0.999);
     }
 
     #[test]
@@ -13505,6 +13566,22 @@ mod tests {
     }
 
     #[test]
+    fn a_goal_command_leaves_the_quote_in_the_box() {
+        let mut c = Chat::new();
+        c.say(false, "An answer.");
+        c.open();
+        c.fill("/goal tests pass", &["q"]);
+        c.key(Key::Named(NamedKey::Enter));
+        assert_eq!((c.sent().as_deref(), c.shown()), (Some("/goal tests pass"), has("", &["q"])));
+        c.shell.goals.insert("a".into(), crate::goal::Goal::new("tests pass"));
+        c.fill("/goal", &["q"]);
+        c.key(Key::Named(NamedKey::Enter));
+        assert_eq!((c.sent(), c.shown()), (None, has("/goal tests pass", &["q"])));
+        c.shell.goal_back(&mut c.ui, "a", "/goal docs");
+        assert_eq!(c.shown(), has("/goal docs", &["q"]));
+    }
+
+    #[test]
     fn a_command_works_with_a_quote_in_the_box_and_leaves_it_for_the_next_message() {
         for (text, want) in [("/context", Some("/context")), ("/clear", Some("/clear")), ("/plugin:skill go", Some("/plugin:skill go")), ("!", Some("> q\n\n!")), ("/home/me is full", Some("> q\n\n/home/me is full"))] {
             let mut c = Chat::new();
@@ -15091,6 +15168,182 @@ mod tests {
             frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
             assert_eq!(shell.config.idle_memory, saved, "{typed}");
         }
+    }
+
+    #[test]
+    fn typing_in_a_design_field_survives_keys_scrolling_tabs_and_reset() {
+        let mut ui = Ui::new();
+        let project = crate::config::Project { name: "api ".repeat(60), folder: std::env::temp_dir().join("nova-design-typing"), ..Default::default() };
+        let folder = project.folder.clone();
+        let mut shell = Shell::new(&mut ui, Config { projects: vec![project], ..Config::default() });
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..60).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        let key = |ui: &mut Ui, shell: &mut Shell, k: Key| drop(frame(ui, shell, vec![k]));
+        let has = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key && a.rect.h > 0.0);
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
+        ui.set_input(shell.search_input, "body font");
+        settle(&mut ui, &mut shell);
+        assert!(!has(&ui, "design-field:body_font") && has(&ui, "design"), "the search shows the switch while it is off");
+        shell.config.design_on = true;
+        shell.config.design[0] = "Inter".into();
+        shell.toggle_projects(&mut ui);
+        shell.panels.last_mut().unwrap().folder = Some(folder);
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "project-tab:Design");
+        settle(&mut ui, &mut shell);
+
+        let row = Some("design-field:body_font".to_string());
+        ui.ring = row.clone();
+        click(&mut ui, &mut shell, "design-field:body_font");
+        frame(&mut ui, &mut shell, Vec::new());
+        ui.hold_ring();
+        assert_eq!(ui.ring, None, "the ring waits while its row is typed in");
+        key(&mut ui, &mut shell, Key::Named(NamedKey::Backspace));
+        ui.hold_ring();
+        assert_eq!(ui.ring, None);
+        key(&mut ui, &mut shell, Key::Named(NamedKey::Enter));
+        frame(&mut ui, &mut shell, Vec::new());
+        ui.hold_ring();
+        assert_eq!(ui.ring, row, "and comes back to it");
+
+        click(&mut ui, &mut shell, "design-field:heading_font");
+        settle(&mut ui, &mut shell);
+        key(&mut ui, &mut shell, Key::Text("Lora".into()));
+        shell.panels.last_mut().unwrap().scroll = Scroll { pos: 900.0, target: 900.0, ..Scroll::default() };
+        settle(&mut ui, &mut shell);
+        assert!(!has(&ui, "number-field") && shell.config.projects[0].design[0] == "Lora");
+        key(&mut ui, &mut shell, Key::Named(NamedKey::Escape));
+        settle(&mut ui, &mut shell);
+        assert!(shell.config.projects[0].design[0].is_empty() && has(&ui, "design-field:heading_font"), "Esc takes the typing back and shows the row");
+        shell.panels.last_mut().unwrap().scroll = Scroll::default();
+        settle(&mut ui, &mut shell);
+
+        click(&mut ui, &mut shell, "design-field:heading_font");
+        settle(&mut ui, &mut shell);
+        key(&mut ui, &mut shell, Key::Text("Lora".into()));
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "project-design-reset");
+        settle(&mut ui, &mut shell);
+        assert!(!shell.config.projects[0].own_design(), "the open field does not write its text back");
+        let undo = ui.access.iter().find(|a| a.key == "undo").expect("Undo").rect;
+        assert!(undo.x + undo.w <= ui.size.x, "a long name leaves Undo on screen");
+        click(&mut ui, &mut shell, "design-field:heading_font");
+        settle(&mut ui, &mut shell);
+        key(&mut ui, &mut shell, Key::Shortcut("Ctrl+Z".into()));
+        settle(&mut ui, &mut shell);
+        assert_eq!(shell.config.projects[0].design[0], "Lora");
+
+        click(&mut ui, &mut shell, "design-field:heading_font");
+        settle(&mut ui, &mut shell);
+        key(&mut ui, &mut shell, Key::Text(" x".into()));
+        for tab in ["Threads", "Design"] {
+            click(&mut ui, &mut shell, &format!("project-tab:{tab}"));
+            settle(&mut ui, &mut shell);
+        }
+        click(&mut ui, &mut shell, "project-design-reset");
+        settle(&mut ui, &mut shell);
+        key(&mut ui, &mut shell, Key::Shortcut("Ctrl+Z".into()));
+        assert_eq!(shell.config.projects[0].design[0], "Lora x", "typing left on another tab does not hold Ctrl+Z");
+    }
+
+    #[test]
+    fn a_design_colour_is_kept_with_enter_and_never_by_the_click_that_opens_the_picker() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let (view, anchor) = (Rect::new(0.0, 0.0, 640.0, 380.0), Rect::new(300.0, 190.0, 28.0, 24.0));
+        let draw = |ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>, pressed: bool| {
+            ui.begin(Vec2::new(view.w, view.h), 1.0, 0.016);
+            (ui.input.keys, ui.input.pressed, ui.input.down) = (keys, pressed, pressed);
+            ui.input.cursor = Some(Vec2::new(314.0, 202.0));
+            shell.picker.iter_mut().for_each(|p| p.seen = true);
+            shell.color_picker(ui, view, true);
+        };
+        let open = |shell: &mut Shell| shell.picker = Some(Picker { key: "design::4".into(), hsv: to_hsv(0xFF7A1A), start: 0xFF7A1A, anchor, seen: true, ..Picker::default() });
+        open(&mut shell);
+        draw(&mut ui, &mut shell, Vec::new(), true);
+        let rect = shell.picker.as_ref().unwrap().rect;
+        assert!(shell.config.design[4].is_empty() && (rect.x >= 328.0 || rect.x + rect.w <= 300.0), "{rect:?}");
+        draw(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], false);
+        assert_eq!(shell.config.design[4], "#FF7A1A");
+        open(&mut shell);
+        for _ in 0..60 {
+            draw(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)], false);
+        }
+        assert_eq!(shell.config.design[4], "#000000");
+        shell.config.design[4] = "hsl(24 100% 55%)".into();
+        shell.picker.as_mut().unwrap().hsv = to_hsv(crate::design::rgb("hsl(24 100% 55%)").unwrap());
+        draw(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], false);
+        assert_eq!(shell.config.design[4], "hsl(24 100% 55%)", "Enter keeps the text when the colour is the same");
+    }
+
+    #[test]
+    fn the_design_system_is_typed_in_settings_and_a_project_overrides_and_resets_it() {
+        use crate::design::NOTES;
+        let mut ui = Ui::new();
+        let project = crate::config::Project { name: "api".into(), folder: std::env::temp_dir().join("nova-design-card"), ..Default::default() };
+        let mut shell = Shell::new(&mut ui, Config { projects: vec![project], ..Config::default() });
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        let has = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
+        let value = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).and_then(|a| a.value.clone()).unwrap_or_default();
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
+        settle(&mut ui, &mut shell);
+        ui.set_input(shell.search_input, "design system");
+        settle(&mut ui, &mut shell);
+        assert!(has(&ui, "design") && !has(&ui, "design-field:body_font"), "off shows only the switch");
+        click(&mut ui, &mut shell, "design");
+        settle(&mut ui, &mut shell);
+        shell.config.design[4] = "sunset".into();
+        click(&mut ui, &mut shell, "design-field:heading_font");
+        settle(&mut ui, &mut shell);
+        frame(&mut ui, &mut shell, vec![Key::Text("Inter".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        settle(&mut ui, &mut shell);
+        assert_eq!(value(&ui, "design-field:heading_font"), "Inter");
+        assert!(shell.config.design().contains("Heading font: Inter") && !shell.config.design().contains("sunset"));
+        click(&mut ui, &mut shell, "design-field:heading_font");
+        settle(&mut ui, &mut shell);
+        frame(&mut ui, &mut shell, vec![Key::Text(" Tight".into())]);
+        assert_eq!(shell.config.design[0], "Inter Tight", "typing is kept as it goes");
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        assert!(shell.config.design[0] == "Inter" && shell.open, "Esc takes back the typing and leaves the card open");
+        ui.set_input(shell.search_input, "accent");
+        settle(&mut ui, &mut shell);
+        assert_eq!(value(&ui, "design-field:accent"), "sunset, Not a colour");
+        click(&mut ui, &mut shell, "design-pick:accent");
+        settle(&mut ui, &mut shell);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
+        assert!(crate::design::rgb(&shell.config.design[4]).is_some());
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
+        assert_eq!(shell.config.design[4], "sunset", "Esc in the picker puts the old text back");
+        settle(&mut ui, &mut shell);
+
+        let folder = shell.config.projects[0].folder.clone();
+        shell.toggle_projects(&mut ui);
+        shell.panels.last_mut().unwrap().folder = Some(folder.clone());
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "project-tab:Design");
+        settle(&mut ui, &mut shell);
+        assert_eq!(value(&ui, "design-field:heading_font"), "Inter, Global");
+        assert!(!has(&ui, "project-design-reset"));
+        for (key, text) in [("file", "DESIGN.md"), ("heading_font", "Lora")] {
+            click(&mut ui, &mut shell, &format!("design-field:{key}"));
+            settle(&mut ui, &mut shell);
+            frame(&mut ui, &mut shell, vec![Key::Text(text.into())]);
+            frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+            settle(&mut ui, &mut shell);
+        }
+        assert_eq!((value(&ui, "design-field:heading_font").as_str(), value(&ui, "design-field:file").as_str()), ("Lora", "DESIGN.md, Not found"));
+        let said = Config { folder: Some(folder), ..shell.config.clone() }.design();
+        assert!(said.contains("Heading font: Lora") && !said.contains("Design file"));
+        click(&mut ui, &mut shell, "project-design-reset");
+        settle(&mut ui, &mut shell);
+        assert!(!shell.config.projects[0].own_design() && !shell.config.projects[0].design_off && value(&ui, "design-field:heading_font") == "Inter, Global");
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+Z".into())]);
+        assert_eq!(shell.config.projects[0].design[0], "Lora", "a reset can be taken back");
+        settle(&mut ui, &mut shell);
+        click(&mut ui, &mut shell, "project-design");
+        settle(&mut ui, &mut shell);
+        assert!(shell.config.projects[0].design_off && !has(&ui, "design-field:heading_font"));
+        assert!(design_rows::tall(&ui, design_rows::Row::Field(NOTES)) > ui.px(ROW));
     }
 
     #[test]
