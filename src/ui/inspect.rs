@@ -1003,9 +1003,11 @@ pub fn diffs(ui: &mut Ui, d: &Diffs, scroll: &mut Scroll, card: Rect, shift: f32
                 ui.fill(clip, ui.px(4.0), HOVER);
                 let tone = if hot { TEXT } else { DIM };
                 let at = Rect { x: r.x + number + gap, ..r };
-                ui.text_in(if *open { CHEVRON_DOWN } else { CHEVRON }, Rect { y: r.y + ui.px(1.0), ..at }, ui.px(10.0), tone, Font::Icon, Some(clip));
+                if live {
+                    ui.text_in(if *open { CHEVRON_DOWN } else { CHEVRON }, Rect { y: r.y + ui.px(1.0), ..at }, ui.px(10.0), tone, Font::Icon, Some(clip));
+                }
                 let label = plural(*count as usize, "unmodified line");
-                ui.text_in(&label, Rect { x: at.x + ui.px(16.0), ..r }, size, tone, Font::Text, Some(clip));
+                ui.text_in(&label, Rect { x: at.x + if live { ui.px(16.0) } else { 0.0 }, ..r }, size, tone, Font::Text, Some(clip));
                 if live {
                     let (hint, verb) = if *open { ("Click to hide these lines", "Hide") } else { ("Click to show these lines", "Show") };
                     ui.hint(clip, hint);
