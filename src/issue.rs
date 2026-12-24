@@ -1,5 +1,5 @@
 use crate::pr::clean;
-use crate::review::{ask, gh, prose};
+use crate::review::{SILENT, ask, gh};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -16,6 +16,7 @@ pub struct Form {
     pub labels: Vec<String>,
     pub people: Vec<String>,
     pub milestone: Option<u64>,
+    pub posted: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -51,6 +52,7 @@ pub enum Sent {
     Busy,
     Done(String, u64, String),
     Failed(String),
+    Unsure,
 }
 
 #[derive(Default)]
@@ -61,6 +63,7 @@ pub struct Load {
     pub busy: bool,
     pub error: Option<String>,
     pub sent: Sent,
+    pub news: bool,
     asked: Vec<PathBuf>,
     turn: u64,
 }
@@ -79,15 +82,15 @@ fn nodes<'a>(v: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> {
     v[k]["nodes"].as_array().into_iter().flatten()
 }
 
-pub fn facts(repo: &str, v: &Value) -> Facts {
-    let names = |v: &Value| nodes(v, "labels").map(|l| word(l, "name").to_string()).filter(|n| !n.is_empty()).collect::<Vec<_>>();
-    Facts {
 fn bare(body: &str) -> String {
     let body = body.replace("\r\n", "\n");
     let front = body.strip_prefix("---\n").and_then(|b| b.split_once("\n---\n")).filter(|(head, _)| head.lines().any(|l| l.starts_with("name:") || l.starts_with("about:")));
     front.map_or(body.as_str(), |f| f.1.trim_start_matches('\n')).to_string()
 }
 
+pub fn facts(repo: &str, v: &Value) -> Facts {
+    let names = |v: &Value| nodes(v, "labels").map(|l| word(l, "name").to_string()).filter(|n| !n.is_empty()).collect::<Vec<_>>();
+    Facts {
         repo: repo.into(),
         shut: match () {
             _ if v["isArchived"] == true => "This repository is archived, so it takes no new issues",
@@ -223,10 +226,11 @@ pub fn create(hub: &Hub, f: &Form) -> bool {
     std::thread::spawn(move || {
         let sent = match gh(&["api", "-X", "POST", &format!("repos/{}/issues", f.repo), "--input", "-"], Some(payload(&f).to_string().as_bytes())) {
             Ok(text) => made(&f.repo, &text),
-            Err(e) if e.starts_with("GitHub did not answer") => Sent::Failed("GitHub did not answer, so the issue may or may not be there. Look at the repository's issues before you create it again".into()),
+            Err(e) if e.starts_with(SILENT) => Sent::Unsure,
             Err(e) => Sent::Failed(e),
         };
-        lock(&hub).sent = sent;
+        let mut l = lock(&hub);
+        (l.sent, l.news) = (sent, true);
     });
     true
 }
@@ -235,18 +239,18 @@ fn made(repo: &str, text: &str) -> Sent {
     let v: Value = serde_json::from_str(text).unwrap_or_default();
     match v["number"].as_u64() {
         Some(n) => Sent::Done(repo.into(), n, clean(word(&v, "title"), TITLE_CHARS)),
-        None => Sent::Failed("GitHub took it but sent an answer Nova could not read. Look at the repository's issues before you create it again".into()),
+        None => Sent::Unsure,
     }
 }
 
 pub fn render(f: &Form) -> String {
-    json!({"repo": f.repo, "title": f.title, "body": f.body, "labels": f.labels, "assignees": f.people, "milestone": f.milestone}).to_string()
+    json!({"repo": f.repo, "title": f.title, "body": f.body, "labels": f.labels, "assignees": f.people, "milestone": f.milestone, "posted": f.posted}).to_string()
 }
 
 pub fn parse(text: &str) -> Form {
     let v: Value = serde_json::from_str(text).unwrap_or_default();
     let list = |k: &str| v[k].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
-    Form { repo: word(&v, "repo").into(), title: word(&v, "title").into(), body: word(&v, "body").into(), labels: list("labels"), people: list("assignees"), milestone: v["milestone"].as_u64() }
+    Form { repo: word(&v, "repo").into(), title: word(&v, "title").into(), body: word(&v, "body").into(), labels: list("labels"), people: list("assignees"), milestone: v["milestone"].as_u64(), posted: v["posted"] == true }
 }
 
 pub fn demo(repo: &str) -> Facts {
@@ -286,7 +290,7 @@ mod tests {
 
     #[test]
     fn facts_say_who_may_sort_and_whether_the_repository_takes_issues() {
-        let v = json!({"hasIssuesEnabled": true, "isArchived": false, "viewerPermission": "READ", "labels": {"nodes": [{"name": "bug", "description": null}]}, "assignableUsers": {"nodes": [{"login": "sam"}]}, "milestones": {"nodes": [{"number": 3, "title": "2.4"}]}, "issueTemplates": [{"name": "Bug", "title": null, "body": "<!-- hint -->Steps", "about": "x", "labels": {"nodes": [{"name": "bug"}]}}]});
+        let v = json!({"hasIssuesEnabled": true, "isArchived": false, "viewerPermission": "READ", "labels": {"nodes": [{"name": "bug", "description": null}]}, "assignableUsers": {"nodes": [{"login": "sam"}]}, "milestones": {"nodes": [{"number": 3, "title": "2.4"}]}, "issueTemplates": [{"name": "Bug", "title": null, "body": "---\nname: Bug\nabout: x\n---\n\n<!-- hint -->\r\nSteps ![a](b) `vec![1]`\n", "about": "x", "labels": {"nodes": [{"name": "bug"}]}}]});
         let f = facts("joe/api", &v);
         assert!(!f.sorts && f.shut.is_empty() && f.templates[0].body == "<!-- hint -->\nSteps ![a](b) `vec![1]`\n" && f.milestones == [(3, "2.4".to_string())]);
         assert_eq!(bare("---\nRule\n---\ntext"), "---\nRule\n---\ntext");
@@ -323,7 +327,7 @@ mod tests {
         lock(&hub).sent = Sent::Failed("x".into());
         assert!(create(&hub, &f), "a failed one can be tried again");
         assert_eq!(made("joe/api", r#"{"number": 7, "title": "T"}"#), Sent::Done("joe/api".into(), 7, "T".into()));
-        assert!(matches!(made("joe/api", "?"), Sent::Failed(_)));
+        assert_eq!(made("joe/api", "?"), Sent::Unsure);
         let places = [Place { repo: "a/a".into(), folder: "a".into() }, Place { repo: "b/b".into(), folder: "b".into() }];
         assert_eq!([first(&places, Path::new("b"), false).map(|p| p.repo.as_str()), first(&places, Path::new("c"), false).map(|p| p.repo.as_str()), first(&places, Path::new("c"), true).map(|p| p.repo.as_str())], [Some("b/b"), None, Some("a/a")]);
     }

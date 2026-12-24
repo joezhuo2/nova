@@ -1289,6 +1289,8 @@ rows stay, and so does the thinking orb.
   fills in one of the repository's Markdown templates and keeps text you wrote.
   Labels, assignees and milestone need the right to sort issues there. The
   draft stays after a restart until **Create issue** sends it or you clear it.
+  When GitHub does not answer, the form asks you to choose **Create again** or
+  **It is there**.
 - **Worktrees**, a tab of the **Code** card, lists the extra git worktrees of
   your projects and of the folders your chats run in: branch, changes that are
   not committed, last change and the chat that works there. Sort by **Time** or

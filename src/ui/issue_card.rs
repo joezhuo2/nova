@@ -47,12 +47,14 @@ pub struct Card {
     at: Spot,
     fitted: Option<Arc<Facts>>,
     clearing: bool,
+    seen: bool,
+    warned: bool,
     dirty: Option<f32>,
 }
 
 impl Card {
     fn save(&mut self, wait: bool) {
-        if let (Some(f), true) = (&self.form, self.dirty.take().is_some()) {
+        if let (Some(f), true) = (&self.form, self.dirty.take().is_some() || review::unsaved(STORE).is_some()) {
             review::keep(STORE, issue::render(f), wait);
         }
     }
@@ -156,13 +158,16 @@ impl Shell {
         } else if !title.is_empty() && f.title.trim().is_empty() {
             f.title = title.into();
         }
+        let doubt = f.posted;
         let other = !title.is_empty() && f.title != title;
         (c.here, c.at, c.clearing, c.fitted) = (here, if f.title.is_empty() { Spot::Title } else { Spot::Body }, false, None);
         c.fill(ui);
         {
             let mut l = issue::lock(&c.hub);
-            if matches!(l.sent, Sent::Done(..) | Sent::Failed(_)) {
+            if matches!(l.sent, Sent::Done(..)) && (c.seen || !title.is_empty()) {
                 l.sent = Sent::No;
+            } else if doubt && l.sent == Sent::No {
+                l.sent = Sent::Unsure;
             }
             if demo {
                 l.places = crate::pulls::demo().into_iter().map(|r| Place { repo: r.repo, folder: r.home }).collect();
@@ -205,11 +210,30 @@ impl Shell {
             return;
         }
         c.read(ui);
-        let (place, facts, done) = {
-            let l = issue::lock(&c.hub);
+        let (place, facts, done, news) = {
+            let mut l = issue::lock(&c.hub);
             let place = issue::first(&l.places, c.here.as_deref().unwrap_or(Path::new("")), !l.looking).map(|p| p.repo.clone());
-            (place, l.facts.clone(), matches!(l.sent, Sent::Done(..)))
+            (place, l.facts.clone(), matches!(l.sent, Sent::Done(..)), std::mem::take(&mut l.news).then(|| l.sent.clone()))
         };
+        if let Some(sent) = news {
+            let name = c.form.as_ref().map_or(String::new(), |f| f.repo.clone());
+            let said = match &sent {
+                Sent::Done(repo, number, _) => format!("Issue #{number} is created in {repo}"),
+                Sent::Failed(e) => format!("Your issue for {name} was not created. {e}"),
+                _ => format!("{}, so your issue for {name} may or may not be there. Open it to choose", review::SILENT),
+            };
+            c.seen = self.open && self.panels.iter().any(|p| p.issue && !p.closing);
+            if !c.seen {
+                (self.notice_ok, self.notice) = (done, Some(said));
+            }
+            c.form.iter_mut().for_each(|f| f.posted = sent == Sent::Unsure);
+            c.dirty = Some(f32::MIN);
+        }
+        let bad = review::unsaved(STORE);
+        if let Some(e) = bad.as_ref().filter(|_| !c.warned) {
+            (self.notice_ok, self.notice) = (false, Some(e.clone()));
+        }
+        c.warned = bad.is_some();
         let blank = c.form.as_ref().is_some_and(|f| f.repo.is_empty());
         if let Some(repo) = place.filter(|_| blank && !done) {
             c.choose(&repo, ui.time);
@@ -240,6 +264,7 @@ impl Shell {
             (l.places.clone(), l.looking, l.facts.clone().filter(|x| x.repo == f.repo), l.busy, l.error.clone(), l.sent.clone(), issue::unready(&l, f))
         };
         if let Sent::Done(repo, number, title) = &sent {
+            self.code.issue.seen = true;
             return self.issue_made(ui, (repo, *number, title), area, focused);
         }
         let (row, gap, small, size) = (ui.px(ROW), ui.px(S8), ui.px(12.0), ui.px(13.0));
@@ -298,8 +323,10 @@ impl Shell {
         let here = self.code.issue.here.as_deref().and_then(crate::config::folder_name).filter(|_| missing && !demo);
         let (said, bad) = match (&sent, &error, reason) {
             (Sent::Failed(e), ..) => (format!("Not created. {e}. Your text is kept"), true),
+            (Sent::Unsure, ..) => (format!("{}, so the issue may or may not be there. Look at the repository's issues, then choose", review::SILENT), true),
             (Sent::Busy, ..) => ("Creating the issue…".into(), false),
             (_, Some(e), _) => (e.clone(), true),
+            _ if self.code.issue.warned => (review::unsaved(STORE).unwrap_or_default(), true),
             _ if form.repo.is_empty() && !looking => (NO_REMOTE.into(), true),
             _ if facts.as_ref().is_some_and(|f| !f.shut.is_empty()) => (facts.as_ref().map_or("", |f| f.shut).into(), true),
             _ if busy || form.repo.is_empty() => ("Reading the repository…".into(), false),
@@ -339,13 +366,13 @@ impl Shell {
             }
         }
 
-        let bar = Rect { y: foot, h: row, ..area };
+        let (bar, doubt) = (Rect { y: foot, h: row, ..area }, sent == Sent::Unsure);
         if above {
             let r = Rect { y: foot - note, h: note, ..area };
-            ui.wrapped(&said, Vec2::new(r.x, r.y), small, RED, Font::Text, area.w, Some(area));
+            ui.wrapped(&said, Vec2::new(r.x, r.y), small, if doubt { super::super::AMBER } else { RED }, Font::Text, area.w, Some(area));
             ui.describe("issue-said", Role::Label, said.clone(), r);
         }
-        let (r, go) = chip(ui, Chip { key: "issue-create", word: if sending { "Creating…" } else { "Create issue" }, tip: "Sends it to GitHub (Ctrl+Enter)", off: reason, on: reason.is_none() }, area.x + area.w, bar, area);
+        let (r, go) = chip(ui, Chip { key: "issue-create", word: if sending { "Creating…" } else if doubt { "Create again" } else { "Create issue" }, tip: "Sends it to GitHub (Ctrl+Enter)", off: reason, on: reason.is_none() && !doubt }, area.x + area.w, bar, area);
         let mut left = r.x - gap;
         if error.is_some() && !form.repo.is_empty() {
             let (r, again) = chip(ui, Chip { key: "issue-again", word: "Try again", tip: "Reads the repository again", off: busy.then_some("It is loading"), on: false }, left, bar, area);
@@ -354,7 +381,13 @@ impl Shell {
                 self.learn_repo(&form.repo);
             }
         }
-        if !(form.title.is_empty() && form.body.is_empty()) && !sending {
+        if doubt {
+            let (r, hit) = chip(ui, Chip { key: "issue-there", word: "It is there", tip: "Empties the form", off: None, on: false }, left, bar, area);
+            left = r.x - gap;
+            if hit {
+                self.wipe_issue(ui);
+            }
+        } else if !(form.title.is_empty() && form.body.is_empty()) && !sending {
             let sure = self.code.issue.clearing;
             let (r, hit) = chip(ui, Chip { key: "issue-clear", word: if sure { "Clear it?" } else { "Clear" }, tip: if sure { "Click again to delete this text" } else { "Empties the form" }, off: None, on: sure }, left, bar, area);
             left = r.x - gap;
@@ -370,7 +403,7 @@ impl Shell {
                 ui.loading(&said, r, small, DIM, Some(r));
             } else {
                 let text = ui.fit(&said, small, Font::Text, r.w);
-                ui.text_in(&text, r, small, if bad { RED } else { DIM }, Font::Text, Some(r));
+                ui.text_in(&text, r, small, if doubt { super::super::AMBER } else if bad { RED } else { DIM }, Font::Text, Some(r));
                 if text != said {
                     ui.hint(r, &said);
                 }
@@ -380,8 +413,10 @@ impl Shell {
         if (go || submit) && reason.is_none() {
             if demo {
                 issue::lock(&self.code.issue.hub).sent = Sent::Done(form.repo.clone(), 43, form.title.trim().into());
-            } else {
-                issue::create(&self.code.issue.hub, &form);
+            } else if issue::create(&self.code.issue.hub, &form) {
+                let c = &mut self.code.issue;
+                (c.seen, c.dirty) = (false, Some(f32::MIN));
+                c.form.iter_mut().for_each(|f| f.posted = true);
             }
         } else if submit {
             (self.notice_ok, self.notice) = (false, reason.map(String::from));
@@ -496,9 +531,24 @@ mod tests {
         issue::lock(&shell.code.issue.hub).sent = Sent::Failed("offline".into());
         shell.tend_issue(&mut ui);
         assert_eq!(ui.inputs[title].text(), "Paste crashes", "a failure keeps the form");
-        issue::lock(&shell.code.issue.hub).sent = Sent::Done("joe/api".into(), 7, "Paste crashes".into());
+        let end = |s: &Shell, sent| {
+            let mut l = issue::lock(&s.code.issue.hub);
+            (l.sent, l.news) = (sent, true);
+        };
+        (shell.open, shell.notice) = (false, None);
+        end(&shell, Sent::Unsure);
         shell.tend_issue(&mut ui);
-        assert!(form(&shell) == Form::default() && ui.inputs[title].text().is_empty());
+        assert!(form(&shell).posted && shell.notice.take().is_some_and(|n| n.contains("may or may not be there")));
+        issue::lock(&shell.code.issue.hub).sent = Sent::No;
+        shell.open_issue(&mut ui, "", None);
+        assert_eq!(issue::lock(&shell.code.issue.hub).sent, Sent::Unsure, "the doubt is still there after a restart");
+        shell.open = false;
+        end(&shell, Sent::Done("joe/api".into(), 7, "Paste crashes".into()));
+        shell.tend_issue(&mut ui);
+        assert!(form(&shell) == Form::default() && ui.inputs[title].text().is_empty() && shell.notice.take().is_some_and(|n| n.contains("#7")));
+        shell.open_issue(&mut ui, "", None);
+        assert!(matches!(issue::lock(&shell.code.issue.hub).sent, Sent::Done(..)), "the number is shown once when the card was closed");
+        shell.code.issue.seen = true;
         shell.open_issue(&mut ui, "", Some("/work/web".into()));
         shell.tend_issue(&mut ui);
         assert!(form(&shell).repo == "joe/web" && issue::lock(&shell.code.issue.hub).sent == Sent::No, "opening it again starts a new one");
