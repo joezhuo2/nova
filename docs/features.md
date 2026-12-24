@@ -1236,6 +1236,9 @@ rows stay, and so does the thinking orb.
   after the command becomes its title. Nothing else goes in the link: no
   paths, folders, session names, account or transcript. You review and submit
   it there.
+- **About Nova**, the last row of the bar's `☰` menu, shows the version you have
+  and your system, with an icon that copies both, and links to the source,
+  releases, privacy page and licence.
 - `/vim` turns Vim keys in the message box on or off.
 
 ## Usage and tray

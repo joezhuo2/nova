@@ -4,6 +4,9 @@ use crate::notes::{self, Notes};
 
 pub(super) const HEALTH: &str = "\u{E95E}";
 pub(super) const NOTES: &str = "\u{E8A5}";
+pub(super) const ABOUT: &str = "\u{E897}";
+const REPO: &str = "https://github.com/joezhuo2/nova";
+const SAID: &str = "A native app for managing AI coding agents from Claude, Codex, Gemini and other providers in one window.";
 pub(super) const SIGN_OUT: &str = "sign-out";
 const TABS: [&str; 2] = ["Nova", "Claude Code"];
 
@@ -71,6 +74,61 @@ impl Shell {
         ui.link = Some(notes::feedback_url(title, env!("CARGO_PKG_VERSION"), &crate::platform::os_version(), cli.as_deref()));
         let said = if self.repos.demo.is_some() { "The demo opens no browser" } else { "Opened a new Nova issue in your browser: say what happened, then submit it" };
         (self.notice_ok, self.notice) = (true, Some(said.into()));
+    }
+
+    pub(super) fn toggle_about(&mut self, ui: &mut Ui) {
+        if let Some(p) = self.panels.last_mut().filter(|p| p.about && self.open) {
+            (p.closing, self.open) = (true, false);
+            return;
+        }
+        self.focus_on(ui, "", Panel { about: true, ..Panel::default() });
+        if let Some(p) = self.panels.last_mut() {
+            p.sub = Some(format!("{} · {}", env!("CARGO_PKG_VERSION"), crate::platform::os_version()));
+        }
+    }
+
+    pub(super) fn about_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect) {
+        let (size, small, tall) = (ui.px(13.0), ui.px(12.0), ui.px(32.0));
+        let view = ui.well(area);
+        let version = p.sub.clone().unwrap_or_default();
+        let (x, w) = (view.x + ui.px(8.0), view.w - ui.px(16.0));
+        let (head, gap) = (ui.px(48.0), ui.px(12.0));
+        let said = ui.wrapped_height(SAID, size, w);
+        let y = ui.scroll_top(&mut p.scroll, view, head + gap + said + gap + tall);
+        let orb = ui.px(40.0);
+        let mark = Rect::new(x, y + ((head - orb) * 0.5).round(), orb, orb);
+        if mark.within(&view) {
+            ui.orb(mark, orb);
+        }
+        let row = Rect::new(x + orb + gap, y, w - orb - gap, head);
+        ui.text_in("Nova", Rect { h: ui.px(26.0), ..row }, ui.px(18.0), TEXT, Font::Title, Some(view));
+        let copy = Rect::new(row.x + row.w - ui.px(28.0), y + ui.px(10.0), ui.px(28.0), ui.px(28.0));
+        let line = Rect { y: y + ui.px(26.0), w: row.w - ui.px(36.0), h: ui.px(20.0), ..row };
+        let shown = ui.fit(&version, small, Font::Text, line.w);
+        ui.text_in(&shown, line, small, DIM, Font::Text, Some(view));
+        ui.describe("about-version", Role::Label, version.clone(), line.intersect(&view));
+        ui.press_icon("about:copy", copy, "\u{E8C8}", size, DIM);
+        ui.hint(copy, "Copy the version and system");
+        ui.describe("about-copy", Role::Button, "Copy the version and system", copy.intersect(&view));
+        if ui.clicked(copy.intersect(&view)) {
+            Ui::copy(format!("Nova {version}"));
+            (self.notice_ok, self.notice) = (true, Some("Copied the version and system".into()));
+        }
+        ui.wrapped(SAID, Vec2::new(x, y + head + gap), size, TEXT, Font::Text, w, Some(view));
+        let links = Rect::new(x, y + head + gap * 2.0 + said, w, tall);
+        let mut right = x;
+        for (key, name, to) in [("source", "Source on GitHub", ""), ("releases", "Release notes", "/releases"), ("privacy", "Privacy", "/blob/main/docs/privacy.md"), ("licence", "MIT licence", "/blob/main/LICENSE")] {
+            right += ui.measure(name, small, Font::Text) + ui.px(S16);
+            let c = word_chip(ui, name, right, links, view);
+            right += ui.px(8.0);
+            let to = format!("{REPO}{to}");
+            ui.hint(c, &to);
+            ui.describe(format!("about-{key}"), Role::Link, name, c.intersect(&view));
+            if ui.clicked(c.intersect(&view)) {
+                ui.link = Some(to);
+            }
+        }
+        ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
     }
 
     pub(super) fn doctor_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) {

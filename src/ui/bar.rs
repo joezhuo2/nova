@@ -1114,6 +1114,7 @@ struct Panel {
     pastes: Vec<String>,
     outside: Option<Outside>,
     doctor: bool,
+    about: bool,
     notes: bool,
     projects: bool,
     dashboard: bool,
@@ -1195,6 +1196,7 @@ impl Panel {
             (self.history, "history"),
             (self.system, "system"),
             (self.doctor, "doctor"),
+            (self.about, "about"),
             (self.notes, "notes"),
             (self.dashboard, "dashboard"),
         ];
@@ -6608,6 +6610,7 @@ impl Shell {
             (format!("{} Release notes\tWhat changed in each version of Nova and of Claude Code", help::NOTES), "notes"),
             (check, "update"),
             (format!("{FEEDBACK} Send feedback\tOpens a new Nova issue on GitHub in your browser, with your Nova, OS and CLI versions filled in"), "feedback"),
+            (format!("{} About Nova\tThe version you have, the licence, and links to the source, releases and privacy page", help::ABOUT), "about"),
         ]
     }
 
@@ -6672,6 +6675,7 @@ impl Shell {
             ("dashboard", _) => self.toggle_dashboard(ui),
             ("update", _) => return Some(Action::Tray(TrayEvent::Update)),
             ("feedback", _) => self.feedback(ui, ""),
+            ("about", _) => self.toggle_about(ui),
             _ => {}
         }
         None
@@ -7433,7 +7437,7 @@ impl Shell {
             badge(ui, MENU, at);
         }
         let tip = match tasks {
-            0 => "More: session list, library, setup, manage, code, dashboard, usage history, system, release notes, updates and feedback".to_string(),
+            0 => "More: session list, library, setup, manage, code, dashboard, usage history, system, release notes, updates, feedback and about".to_string(),
             n => format!("More ({} running)", inspect::plural(n, "background task")),
         };
         if !open {
@@ -8400,6 +8404,7 @@ impl Shell {
                 (_, "dashboard") => (VIEW, "Dashboard", "dashboard", "dashboard-title"),
                 (_, "system") => (help::HEALTH, "System", "system", "system-title"),
                 (_, "doctor") => (help::HEALTH, "Doctor", "doctor", "doctor-title"),
+                (_, "about") => (help::ABOUT, "About Nova", "about", "about-title"),
                 _ => (help::NOTES, "Release notes", "release notes", "notes-title"),
             };
             let place = match p.folder.as_deref().filter(|_| p.setup).and_then(crate::remote::name) {
@@ -8465,6 +8470,8 @@ impl Shell {
                 self.doctor_card(ui, p, area, focused);
             } else if history > 1.0 && p.dashboard {
                 self.dashboard_card(ui, v, p, area, focused);
+            } else if history > 1.0 && p.about {
+                self.about_card(ui, p, area);
             } else if history > 1.0 && p.notes {
                 self.notes_card(ui, p, area, focused);
             } else if history > 1.0 && p.imports {
@@ -13483,6 +13490,16 @@ mod tests {
             let action = frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
             assert!(matches!(action, Some(Action::Slash(None, ref n, _)) if n == name), "/{name} is Nova's own");
         }
+        ui.link = None;
+        shell.more_run(&mut ui, "about", None);
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().about && ui.access.iter().any(|a| a.key == "about-version" && a.label.starts_with(env!("CARGO_PKG_VERSION"))));
+        for (key, end) in [("about-source", "/nova"), ("about-releases", "/nova/releases"), ("about-privacy", "/docs/privacy.md"), ("about-licence", "/LICENSE")] {
+            click(&mut ui, &mut shell, key);
+            assert!(ui.link.take().is_some_and(|l| l.starts_with("https://github.com/joezhuo2/nova") && l.ends_with(end)), "{key}");
+        }
+        shell.more_run(&mut ui, "about", None);
+        assert!(shell.top().closing, "the row closes the card again");
         shell.open_doctor(&mut ui, None);
         settle(&mut ui, &mut shell);
         assert!(shell.top().doctor && ui.access.iter().any(|a| a.key == "doctor-again"));
