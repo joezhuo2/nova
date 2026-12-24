@@ -1022,7 +1022,8 @@ rows stay, and so does the thinking orb.
   `/schedule here every 30m PROMPT` always means the open chat. If the chat
   is working or waits for you, the prompt waits in its queue, once, however
   many runs pass. If the chat is gone, cannot be resumed or is open in
-  another program, the schedule stays and shows why, with **Try again**.
+  another program, or a new chat cannot start, the schedule stays and shows
+  why, with **Try again**.
   `/schedule` alone, or the **Scheduled prompts** tab of the **Manage** card,
   lists them soonest first. Each has a menu for **New chat each time**,
   **Keep one chat** (the next run starts a chat and later runs continue it)
@@ -1030,7 +1031,9 @@ rows stay, and so does the thinking orb.
   to remove it; clicking one that continues a chat opens the chat. They run
   while Nova is open, the tray included. A run missed while Nova was closed is skipped,
   unless **Run missed schedules** is on under Settings > New agents: then it
-  runs once when Nova opens.
+  runs once when Nova opens. A run that was still waiting for its chat when
+  Nova closed follows the same setting: it runs once, or its row says it did
+  not run.
 
 ## External sessions
 

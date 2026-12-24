@@ -88,9 +88,16 @@ pub fn enqueue(queue: &mut String, said: &str) {
     *queue = format!("{queue}{}{said}", if queue.is_empty() { "" } else if alone { "\u{C}" } else { "\n\n" });
 }
 
+pub fn leads(part: &str, said: &str) -> bool {
+    part.strip_prefix(said).is_some_and(|rest| rest.is_empty() || rest.starts_with("\n\n"))
+}
+
+pub fn holds(queue: &str, said: &str) -> bool {
+    queue.split(BREAK).any(|part| leads(part, said))
+}
+
 pub fn enqueue_once(queue: &mut String, said: &str) {
-    let has = |part: &str| part.strip_prefix(said).is_some_and(|rest| rest.is_empty() || rest.starts_with("\n\n"));
-    if !queue.split(BREAK).any(has) {
+    if !holds(queue, said) {
         *queue = format!("{queue}{}{said}", if queue.is_empty() { "" } else { "\u{C}" });
     }
 }
