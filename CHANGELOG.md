@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.10] - 2026-12-23
+
+- **System** in the bar's `☰` menu shows how busy your computer is: rings for the processor, memory, disk and graphics, and below them what each chat, or each project, is using. Nova measures only while that card or the dashboard's System section is open (#378).
+- **Up to three cards on the right in Console.** Dashboard, Usage history, System and Release notes stand one above the other instead of replacing each other. Drag the gap between them to share out the height; the open cards and their heights come back at the next start (#379).
+- **Dashboard.** A card in the `☰` menu with the most important lines of the others: plan limits and today's tokens, agents that need you, background tasks, scheduled prompts, working agents, how busy the computer is and what this version changed. Click a line to open it; **Edit** picks the sections and their order (#380).
+- **Active work.** Chats that are running, or waiting on you mid-turn, sit in their own group at the top of the session list, with their folder's name beside them. They go back under their folder a few seconds after they stop (#381).
+
 ## [0.6.9] - 2026-12-23
 
 - An empty new-chat pane in Console has its message box and microphone in the pane instead of the bar, and the greeting over a new chat changes from one to the next (#373).
