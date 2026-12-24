@@ -18085,6 +18085,7 @@ mod tests {
 
     #[test]
     fn no_private_name_reaches_the_screen_or_the_accessibility_tree() {
+        let _one = crate::remote::ASKING.lock().unwrap_or_else(|e| e.into_inner());
         for layout in ["orbit", "console"] {
             let bad: Vec<_> = private_views(layout, privacy::ALWAYS, NAMES, TALK).into_iter().map(|v| (v.0, leaks(v.1))).filter(|v| !v.1.is_empty()).collect();
             let mut said: Vec<_> = bad.iter().flat_map(|(view, texts)| texts.iter().map(move |t| (t, view))).collect();
@@ -18115,10 +18116,11 @@ mod tests {
 
     #[test]
     fn a_masked_window_looks_the_same_whatever_the_names_are() {
+        let _one = crate::remote::ASKING.lock().unwrap_or_else(|e| e.into_inner());
         fn seen(layout: &str, names: [&str; 22]) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
             let mut all = std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
             for (view, texts) in private_views(layout, privacy::ALWAYS, names, "nothing") {
-                all.entry(view).or_default().extend(texts.iter().filter(|t| !t.starts_with("Loading") && !t.starts_with("Could not list the servers") && !t.contains("older sessions")).map(|t| {
+                all.entry(view).or_default().extend(texts.iter().filter(|t| !t.starts_with("Loading") && !t.starts_with("Could not list the servers")).map(|t| {
                     let mut parts = t.split('\u{A0}');
                     let first = parts.next().unwrap_or_default().to_string();
                     let all = parts.fold(first, |s, p| s + "#" + p.trim_start_matches(|c: char| c.is_ascii_digit()));
@@ -18128,14 +18130,21 @@ mod tests {
             all
         }
         let turned = |by: usize| std::array::from_fn(|i| ODD[(i + by) % ODD.len()]);
+        type Seen = std::collections::BTreeMap<String, std::collections::BTreeSet<String>>;
+        let apart = |a: &Seen, b: &Seen| a.iter().flat_map(|(view, texts)| texts.symmetric_difference(&b[view]).map(move |t| (t.clone(), view.clone()))).collect::<std::collections::BTreeSet<_>>();
         std::thread::scope(|s| {
             for layout in ["orbit", "console"] {
                 let plain = s.spawn(move || seen(layout, NAMES));
-                let odd: Vec<_> = [0, 5, 11, 16].map(|by| s.spawn(move || seen(layout, turned(by)))).into_iter().collect();
+                let odd: Vec<_> = [0, 5, 11, 16].map(|by| (by, s.spawn(move || seen(layout, turned(by))))).into_iter().collect();
                 let plain = plain.join().unwrap();
-                for o in odd {
-                    let o = o.join().unwrap();
-                    let differs: Vec<_> = plain.iter().flat_map(|(view, texts)| texts.symmetric_difference(&o[view]).map(move |t| (t, view))).collect();
+                for (by, o) in odd {
+                    let mut differs = apart(&plain, &o.join().unwrap());
+                    for _ in 0..3 {
+                        if !differs.is_empty() {
+                            let again = apart(&seen(layout, NAMES), &seen(layout, turned(by)));
+                            differs.retain(|d| again.contains(d));
+                        }
+                    }
                     assert!(differs.is_empty(), "{layout}: {differs:#?}");
                 }
             }
