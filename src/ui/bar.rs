@@ -56,6 +56,8 @@ mod share_row;
 mod local_rows;
 #[path = "remote_rows.rs"]
 mod remote_rows;
+#[path = "standard_rows.rs"]
+mod standard_rows;
 #[path = "voice_rows.rs"]
 mod voice_rows;
 #[path = "handoff_ui.rs"]
@@ -274,7 +276,7 @@ const LAUNCH: [(&str, &str); 20] = [
     ("Time estimates", "The agent now and then says how much working time it still needs, and the chat shows it after the time of its last message, like ~25m left. A chat that started others adds what they still need. Applies to new and resumed chats"),
 ];
 const AUTO_ULTRA_ROW: [&str; 2] = ["Auto ultracode", "A new chat whose task looks large, such as an audit, a migration or a prompt of many pages, starts in ultracode, and a notice says so. Only when no other mode is on"];
-const NUMBERS: [[&str; 2]; 8] = [
+const NUMBERS: [[&str; 2]; 10] = [
     ["Finished strands fade after", "Type minutes; 0 means never"],
     ["Most strands in the scene", "Type a number; 0 means no limit"],
     ["Most turns for one message", "New agents stop after this many turns; 0 means no limit"],
@@ -283,8 +285,10 @@ const NUMBERS: [[&str; 2]; 8] = [
     ["Quiet hours", "Notifications wait during these hours, then arrive as one. Type them like 22-7 or 22:30-07:00; nothing turns them off"],
     ["Run size", "The most agents an ultracode chat runs at once; 0 leaves only Nova's limit of 20 chats"],
     ["Zoom", "The size of everything in the Console layout, from 50 to 200 percent. Orbit keeps its own size"],
+    ["Idle CPU target", "The most processor an app agents build may use while nothing happens, as a percent of the whole computer; 0 means they only measure it"],
+    ["Memory target", "The most memory in MB an app agents build may use, child processes included; 0 means they only measure it"],
 ];
-fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize; 2], providers: [usize; 5]) -> Option<&'static str> {
+fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits, rules]: [usize; 3], providers: [usize; 5]) -> Option<&'static str> {
     if let Some(h) = HOTKEYS.get(i) {
         return match h.0 {
             "allow" => Some("Chat"),
@@ -320,6 +324,7 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize
         None if i == limits + 3 => Some("Ultracode"),
         None if i == limits + 5 => Some("Machines"),
         None if i == limits + 6 => Some("Remote control"),
+        None if i == rules => Some(standard_rows::HEADING),
         None if i == providers[0] => Some("Providers"),
         None if i == providers[1] => Some("Usage on the bar"),
         None if i == providers[2] => Some("When one runs out"),
@@ -475,6 +480,7 @@ struct SettingRows {
     dirs: usize,
     limits: usize,
     away: Vec<remote_rows::Row>,
+    rules: Vec<standard_rows::Row>,
     items: usize,
     known: usize,
     logins: Vec<usize>,
@@ -743,6 +749,7 @@ pub struct Shell {
     files: HashMap<PathBuf, Vec<String>>,
     shelled: Arc<Mutex<Vec<(Option<String>, String)>>>,
     env_seen: (f32, usize),
+    standards_seen: (f32, [bool; 4]),
     own_compact: (f32, compact::Own),
     sessions: super::sessions::Sessions,
     pub card: Option<Rect>,
@@ -2087,6 +2094,7 @@ impl Shell {
             files: HashMap::new(),
             shelled: Arc::default(),
             env_seen: (f32::MIN, 0),
+            standards_seen: (f32::MIN, [false; 4]),
             own_compact: (f32::MIN, compact::Own::default()),
             sessions,
             repos: Default::default(),
@@ -6583,7 +6591,7 @@ impl Shell {
         let asking = v.store.agents.iter().any(|a| a.pending_permission.is_some());
         let mut group = "";
         for (i, &(id, name, _)) in HOTKEYS.iter().enumerate() {
-            group = subheading(i, 0, 0, [0; 2], [usize::MAX; 5]).unwrap_or(group);
+            group = subheading(i, 0, 0, [0; 3], [usize::MAX; 5]).unwrap_or(group);
             if matches!(id, "show" | "palette" | "peek") || taken.contains(&id) {
                 continue;
             }
@@ -9143,7 +9151,8 @@ impl Shell {
         let dirs = self.config.add_dirs.len();
         let limits = launch + LAUNCH.len() + dirs + 2;
         let away = self.remote_rows();
-        let items = limits + 6 + away.len();
+        let rules = self.standard_rows();
+        let items = limits + 6 + away.len() + rules.len();
         self.refresh_accounts();
         let known = self.accounts.1.len();
         self.refresh_providers(ui);
@@ -9161,7 +9170,7 @@ impl Shell {
         let general = (HOTKEYS.len() + 1..launch).filter(|i| !bar_rows.contains(i) && !visual.contains(i) && !alerts.contains(i)).collect();
         let providers = (accounts_end..rings_row).chain(servers).chain([rings_row]).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
         let sections = [general, visual, (launch..items).collect(), (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers, alerts];
-        SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
+        SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, rules, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
     }
 
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
@@ -9169,7 +9178,9 @@ impl Shell {
         let field = Rect { h: ui.px(ROW), ..view };
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
-        let SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
+        let SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, rules, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
+        let rule_at = |row| rules.iter().position(|r| *r == row).map_or(usize::MAX, |j| limits + 6 + away.len() + j);
+        let (cpu_row, memory_row) = (rule_at(standard_rows::Row::Cpu), rule_at(standard_rows::Row::Memory));
         let mut edited = false;
         if let Some(j) = p.adding.filter(|_| focused) {
             if ui.key(NamedKey::Escape) {
@@ -9242,7 +9253,7 @@ impl Shell {
         };
         let over_picker = self.picker.as_ref().is_some_and(|k| ui.input.cursor.is_some_and(|c| k.rect.contains(c)));
         let (name_h, apart) = (ui.px(S24), ui.px(S16));
-        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits], [accounts_end, rings_row, switch_row, models_at, servers_at]).filter(|_| !searching)).collect();
+        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits, limits + 6 + away.len()], [accounts_end, rings_row, switch_row, models_at, servers_at]).filter(|_| !searching)).collect();
         let mut tall = 0.0;
         let head_h: Vec<f32> = heads.iter().enumerate().map(|(k, h)| h.map_or(0.0, |_| name_h + if k > 0 { apart } else { 0.0 })).collect();
         let tops: Vec<f32> = head_h.iter().map(|h| (tall += h + row, tall - row).1).collect();
@@ -9319,10 +9330,10 @@ impl Shell {
                     self.config.hotkeys.clear();
                     self.config.save();
                 }
-            } else if let Some(which) = [fade_row, fade_row + 1, limits, limits + 1, limits + 2, quiet_row, limits + 3, zoom_row].iter().position(|&x| x == i) {
+            } else if let Some(which) = [fade_row, fade_row + 1, limits, limits + 1, limits + 2, quiet_row, limits + 3, zoom_row, cpu_row, memory_row].iter().position(|&x| x == i) {
                 let [name, tip] = NUMBERS[which];
                 let c = &self.config;
-                let (n, zero, unit) = [(c.fade_minutes, "Never", " min"), (c.max_strands, "No limit", ""), (c.max_turns, "No limit", " turns"), (c.max_budget, "No cap", " USD"), (0, "None", ""), (0, "Off", ""), (c.run_size, "No limit", " agents"), (c.zoom, "", "%")][which];
+                let (n, zero, unit) = [(c.fade_minutes, "Never", " min"), (c.max_strands, "No limit", ""), (c.max_turns, "No limit", " turns"), (c.max_budget, "No cap", " USD"), (0, "None", ""), (0, "Off", ""), (c.run_size, "No limit", " agents"), (c.zoom, "", "%"), (c.idle_cpu, "Measure only", "%"), (c.idle_memory, "Measure only", " MB")][which];
                 let (words, hours) = (which == 4 || which == 5, which == 5);
                 if ui.hovered(shown) || p.typing == Some(i) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
@@ -9373,6 +9384,8 @@ impl Shell {
                             4 => self.config.append_prompt = digits.trim().to_string(),
                             6 => self.config.run_size = n,
                             7 => self.set_zoom(n.into()),
+                            8 => self.config.idle_cpu = n.min(100),
+                            9 => self.config.idle_memory = n,
                             _ => {
                                 self.config.quiet_hours = crate::toast::hours(&digits).map(|(a, b)| format!("{:02}:{:02}-{:02}:{:02}", a / 60, a % 60, b / 60, b % 60)).unwrap_or_default();
                                 crate::platform::set_quiet(&self.config.quiet_hours);
@@ -9437,6 +9450,8 @@ impl Shell {
                 self.want_remotes |= picked;
             } else if let Some(&which) = i.checked_sub(limits + 6).and_then(|j| away.get(j)) {
                 action = self.remote_row(ui, p, which, remote_rows::At { i, label, r, shown, view, busy, picked, anchored: &mut anchored }).or(action);
+            } else if let Some(&which) = i.checked_sub(limits + 6 + away.len()).and_then(|j| rules.get(j)) {
+                self.standard_row(ui, which, remote_rows::At { i, label, r, shown, view, busy, picked, anchored: &mut anchored });
             } else if i == step_row || i == rate_row || i == density_row || i == shell_row || i == editor_row || i == theme_row {
                 let (head, list, now): ([&str; 2], &Choices, &str) = if i == step_row { (STEP_ROW, STEP_TEXTS, &self.config.step_text) } else if i == shell_row { (SHELL_ROW, crate::term::shells(), crate::term::chosen(&self.config.terminal_shell)) } else if i == editor_row { (EDITOR_ROW, editor::editors(), editor::chosen(&self.config.file_editor)) } else if i == density_row { (DENSITY_ROW, &crate::config::STAR_DENSITIES, &self.config.star_density) } else if i == theme_row { (THEME_ROW, &crate::config::THEMES, &self.config.theme) } else { (RATE_ROW, &crate::config::FRAME_RATES, &self.config.frame_rate) };
                 let at = list.iter().position(|c| c.1 == now).unwrap_or(0);
@@ -10093,7 +10108,13 @@ impl Shell {
                 None if k == LAUNCH.len() + dirs + 5 => NUMBERS[6].join("\t"),
                 None if k == LAUNCH.len() + dirs + 6 => AUTO_ULTRA_ROW.join("\t"),
                 None if k == LAUNCH.len() + dirs + 7 => "Remotes\tSSH WSL machines distros".into(),
-                None if k > LAUNCH.len() + dirs + 7 => self.remote_rows().get(k - LAUNCH.len() - dirs - 8).map_or(String::new(), |&r| self.remote_words(r)),
+                None if k > LAUNCH.len() + dirs + 7 => {
+                    let (j, away) = (k - LAUNCH.len() - dirs - 8, self.remote_rows());
+                    match away.get(j) {
+                        Some(&r) => self.remote_words(r),
+                        None => self.standard_rows().get(j - away.len()).map_or(String::new(), |&r| self.standard_words(r)),
+                    }
+                }
                 None => NUMBERS[k - LAUNCH.len() - dirs].join("\t"),
             },
             None => match i - items {
@@ -13733,6 +13754,39 @@ mod tests {
         let view = View { store: &store, now: 0, hover: None, live: &|_| false, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None };
         let rows: Vec<String> = shell.commands(&ui, &view, 0, &[], false, "dispatch").into_iter().filter(|c| c.text.contains("Dispatch from phone")).map(|c| c.id).collect();
         assert_eq!(rows, ["key:dispatch"], "the palette lists it once");
+    }
+
+    #[test]
+    fn build_standards_are_one_switch_with_groups_and_targets_under_it() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+,".into())]);
+        settle(&mut ui, &mut shell);
+        ui.set_input(shell.search_input, "build standards");
+        settle(&mut ui, &mut shell);
+        let has = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
+        assert!(has(&ui, "standards") && !has(&ui, "standards:spacing") && shell.config.standards().is_empty(), "off shows only the switch");
+        click(&mut ui, &mut shell, "standards");
+        settle(&mut ui, &mut shell);
+        for g in &crate::standards::GROUPS {
+            assert!(has(&ui, &format!("standards:{}", g.id)) && has(&ui, &format!("standards-edit:{}", g.id)), "{}", g.name);
+        }
+        click(&mut ui, &mut shell, "standards:states");
+        settle(&mut ui, &mut shell);
+        assert_eq!(shell.config.standards_off, ["states"]);
+        assert!(shell.config.standards().contains("Performance:") && !shell.config.standards().contains("States:"));
+        click(&mut ui, &mut shell, "standards:states");
+        assert!(shell.config.standards_off.is_empty(), "a second click brings the group back");
+        ui.set_input(shell.search_input, "memory target");
+        settle(&mut ui, &mut shell);
+        let row = ui.access.iter().find(|a| a.label.starts_with("Memory target")).map(|a| a.key.clone()).expect("the target row");
+        click(&mut ui, &mut shell, &row);
+        settle(&mut ui, &mut shell);
+        frame(&mut ui, &mut shell, vec![Key::Text("250".into())]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert_eq!(shell.config.idle_memory, 250);
+        assert!(shell.config.standards().contains("250 MB of memory"));
     }
 
     #[test]

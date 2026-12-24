@@ -159,6 +159,10 @@ pub struct Config {
     pub ultracode: bool,
     pub run_size: u32,
     pub auto_ultracode: bool,
+    pub build_standards: bool,
+    pub standards_off: Vec<String>,
+    pub idle_cpu: u32,
+    pub idle_memory: u32,
     pub last_mode: String,
     pub bar_pins: Vec<String>,
     pub chrome: bool,
@@ -313,6 +317,10 @@ impl Default for Config {
             ultracode: false,
             run_size: RUN_SIZE,
             auto_ultracode: false,
+            build_standards: false,
+            standards_off: Vec::new(),
+            idle_cpu: IDLE_CPU,
+            idle_memory: 0,
             last_mode: String::new(),
             bar_pins: Vec::new(),
             chrome: false,
@@ -375,6 +383,7 @@ impl Default for Config {
 pub const COMPACT_AT: u64 = 400_000;
 pub const WORK_MODES: [(&str, &str); 5] = [("Fast", "fast"), ("Persistent", "persistent"), ("Eco", "eco"), ("Feather", "feather"), ("Ultracode", crate::modes::ULTRACODE)];
 pub const RUN_SIZE: u32 = 10;
+pub const IDLE_CPU: u32 = 1;
 pub const REMOTE_SCOPES: [(&str, &str); 3] = [("All folders", "all"), ("Only these", "only"), ("All except these", "except")];
 pub const NO_MODE: &str = "none";
 
@@ -449,6 +458,9 @@ fn parse(text: &str) -> Config {
     (c.thinking, c.chrome) = (flag("thinking", false), flag("chrome", false));
     let count = |k: &str| t.get(k).and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(0);
     (c.max_turns, c.max_budget) = (count("max_turns"), count("max_budget"));
+    c.build_standards = flag("build_standards", false);
+    c.standards_off = t.get("standards_off").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    (c.idle_cpu, c.idle_memory) = (if t.contains_key("idle_cpu") { count("idle_cpu") } else { IDLE_CPU }, count("idle_memory"));
     c.append_prompt = t.get("append_prompt").and_then(Value::as_str).unwrap_or_default().to_string();
     if let Some(list) = t.get("add_dirs").and_then(Value::as_array) {
         c.add_dirs = list.iter().filter_map(Value::as_str).map(PathBuf::from).collect();
@@ -617,6 +629,10 @@ pub fn render(c: &Config) -> String {
     t.insert("feather".into(), Value::Boolean(c.feather));
     t.insert("ultracode".into(), Value::Boolean(c.ultracode));
     t.insert("auto_ultracode".into(), Value::Boolean(c.auto_ultracode));
+    t.insert("build_standards".into(), Value::Boolean(c.build_standards));
+    t.insert("standards_off".into(), Value::Array(c.standards_off.iter().cloned().map(Value::String).collect()));
+    t.insert("idle_cpu".into(), Value::Integer(c.idle_cpu.into()));
+    t.insert("idle_memory".into(), Value::Integer(c.idle_memory.into()));
     t.insert("run_size".into(), Value::Integer(c.run_size.into()));
     t.insert("last_mode".into(), Value::String(c.last_mode.clone()));
     t.insert("chrome".into(), Value::Boolean(c.chrome));
@@ -850,6 +866,13 @@ impl Config {
     }
 
     /// Extra `claude` arguments from the launch options; worktrees only for a fresh session in a git folder.
+    pub fn standards(&self) -> String {
+        if !self.build_standards {
+            return String::new();
+        }
+        crate::standards::text(|id| !self.standards_off.iter().any(|g| g == id), [self.idle_cpu, self.idle_memory], !self.eco && !self.feather, crate::standards::edited)
+    }
+
     pub fn launch_args(&self, fresh_in: Option<&std::path::Path>) -> Vec<String> {
         let mut args = vec![if self.chrome { "--chrome" } else { "--no-chrome" }.to_string()];
         for dir in &self.add_dirs {
@@ -871,7 +894,7 @@ impl Config {
                 args.extend([flag.to_string(), n.to_string()]);
             }
         }
-        let said = [if self.timeline { PLAN_LINE } else { "" }, self.append_prompt.trim(), &self.modes().text(&self.model)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let said = [if self.timeline { PLAN_LINE } else { "" }, self.append_prompt.trim(), &self.standards(), &self.modes().text(&self.model)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
         if !said.is_empty() {
             args.extend(["--append-system-prompt".to_string(), said]);
         }
@@ -1406,6 +1429,11 @@ hidden_models = [\"claude-fable-5-2\"]");
         assert_eq!(c.launch_args(Some(std::path::Path::new("."))).last().map(String::as_str), Some("--worktree"), "this repo is a git folder");
         let capped = Config { max_turns: 12, max_budget: 5, append_prompt: " Answer in French. ".into(), ..Config::default() };
         assert_eq!(parse(&render(&capped)).launch_args(None), ["--no-chrome", "--max-turns", "12", "--max-budget-usd", "5", "--append-system-prompt", "Answer in French."]);
+        assert_eq!((parse("").build_standards, parse("").idle_cpu, parse("").standards()), (false, IDLE_CPU, String::new()));
+        let strict = Config { build_standards: true, standards_off: crate::standards::GROUPS.iter().map(|g| g.id.to_string()).filter(|id| id != "performance").collect(), idle_cpu: 0, idle_memory: 300, ..Config::default() };
+        let strict = parse(&render(&strict));
+        assert!((strict.idle_cpu, strict.idle_memory) == (0, 300) && strict.launch_args(None)[1] == "--append-system-prompt" && strict.launch_args(None)[2] == strict.standards());
+        assert!(!strict.standards().contains("Reliability:") && strict.standards().starts_with("# Build standards"));
         for (chosen, size) in [(true, "400k"), (false, "1M")] {
             let early = Config { compact_early: Some(chosen), ..Config::default() };
             assert_eq!(parse(&render(&early)).launch_args(None), ["--no-chrome", "--autocompact", size]);
