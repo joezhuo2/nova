@@ -1,3 +1,4 @@
+use crate::agents::{Agent, Source};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -18,6 +19,56 @@ pub struct Schedule {
     pub mode: String,
     /// Unix seconds of the next run.
     pub next: u64,
+    pub chat: Option<String>,
+    pub title: String,
+    pub failed: Option<String>,
+    pub waiting: Option<u64>,
+}
+
+pub const FIND_SECS: u64 = 30;
+pub const NOT_FOUND: &str = "The chat was not found";
+pub const HELD: &str = "Open in another program";
+
+#[derive(Debug, PartialEq)]
+pub enum Step {
+    Wait,
+    Queue,
+    Send,
+    Fail(String),
+}
+
+impl Schedule {
+    pub fn bound(&self) -> Option<&str> {
+        self.chat.as_deref().filter(|c| !c.is_empty())
+    }
+
+    pub fn aim(&mut self, chat: Option<(String, String)>) {
+        let (chat, title) = chat.unzip();
+        (self.chat, self.title, self.failed, self.waiting) = (chat, title.unwrap_or_default(), None, None);
+    }
+}
+
+pub fn target(args: &str) -> (Option<bool>, &str) {
+    match args.trim().split_once(char::is_whitespace) {
+        Some(("here", rest)) => (Some(true), rest),
+        Some(("new", rest)) => (Some(false), rest),
+        _ => (None, args),
+    }
+}
+
+pub fn step(a: Option<&Agent>, live: bool, hold: bool, stuck: Option<String>, waited: u64, now: u64) -> Step {
+    let late = |why: &str| if waited < FIND_SECS { Step::Wait } else { Step::Fail(why.into()) };
+    let Some(a) = a else { return late(NOT_FOUND) };
+    if hold || a.limited_until.is_some_and(|u| u > now) {
+        return Step::Wait;
+    }
+    match stuck {
+        _ if live && a.busy() => Step::Queue,
+        _ if live => Step::Send,
+        Some(why) => Step::Fail(why),
+        None if a.source == Source::External && a.ended.is_none() => late(HELD),
+        None => Step::Send,
+    }
 }
 
 impl When {
@@ -68,10 +119,10 @@ pub fn parse(args: &str) -> Option<(When, &str)> {
 }
 
 /// The schedules due at `now`, each moved on to its next run.
-pub fn due(list: &mut [Schedule], now: u64, offset: i64) -> Vec<Schedule> {
+pub fn due(list: &mut [Schedule], now: u64, offset: i64) -> Vec<usize> {
     let mut out = Vec::new();
-    for s in list.iter_mut().filter(|s| s.next <= now) {
-        out.push(s.clone());
+    for (i, s) in list.iter_mut().enumerate().filter(|(_, s)| s.next <= now) {
+        out.push(i);
         s.next = s.when.after(s.next, now, offset);
     }
     out
@@ -96,13 +147,48 @@ mod tests {
     }
 
     #[test]
+    fn the_word_before_the_time_picks_the_chat() {
+        assert_eq!(target("here every 30m go"), (Some(true), "every 30m go"));
+        assert_eq!(target("new daily 09:00 go"), (Some(false), "daily 09:00 go"));
+        assert_eq!(target("30m new branch"), (None, "30m new branch"), "the same word in the prompt stays there");
+    }
+
+    #[test]
+    fn a_run_waits_queues_resumes_or_fails_by_the_state_of_its_chat() {
+        use crate::agents::{AgentEvent, Status, Store};
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "m".into(), mode: "auto".into() });
+        let mut a = store.get("a").unwrap().clone();
+        let fail = |why: &str| Step::Fail(why.into());
+        assert_eq!(step(None, false, false, None, 5, 100), Step::Wait, "its transcript may still be loading");
+        assert_eq!(step(None, false, false, None, FIND_SECS, 100), fail(NOT_FOUND));
+        a.status = Status::Waiting;
+        assert_eq!(step(Some(&a), true, false, None, 0, 100), Step::Send);
+        assert_eq!(step(Some(&a), false, false, None, 0, 100), Step::Send, "an ended chat is resumed");
+        assert_eq!(step(Some(&a), true, true, None, 0, 100), Step::Wait, "a restarting chat is not sent to");
+        assert_eq!(step(Some(&a), false, false, Some("no".into()), 0, 100), fail("no"));
+        for busy in [Status::Working, Status::NeedsPermission] {
+            a.status = busy;
+            assert_eq!(step(Some(&a), true, false, None, 0, 100), Step::Queue);
+        }
+        (a.status, a.limited_until) = (Status::Waiting, Some(101));
+        assert_eq!(step(Some(&a), true, false, None, 999, 100), Step::Wait, "a usage limit is waited out");
+        assert_eq!(step(Some(&a), true, false, None, 999, 101), Step::Send);
+        (a.source, a.ended) = (Source::External, None);
+        assert_eq!(step(Some(&a), false, false, None, 0, 200), Step::Wait);
+        assert_eq!(step(Some(&a), false, false, None, FIND_SECS, 200), fail(HELD));
+        a.ended = Some(std::time::SystemTime::now());
+        assert_eq!(step(Some(&a), false, false, None, 0, 200), Step::Send);
+    }
+
+    #[test]
     fn due_schedules_fire_once_and_move_past_now() {
-        let at = |when, next| Schedule { when, prompt: "go".into(), folder: None, model: "m".into(), effort: "high".into(), mode: "auto".into(), next };
+        let at = |when, next| Schedule { when, prompt: "go".into(), folder: None, model: "m".into(), effort: "high".into(), mode: "auto".into(), next, chat: None, title: String::new(), failed: None, waiting: None };
         // 1970-01-02 08:00 UTC, in a zone two hours ahead of UTC: 10:00 local
         let now = 86_400 + 8 * 3600;
         let mut list = vec![at(When::Every(600), 1000), at(When::Every(600), now + 100), at(When::Daily(9 * 60), 0)];
         let fired = due(&mut list, now, 7200);
-        assert_eq!(fired.len(), 2, "the one not yet due stays put");
+        assert_eq!(fired, [0, 2], "the one not yet due stays put");
         assert_eq!(list[0].next, 1000 + 600 * 191, "many missed runs fire once and keep the rhythm");
         assert!(list[0].next > now && list[0].next <= now + 600);
         assert_eq!(list[1].next, now + 100);

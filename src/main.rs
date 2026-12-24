@@ -616,12 +616,11 @@ impl State {
 
     fn resume(&mut self, from: &str, text: &str) {
         self.whole(from);
-        if let Some(c) = self.store.get(from).filter(|a| agents::acp::provider(&a.model).is_some()).and_then(|_| agents::chats::get(from)).filter(|c| !c.resumable || agents::acp::session(from).is_none()) {
+        if let Some(c) = self.unresumable(from) {
             return self.carry_on(&c, text);
         }
         let Some(a) = self.store.get(from).filter(|a| a.parent.is_none() && !(a.source == Source::External && a.busy())) else { return };
-        let gone = self.store.logins.get(from).map(|k| accounts::split(k)).and_then(|(p, n)| Some((p.to_string(), n.filter(|n| !accounts::exists(n))?.to_string())));
-        if let Some((provider, name)) = gone {
+        if let Some((provider, name)) = self.lost_login(from) {
             let to = agents::handoff::Dest { model: a.model.clone(), account: Some(self.shell.config.login_of(&provider).filter(|n| accounts::exists(n)).map_or_else(|| accounts::main_name(&provider), Into::into)) };
             let on = agents::handoff::login_label(&accounts::join(&provider, to.account.as_deref()));
             if self.carry(from, text, Some(to), "").is_some() {
@@ -1454,13 +1453,17 @@ impl State {
         self.window.request_redraw();
     }
 
-    // a chat Nova was started for shows up once the watcher has read its transcript
-    fn open_chat(&mut self, chat: String, since: Instant, note: Option<&'static str>) {
-        self.whole(&chat);
-        if let Some(c) = agents::chats::get(&chat).filter(|_| !self.demo && self.store.get(&chat).is_none()) {
+    fn bring_in(&mut self, chat: &str) -> bool {
+        self.whole(chat);
+        if let Some(c) = agents::chats::get(chat).filter(|_| !self.demo && self.store.get(chat).is_none()) {
             agents::chats::put(&mut self.store, &c, agents::chats::events(&c));
         }
-        if self.store.get(&chat).is_some() {
+        self.store.get(chat).is_some()
+    }
+
+    // a chat Nova was started for shows up once the watcher has read its transcript
+    fn open_chat(&mut self, chat: String, since: Instant, note: Option<&'static str>) {
+        if self.bring_in(&chat) {
             if let Some(note) = note {
                 self.store.apply(&chat, AgentEvent::Text(Message { user: false, text: format!("**{note}.**"), thinking: false, id: None, ..Default::default() }));
             }
@@ -2056,17 +2059,105 @@ impl State {
     fn run_schedules(&mut self, fire: bool) {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         if !self.shell.config.schedules.iter().any(|s| s.next <= now) {
-            return;
+            return self.continue_chats(now);
         }
         let due = schedule::due(&mut self.shell.config.schedules, now, platform::utc_offset());
         self.shell.config.save();
         let fire = fire && self.schedules;
         let held: Vec<PathBuf> = self.shell.config.projects.iter().filter(|p| p.paused).flat_map(|p| std::iter::once(&p.folder).chain(&p.folders)).cloned().collect();
-        for s in due.into_iter().filter(|s| fire && !s.folder.as_ref().is_some_and(|f| held.contains(f))) {
+        for i in due.into_iter().filter(|_| fire) {
+            let s = self.shell.config.schedules[i].clone();
+            if s.folder.as_ref().is_some_and(|f| held.contains(f)) || s.bound().is_some_and(|c| self.shell.config.paused(c)) {
+                continue;
+            }
+            if s.bound().is_some() {
+                self.shell.config.schedules[i].waiting.get_or_insert(now);
+                continue;
+            }
             let c = Config { folder: s.folder, model: s.model, effort: s.effort, mode: s.mode, ..self.shell.config.clone() };
             let rule = workflows::routed(&c, workflows::Act::Scheduled, &s.prompt).cloned();
-            self.launch_ruled(c, &s.prompt, rule);
+            let new = self.launch_ruled(c, &s.prompt, rule);
+            if let Some(id) = new.filter(|_| s.chat.is_some()) {
+                let title = self.store.get(&id).map(ui::bar::source_card::title).unwrap_or_default();
+                self.shell.config.schedules[i].aim(Some((id, title)));
+                self.shell.config.save();
+            }
         }
+        self.continue_chats(now);
+    }
+
+    fn continue_chats(&mut self, now: u64) {
+        for i in 0..self.shell.config.schedules.len() {
+            let s = &self.shell.config.schedules[i];
+            let (Some(since), Some(chat), prompt) = (s.waiting, s.bound().map(String::from), s.prompt.clone()) else { continue };
+            let live = self.demo || self.drivers.iter().any(|d| d.id == chat);
+            let hold = self.restarts.contains(&chat) || self.shell.handoff.as_deref() == Some(chat.as_str());
+            let failed = match schedule::step(self.store.get(&chat), live, hold, self.stuck(&chat), now.saturating_sub(since), now) {
+                schedule::Step::Wait => {
+                    if self.store.get(&chat).is_none() && !self.bring_in(&chat) {
+                        self.watchers.iter_mut().for_each(|w| w.want(&mut self.store, &chat));
+                    }
+                    continue;
+                }
+                schedule::Step::Queue => {
+                    self.shell.queue_once(&chat, &prompt);
+                    None
+                }
+                schedule::Step::Send => self.send_scheduled(&chat, prompt),
+                schedule::Step::Fail(why) => Some(why),
+            };
+            let title = self.store.get(&chat).map(ui::bar::source_card::title);
+            let s = &mut self.shell.config.schedules[i];
+            let new = failed.clone().filter(|_| s.failed != failed);
+            s.waiting = None;
+            let title = title.unwrap_or_else(|| s.title.clone());
+            if (&s.failed, &s.title) != (&failed, &title) {
+                (s.failed, s.title) = (failed, title);
+                self.shell.config.save();
+            }
+            if let Some(why) = new {
+                (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("A scheduled prompt did not run: {why}. Fix it in Manage > Scheduled prompts")));
+                _ = self.notify(toast::note(toast::Kind::Failed, "A scheduled prompt did not run", &why));
+            }
+        }
+    }
+
+    fn send_scheduled(&mut self, chat: &str, prompt: String) -> Option<String> {
+        let action = Action::Send(chat.into(), prompt);
+        let asleep = self.asleep(&action).is_some();
+        let before = self.shell.notice.take();
+        self.act(Some(action));
+        if asleep || self.store.get(chat).is_some_and(|a| a.busy()) {
+            self.shell.notice = self.shell.notice.take().or(before);
+            return None;
+        }
+        Some(self.shell.notice.take().unwrap_or_else(|| "The chat could not be resumed".into()))
+    }
+
+    fn lost_login(&self, id: &str) -> Option<(String, String)> {
+        let (provider, name) = accounts::split(self.store.logins.get(id)?);
+        name.filter(|n| !accounts::exists(n)).map(|n| (provider.to_string(), n.to_string()))
+    }
+
+    fn unresumable(&self, id: &str) -> Option<agents::chats::Chat> {
+        self.store.get(id).filter(|a| agents::acp::provider(&a.model).is_some()).and_then(|_| agents::chats::get(id)).filter(|c| !c.resumable || agents::acp::session(id).is_none())
+    }
+
+    fn stuck(&self, id: &str) -> Option<String> {
+        let a = self.store.get(id)?;
+        if self.demo || self.drivers.iter().any(|d| d.id == id) {
+            return None;
+        }
+        if self.unresumable(id).is_some() {
+            return Some(format!("{} cannot resume the chat", agents::acp::provider(&a.model).map_or("Claude", |p| p.0.name)));
+        }
+        if let Some((_, name)) = self.lost_login(id) {
+            return Some(format!("The chat's login {name} was removed"));
+        }
+        if a.cloud.is_some() {
+            return Some("The chat is a cloud session".into());
+        }
+        a.folder.to_str().is_some_and(|f| f.starts_with('/')).then(|| "The chat ran on another machine".into())
     }
 
     fn launch_as(&mut self, mut c: Config, prompt: &str, tools: bool) -> Option<String> {
@@ -3468,16 +3559,26 @@ impl State {
         match name {
             "config" => self.shell.toggle_settings(&mut self.ui),
             "schedule" if args.is_empty() => self.shell.toggle_schedules(&mut self.ui),
-            "schedule" => match schedule::parse(args).filter(|(_, prompt)| !prompt.is_empty()) {
+            "schedule" => match schedule::parse(schedule::target(args).1).filter(|(_, prompt)| !prompt.is_empty()) {
                 Some((when, prompt)) => {
+                    let here = schedule::target(args).0;
+                    let root = agent.as_deref().map(|id| root_of(&self.store, id).to_string()).filter(|_| here != Some(false));
+                    if here == Some(true) && root.is_none() {
+                        return notice(&mut self.shell, false, "Open the chat to continue first, then use /schedule here".into());
+                    }
+                    if let Some((id, why)) = root.as_ref().and_then(|id| Some((id, self.stuck(id)?))) {
+                        self.shell.set_draft(&mut self.ui, id.clone(), &format!("/schedule {args}"));
+                        return notice(&mut self.shell, false, format!("{why}. Use /schedule new to start a new chat each time"));
+                    }
+                    let title = root.as_ref().and_then(|id| self.store.get(id)).map(ui::bar::source_card::title).unwrap_or_default();
                     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
                     let (next, folder) = (when.after(now, now, platform::utc_offset()), a.map(|a| a.folder.clone()));
                     let c = &mut self.shell.config;
-                    c.schedules.push(schedule::Schedule { when, prompt: prompt.into(), folder: folder.or_else(|| c.folder.clone()), model: c.model.clone(), effort: c.effort.clone(), mode: c.mode.clone(), next });
+                    c.schedules.push(schedule::Schedule { when, prompt: prompt.into(), folder: folder.or_else(|| c.folder.clone()), model: c.model.clone(), effort: c.effort.clone(), mode: c.mode.clone(), next, chat: root.clone(), title, failed: None, waiting: None });
                     c.save();
-                    notice(&mut self.shell, true, format!("Scheduled {}: {}", when.label(), ui::inspect::short(prompt, 48)));
+                    notice(&mut self.shell, true, format!("Scheduled {} in {}: {}", when.label(), if root.is_some() { "this chat" } else { "a new chat each time" }, ui::inspect::short(prompt, 48)));
                 }
-                None => notice(&mut self.shell, false, "Use /schedule every 30m PROMPT or /schedule daily 09:00 PROMPT".into()),
+                None => notice(&mut self.shell, false, "Use /schedule every 30m PROMPT or /schedule daily 09:00 PROMPT, with here or new before the time to pick the chat".into()),
             },
             "cloud" => self.cloud(folder, args),
             "clear" => {
@@ -4418,7 +4519,13 @@ impl ApplicationHandler<UserEvent> for App {
         }
         if s.hidden {
             // no frames are drawn while hidden, so wake for the next schedule
-            s.run_schedules(true);
+            match s.shell.config.schedules.iter().any(|x| x.waiting.is_some()) {
+                true => s.poll(),
+                false => s.run_schedules(true),
+            }
+            if let Some(send) = s.shell.next_queued(&s.store) {
+                s.act(Some(send));
+            }
             s.release();
             let idle = s.shell.config.schedules.is_empty() && s.held.is_empty() && !(s.installs_updates() && update::ready());
             let next = s.trim_at.into_iter().chain((!idle).then(|| Instant::now() + HIDDEN_CHECK)).min();
