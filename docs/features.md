@@ -318,8 +318,9 @@ rows stay, and so does the thinking orb.
   Accounts, **Add a Codex login…** adds another Codex subscription, and the same
   works for opencode, Copilot, Gemini, Qwen and Grok. Give it a name and sign in
   in the console window that opens. Click a login to use it for new chats, click
-  its chip to sign in again, and × twice to remove it (its folder stays). Kiro
-  and Antigravity keep one login for the whole computer, so they are listed under
+  its chip to sign in again, and × twice, not as a double click, to remove it. Its
+  folder with the sign-in stays, and a new login never takes over an old folder,
+  even with the same name. Kiro and Antigravity keep one login for the whole computer, so they are listed under
   **One login only**.
   - Each login has its own folder in `%APPDATA%\nova\accounts`. When a chat
     starts there, Nova copies the CLI's settings and instruction files, such as
@@ -329,7 +330,8 @@ rows stay, and so does the thinking orb.
     its logins share them.
   - A chat stays on its login, also after a restart. **Hand off** lists the other
     logins under **Same model, another login**. If you remove a login, its chats
-    carry on in a new chat on the login you use now.
+    carry on in a new chat on the login you use now. If the file of the login that
+    new chats use is gone, Nova goes back to the main login and says so once.
   - The usage rings, their details and the usage alerts are kept for each login.
     The bar shows the open chat's login, or the one new chats use, and names it
     when you have more than one. The model list follows the same login: models
@@ -452,8 +454,9 @@ rows stay, and so does the thinking orb.
   its model. It starts a new chat with the conversation so far, and a line in
   both chats names the login. When no login has usage left, Nova says so once
   and the chat waits for its reset. By itself, Nova never moves a chat from a
-  subscription to an API key, Bedrock or Vertex, with this switch or the one
-  for other providers; the **Continue on** chips still offer those. Codex says
+  subscription to an API key, Bedrock or Vertex, or to a login it does not know
+  to be signed in, with this switch or the one for other providers. A Claude
+  login counts as pay-per-use unless its files name a Claude subscription; the **Continue on** chips still offer those. Codex says
   exactly when a limit is reached; for the other CLIs Nova reads it from the
   error message, and assumes an hour when no reset time is given.
 - Settings > Behaviour > **Continue a chat when its usage limit resets** (off
