@@ -872,6 +872,7 @@ pub struct Shell {
     clis: (f32, [bool; PROVIDERS.len()]),
     signed: (f32, Arc<Mutex<[bool; PROVIDERS.len()]>>),
     login_states: Arc<Mutex<HashMap<String, crate::accounts::State>>>,
+    folds: std::collections::HashSet<u64>,
     login_models: HashMap<String, HashSet<String>>,
     versions: (bool, Arc<Mutex<[(Option<String>, Option<String>); PROVIDERS.len()]>>),
     pub cli_jobs: crate::setup::Clis,
@@ -1099,7 +1100,6 @@ struct Panel {
     beam: f32,
     recall: Option<usize>,
     search: String,
-    thoughts: std::collections::HashSet<u64>,
     copied: Option<(u64, f32)>,
     images: Vec<PathBuf>,
     strip: Scroll,
@@ -2333,6 +2333,7 @@ impl Shell {
             clis: (f32::MIN, [false; PROVIDERS.len()]),
             signed: (f32::MIN, Arc::default()),
             login_states: Arc::default(),
+            folds: Default::default(),
             login_models: HashMap::new(),
             versions: (false, Arc::default()),
             cli_jobs: Default::default(),
@@ -8316,7 +8317,7 @@ impl Shell {
                 } else if let Some(dir) = task.as_deref().filter(|_| on_task) {
                     self.context_tab(ui, p, dir, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused);
                 } else if p.tab == inspect::TEAM_TAB + task.is_some() as usize {
-                    if let Some(id) = inspect::team(ui, a, &v.store.agents, v.now, &mut p.scroll, &mut p.thoughts, view, slide * ui.px(28.0)) {
+                    if let Some(id) = inspect::team(ui, a, &v.store.agents, v.now, &mut p.scroll, &mut self.folds, view, slide * ui.px(28.0)) {
                         action = Some(Action::Open(id));
                     }
                 } else if p.tab == 2 && p.file.is_some() {
@@ -8354,7 +8355,7 @@ impl Shell {
                     }
                     ui.drafts.live = focused && !p.finding;
                     p.scroll.target += ui.px(-self.apps.wheels.remove(&a.id).unwrap_or(0.0));
-                    let picked = inspect::history(ui, a, &touched, p.tab, merged, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
+                    let picked = inspect::history(ui, a, &touched, p.tab, merged, v.now, &mut p.scroll, &mut self.folds, &mut p.copied, view, slide * ui.px(28.0), mark);
                     ui.text_room = f32::INFINITY;
                     ui.find.clear();
                     ui.folder = None;
@@ -11040,6 +11041,31 @@ mod tests {
         assert!(width(longest, 160.0) <= 138.0 && width(longest, 160.0) > 100.0);
         assert!(width(longest, f32::INFINITY) <= label.w);
         assert_eq!(width("Zoom", 160.0), width("Zoom", f32::INFINITY));
+    }
+
+    #[test]
+    fn a_row_opened_by_hand_is_still_open_after_another_chat_was_on_screen() {
+        use crate::agents::{Message, Step};
+        let mut store = Store::default();
+        for id in ["a", "b"] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "claude-opus-5-6".into(), mode: String::new() });
+            store.apply(id, AgentEvent::Text(Message { text: "done".into(), ..Default::default() }));
+            store.apply(id, AgentEvent::Step(Step { tool: "Bash".into(), arg: "ls".into(), id: format!("{id}1"), ..Default::default() }));
+        }
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { expand_steps: false, ..Config::default() });
+        let show = |ui: &mut Ui, shell: &mut Shell, id: &str| {
+            shell.open_aimed_with(ui, id.into(), "");
+            (0..60).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
+            ui.access.iter().find(|n| n.key.starts_with("stretch:")).map(|n| (n.label.clone(), n.rect)).expect("a folded row")
+        };
+        let (label, at) = show(&mut ui, &mut shell, "a");
+        assert_eq!(label, "Show 1 tool call");
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(at.x + 4.0, at.y + at.h * 0.5)), true);
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        (ui.input.cursor, ui.input.pressed) = (None, false);
+        assert_eq!(show(&mut ui, &mut shell, "b").0, "Show 1 tool call", "another chat has rows of its own");
+        assert_eq!(show(&mut ui, &mut shell, "a").0, "Hide 1 tool call");
     }
 
     #[test]
