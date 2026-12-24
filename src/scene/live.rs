@@ -227,14 +227,14 @@ mod tests {
     #[test]
     fn an_ultracode_worker_branches_off_its_lead_until_the_lead_goes() {
         let mut store = Store::default();
-        for (id, model) in [("lead", "claude-opus-4"), ("w", "claude-haiku-4")] {
+        for (id, model) in [("lead", "claude-opus-4"), ("w", "claude-sonnet-4")] {
             store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: model.into(), mode: "auto".into() });
         }
         store.leads.insert("w".into(), "lead".into());
         let mut scene = Scene::new(0, false);
         scene.sync(&store);
         let w = scene.strands.iter().find(|s| s.id == "w").unwrap();
-        assert_eq!((w.branch.as_ref().map(|b| b.0.as_str()), w.color), (Some("lead"), srgb(0xEAF4FF)), "in its own model's colour");
+        assert_eq!((w.branch.as_ref().map(|b| b.0.as_str()), w.color), (Some("lead"), srgb(0x9CC4FF)), "in its own model's colour");
         store.agents.retain(|a| a.id != "lead");
         scene.sync(&store);
         assert!(scene.strands.iter().find(|s| s.id == "w").is_some_and(|s| s.branch.is_none()), "a root of its own once the lead has gone");
