@@ -28,6 +28,7 @@ mod simulator;
 mod sites;
 mod memory;
 mod instructions;
+mod goal;
 mod local;
 mod make;
 mod modes;
@@ -159,10 +160,11 @@ fn alert_for(was: Status, now: Status, root: bool) -> Option<Alert> {
     }
 }
 
-fn wants(c: &Config, kind: Alert, a: &Agent, root: &Agent, called: bool) -> bool {
-    let on = c.tells(toast::kind(kind, a));
+const NO_GOAL: &str = "A picture or video model cannot work on a goal: pick another model first";
+
+fn hears(c: &Config, a: &Agent, root: &Agent, called: bool) -> bool {
     let scripted = called || (root.source == Source::External && root.scripted);
-    on && (c.alert_subagents || a.parent.is_none()) && (c.alert_scripted || !scripted)
+    (c.alert_subagents || a.parent.is_none()) && (c.alert_scripted || !scripted)
 }
 
 fn usage_in_app(seen: bool, c: &Config) -> bool {
@@ -504,6 +506,7 @@ impl State {
             w.stop();
         }
         self.limit_seen(&root);
+        self.halt_goal(&root, "you stopped it");
         if let Some(Err(e)) = self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.interrupt()) {
             self.shell.notice = Some(format!("Could not stop: {e}"));
         }
@@ -545,6 +548,9 @@ impl State {
         }
         if let Some(w) = self.persisting.get_mut(id) {
             w.asked();
+        }
+        if let Some(g) = self.shell.goals.get_mut(id).filter(|_| !goal::is(text)) {
+            g.asked();
         }
         let first = project.filter(|p| p.coordinator == id && self.store.get(id).is_some_and(|a| a.messages.is_empty()));
         let text = &first.map_or(text.to_string(), |p| self.shell.config.with_pins(&p.folder, text));
@@ -996,6 +1002,7 @@ impl State {
             }
         }
         self.pilot();
+        self.advance();
         self.refresh_usage();
         self.resume_interrupted();
         self.store.expire(SystemTime::now());
@@ -1116,14 +1123,22 @@ impl State {
                 self.held.retain(|t| t.group != chat);
             }
         }
+        fired.retain(|(id, kind)| *kind != Alert::Finished || !self.shell.goals.get(id).is_some_and(goal::Goal::working));
         let told = self.report(&fired);
+        let news: HashMap<String, (toast::Kind, [String; 2])> = fired.iter().filter_map(|(id, _)| self.shell.goals.get_mut(id)?.news().map(|(kind, what, why)| (id.clone(), (kind, [what.into(), toast::clean(why, 2, 180)])))).collect();
         let (c, now) = (&self.shell.config, SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
         let (mut flash, mut ready) = (false, Vec::new());
         for (id, kind) in fired.into_iter().filter(|f| !told.contains(&f.0)) {
             let chat = root_of(&self.store, &id);
             let root = self.store.get(chat).filter(|_| !(self.focused && !self.hidden));
-            let Some((a, _)) = self.store.get(&id).zip(root).filter(|(a, root)| wants(c, kind, a, root, self.store.called.contains_key(chat))) else { continue };
-            ready.push(toast::for_agent(&self.store, a, kind, chat, self.drivers.iter().any(|d| d.id == chat), now));
+            let Some((a, _)) = self.store.get(&id).zip(root).filter(|(a, root)| news.get(&id).map_or_else(|| c.tells(toast::kind(kind, a)), |n| c.tells(n.0)) && hears(c, a, root, self.store.called.contains_key(chat))) else { continue };
+            let mut toast = toast::for_agent(&self.store, a, kind, chat, self.drivers.iter().any(|d| d.id == chat), now);
+            if let Some((kind, lines)) = news.get(&id) {
+                toast.kind = *kind;
+                toast.lines.truncate(1);
+                toast.lines.extend(lines.iter().filter(|l| !l.is_empty()).cloned());
+            }
+            ready.push(toast);
             self.toasted.insert(chat.to_string());
         }
         for t in ready {
@@ -1227,6 +1242,13 @@ impl State {
         self.reports.iter_mut().filter(|r| r.caller == from).for_each(|r| r.caller = to.into());
         if self.owed.remove(from) {
             self.owed.insert(to.into());
+        }
+        if let Some(mut g) = self.shell.goals.get(from).filter(|_| !self.shell.goals.contains_key(to)).cloned() {
+            g.moved();
+            self.shell.goals.remove(from);
+            self.shell.goals.insert(to.into(), g);
+            self.shell.save_goal(from);
+            self.shell.save_goal(to);
         }
         if self.shell.config.relink(from, to) {
             self.shell.config.save();
@@ -2067,6 +2089,12 @@ impl State {
     }
 
     fn launch_as(&mut self, mut c: Config, prompt: &str, tools: bool) -> Option<String> {
+        let pursued = goal::asked(prompt);
+        if pursued.is_some() && make::is(&c.model) {
+            (self.shell.notice_ok, self.shell.notice) = (false, Some(NO_GOAL.into()));
+            return None;
+        }
+        let prompt = pursued.as_deref().unwrap_or(prompt);
         self.settle_logins();
         for (p, name) in c.settle_logins(accounts::exists).into_iter().filter(|l| !accounts::gone(&l.1)) {
             (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("The login {name} could not be read, so this chat uses {}", accounts::main_name(&p))));
@@ -2096,7 +2124,11 @@ impl State {
         self.watch_over(&id, &launch);
         self.store.apply(&id, AgentEvent::Effort(effort));
         self.store.apply(&id, AgentEvent::Chrome(c.chrome));
-        self.store.apply(&id, AgentEvent::Title(agents::named(prompt)));
+        self.store.apply(&id, AgentEvent::Title(agents::named(goal::of(prompt).unwrap_or(prompt))));
+        if let Some(g) = pursued.as_deref().and_then(goal::Goal::begun) {
+            self.shell.goals.insert(id.clone(), g);
+            self.shell.save_goal(&id);
+        }
         self.remote_by_default("", &id);
         if !sent.is_empty() {
             self.said(&id, &sent, uuid);
@@ -2245,6 +2277,7 @@ impl State {
             },
             _ if sends && self.shell.config.paused(&c.caller) => Err("The user paused this project: stop here until they resume it".into()),
             "list_targets" => Ok(self.targets(&c.caller)),
+            goal::TOOL => self.shell.goals.get_mut(&c.caller).ok_or_else(|| "The user set no goal for this chat".to_string()).and_then(|g| g.report(&c.args)),
             calls::TIME => calls::estimate(&mut self.store, &c.caller, &c.args, context::now()),
             "start_chat" => self.call_start(&c.caller, &c.args),
             "send_message" | "read_reply" | "resolve_chat" if !mine => Err(format!("{chat} is not a chat you started: use an id start_chat gave you")),
@@ -2523,6 +2556,11 @@ impl State {
                 let gone: Vec<&str> = done.iter().filter(|d| d["error"].is_null()).filter_map(|d| d["id"].as_str()).collect();
                 self.store.agents.retain(|a| !gone.iter().any(|id| a.id == *id || a.parent.as_deref() == Some(id)));
                 pulls::forget(&self.shell.code.pulls, &gone);
+                for id in &gone {
+                    if self.shell.goals.remove(*id).is_some() {
+                        self.shell.save_goal(id);
+                    }
+                }
                 let c = &mut self.shell.config;
                 let (stars, shelved) = (c.starred.len(), c.archived.len());
                 c.starred.retain(|s| !gone.contains(&s.as_str()));
@@ -2572,6 +2610,8 @@ impl State {
                 if let Some(k) = self.restarts.iter().position(|r| *r == id) {
                     self.restarts.swap_remove(k);
                     self.resume(&id, "");
+                } else {
+                    self.halt_goal(&id, "the agent's process ended");
                 }
                 continue;
             };
@@ -2715,6 +2755,9 @@ impl State {
                 self.await_reset(&id);
                 self.on_limit(&id);
                 self.persist(&id, &line);
+                if let Some(g) = self.shell.goals.get_mut(&id) {
+                    g.ready();
+                }
             }
             let local = self.store.get(&id).is_some_and(|a| local::is(&a.model));
             let source = self.store.get(&id).and_then(|a| agents::acp::provider(&a.model)).map_or("claude", |p| p.0.id);
@@ -2742,6 +2785,7 @@ impl State {
         for c in asked {
             self.call(c);
         }
+        self.advance();
         self.shell.previews.tick();
         self.shell.apps.tick();
         self.ask_pages();
@@ -2939,7 +2983,13 @@ impl State {
         };
         match action {
             Some(Action::Launch(prompt)) => self.launch(&prompt),
-            Some(Action::Send(id, text)) => self.send(&id, &text),
+            Some(Action::Send(id, text)) if goal::asked(&text).is_some() => self.slash(Some(id), "goal", &text["/goal".len()..]),
+            Some(Action::Send(id, text)) => {
+                if let Some(g) = self.shell.goals.get_mut(&id) {
+                    g.answered();
+                }
+                self.send(&id, &text);
+            }
             Some(Action::Work(id, text, act)) => self.work(&id, &text, act),
             Some(Action::Answer(id, allow, input)) => self.answer(&id, allow, input),
             Some(Action::Change(id, what, value)) => self.change(&id, what, &value),
@@ -3065,6 +3115,7 @@ impl State {
             Some(Action::Older(id, n)) => self.store.older(&id, n),
             Some(Action::Trim(id)) => self.store.trim(&id),
             Some(Action::Unmode(id)) => self.unmode(&id),
+            Some(Action::Goal(id, what)) => self.goal(&id, what),
             None => {}
         }
     }
@@ -3314,6 +3365,9 @@ impl State {
     }
 
     fn persist(&mut self, id: &str, result: &Value) {
+        if self.shell.goals.get(id).is_some_and(goal::Goal::working) {
+            return;
+        }
         let Some(a) = self.store.get(id) else { return };
         let held = a.limited_until.is_some_and(|u| u > context::now()) || self.shell.config.paused(id) || self.shell.has_queued(id);
         let Some(w) = self.persisting.get_mut(id) else { return };
@@ -3322,6 +3376,108 @@ impl State {
             modes::Next::Stop(why) => self.store.apply(id, AgentEvent::Text(Message { user: false, text: format!("**Persistent mode stopped:** {why}. Send a message to carry on."), ..Default::default() })),
             _ => {}
         }
+    }
+
+    fn halt_goal(&mut self, id: &str, why: &str) {
+        if let Some(g) = self.shell.goals.get_mut(id).filter(|g| g.working()) {
+            g.halt(why);
+            self.shell.save_goal(id);
+        }
+    }
+
+    fn goal(&mut self, id: &str, what: goal::Do) {
+        match what {
+            goal::Do::Edit => return,
+            goal::Do::Pause => return self.halt_goal(id, "you paused it"),
+            goal::Do::Clear => _ = self.shell.goals.remove(id),
+            goal::Do::Resume => {
+                let Some(g) = self.shell.goals.get_mut(id) else { return };
+                g.resume();
+                self.push_goal(id);
+            }
+        }
+        self.shell.save_goal(id);
+    }
+
+    fn set_goal(&mut self, id: &str, text: &str) {
+        let live = self.demo || self.drivers.iter().any(|d| d.id == id);
+        let why = match self.store.get(id) {
+            None => return,
+            Some(a) if make::is(&a.model) => Some(NO_GOAL),
+            Some(a) if a.cloud.is_some() => Some("This is a cloud session: teleport it first to set a goal here"),
+            Some(a) if !live && a.busy() => Some("Another program is running this session: set the goal when it is idle"),
+            _ => None,
+        };
+        if let Some(why) = why {
+            return (self.shell.notice_ok, self.shell.notice) = (false, Some(why.into()));
+        }
+        self.shell.goals.entry(id.into()).or_insert_with(|| goal::Goal::new(text)).edit(text);
+        self.push_goal(id);
+        self.shell.save_goal(id);
+    }
+
+    fn push_goal(&mut self, id: &str) {
+        let busy = self.store.get(id).is_some_and(Agent::busy);
+        if self.shell.config.paused(id) {
+            return self.halt_goal(id, "its project is paused");
+        }
+        if let Some(g) = self.shell.goals.get_mut(id).filter(|_| !busy) {
+            g.push();
+            self.advance();
+        }
+    }
+
+    fn advance(&mut self) {
+        let due: Vec<String> = self.shell.goals.iter().filter(|(_, g)| g.is_due()).map(|(id, _)| id.clone()).collect();
+        for id in due {
+            let Some(a) = self.store.get(&id) else { continue };
+            let until = a.limited_until.filter(|u| *u > context::now());
+            let mine = |x: &&Agent| x.id == id || root_of(&self.store, &x.id) == id;
+            let helps = |t: &agents::Task| t.kind.contains("agent") || t.kind.contains("workflow");
+            let seen = goal::Seen {
+                busy: a.busy() || self.restarts.contains(&id) || self.shell.handoff.as_deref() == Some(id.as_str()),
+                asks: self.store.agents.iter().filter(mine).any(|x| x.pending_permission.is_some()),
+                agents: a.tasks.iter().any(helps),
+                shells: !a.tasks.is_empty() || self.store.agents.iter().filter(mine).any(|x| x.id != id && x.busy()),
+                queued: self.shell.has_queued(&id),
+                held: self.shell.config.paused(&id),
+                failed: a.status == Status::Error,
+                limited: until.is_some(),
+                resets: until.is_some_and(|u| u != u64::MAX) && (self.shell.config.continue_on_reset || self.persisting.contains_key(&id)),
+            };
+            let reply = a.messages.iter().rev().take_while(|m| !m.user).find(|m| !m.thinking && !m.note && !m.text.trim().is_empty()).map(|m| m.text.clone()).unwrap_or_default();
+            let next = match self.shell.goals.get_mut(&id) {
+                Some(g) => g.next(seen, &reply),
+                None => continue,
+            };
+            match next {
+                goal::Next::Wait if self.hidden && seen.queued && !seen.busy && !seen.asks => {
+                    if let Some(text) = self.shell.next_queued(&id) {
+                        self.act(Some(Action::Send(id, text)));
+                    }
+                }
+                goal::Next::Wait => {}
+                goal::Next::Rest => self.shell.save_goal(&id),
+                goal::Next::Send(text) => self.send_goal(&id, &text),
+            }
+        }
+    }
+
+    fn send_goal(&mut self, id: &str, text: &str) {
+        let at = self.store.get(id).map(|a| a.past.len() + a.messages.len());
+        self.deliver_text(id, text);
+        let to = match self.shell.goals.contains_key(id) {
+            true => id.to_string(),
+            false => self.drivers.last().map(|d| d.id.clone()).unwrap_or_default(),
+        };
+        if self.store.get(&to).is_some_and(Agent::busy) {
+            if let Some(g) = self.shell.goals.get_mut(&to) {
+                g.sent(at);
+            }
+        } else {
+            self.halt_goal(&to, "the agent could not be reached");
+        }
+        self.shell.save_goal(&to);
     }
 
     fn await_reset(&mut self, id: &str) {
@@ -3510,6 +3666,15 @@ impl State {
                     return notice(&mut self.shell, false, format!("{} is not a folder", dir.display()));
                 }
                 self.add_dir(None, dir);
+            }
+            "goal" => {
+                let Some(id) = agent.map(|id| root_of(&self.store, &id).to_string()) else { return notice(&mut self.shell, false, goal::HOW.into()) };
+                match args.trim() {
+                    goal::CLEAR if self.shell.goals.contains_key(&id) => self.goal(&id, goal::Do::Clear),
+                    goal::CLEAR => notice(&mut self.shell, false, "This chat has no goal".into()),
+                    "" => notice(&mut self.shell, false, goal::HOW.into()),
+                    text => self.set_goal(&id, text),
+                }
             }
             "rename" => match agent {
                 Some(id) => self.rename(&id, args),
@@ -3761,9 +3926,9 @@ impl State {
                 m.set(ModifiersState::ALT, held("alt"));
                 self.ui.input.mods = m;
             }
-            "call" if !self.shell.config.calls && !arg.starts_with(calls::TIME) && !arg.starts_with("preview_") && !arg.starts_with(computer::PREFIX) => eprintln!("call\tthe switch is off"),
+            "call" if !self.shell.config.calls && !arg.starts_with(calls::TIME) && !arg.starts_with(goal::TOOL) && !arg.starts_with("preview_") && !arg.starts_with(computer::PREFIX) => eprintln!("call\tthe switch is off"),
             "call" => {
-                let caller = self.selected.clone().or_else(|| self.store.agents.iter().find(|a| a.parent.is_none()).map(|a| a.id.clone())).unwrap_or_default();
+                let caller = self.shell.showing().map(String::from).or_else(|| self.selected.clone()).or_else(|| self.store.agents.iter().find(|a| a.parent.is_none()).map(|a| a.id.clone())).unwrap_or_default();
                 let (tool, args) = arg.split_once(' ').unwrap_or((arg, "{}"));
                 let (reply, said) = channel();
                 self.call(calls::Call { caller, tool: tool.into(), args: serde_json::from_str(args).unwrap_or_default(), reply, gate: Default::default() });
@@ -3778,7 +3943,7 @@ impl State {
             "quick" => platform::send(TrayEvent::Quick),
             "leave" => self.shell.ask_leave(&mut self.ui, arg == "update"),
             "line" if self.demo => {
-                let chat = self.selected.clone().or_else(|| self.store.agents.iter().find(|a| a.parent.is_none()).map(|a| a.id.clone())).unwrap_or_default();
+                let chat = self.shell.showing().map(String::from).or_else(|| self.selected.clone()).or_else(|| self.store.agents.iter().find(|a| a.parent.is_none()).map(|a| a.id.clone())).unwrap_or_default();
                 match serde_json::from_str::<Value>(&arg.replace('\'', "\"")) {
                     Ok(v) => {
                         _ = self.lines.0.send((chat, Some(v)));
@@ -4414,7 +4579,8 @@ impl ApplicationHandler<UserEvent> for App {
             // no frames are drawn while hidden, so wake for the next schedule
             s.run_schedules(true);
             s.release();
-            let idle = s.shell.config.schedules.is_empty() && s.held.is_empty() && !(s.installs_updates() && update::ready());
+            s.advance();
+            let idle = !s.shell.goals.values().any(goal::Goal::is_due) && s.shell.config.schedules.is_empty() && s.held.is_empty() && !(s.installs_updates() && update::ready());
             let next = s.trim_at.into_iter().chain((!idle).then(|| Instant::now() + HIDDEN_CHECK)).min();
             el.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
             s.quick.pace(el);
@@ -4512,7 +4678,7 @@ mod tests {
         store.apply_line("nested", &serde_json::json!({"type": "derived-from", "sessions": [{"id": "x", "via": "subprocess"}]}));
         let told = |c: &Config, id: &str, called: bool| {
             let a = store.get(id).unwrap();
-            wants(c, if id == "sub" { Alert::Permission } else { Alert::Finished }, a, store.get(root_of(&store, id)).unwrap(), called)
+            hears(c, a, store.get(root_of(&store, id)).unwrap(), called)
         };
         let on = Config::default();
         assert!(["mine", "sub", "terminal", "script", "nested"].iter().all(|id| told(&on, id, false)), "everything notifies until it is switched off");
@@ -4532,7 +4698,7 @@ mod tests {
             let ask = agents::Permission { request_id: "r".into(), tool: tool.into(), description: String::new(), input: Value::Null, tool_use: "t".into(), suggestions: Default::default() };
             store.apply("a", AgentEvent::Permission(Some(ask).filter(|_| !tool.is_empty())));
             let a = store.get("a").unwrap();
-            wants(c, alert, a, a, false)
+            c.tells(toast::kind(alert, a)) && hears(c, a, a, false)
         };
         let cases = [
             (Alert::Permission, "Bash", Config { alert_permission: false, ..all.clone() }),

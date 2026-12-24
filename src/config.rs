@@ -1233,7 +1233,8 @@ impl Config {
         if prompt.is_empty() || prompt.starts_with('/') {
             return prompt.into();
         }
-        format!("{}{prompt}", self.pins_said(folder))
+        let pins = self.pins_said(folder);
+        crate::goal::pinned(prompt, &pins).unwrap_or_else(|| format!("{pins}{prompt}"))
     }
 
     /// The `@` mentions `with_pins` puts before a prompt in `folder`, so a sent message can be shown without them.

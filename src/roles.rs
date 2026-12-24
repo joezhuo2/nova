@@ -91,7 +91,7 @@ pub fn handed(asked: &str) -> Result<&'static str, String> {
 }
 
 pub fn note(now: &str, was: &str, text: &str, rules: impl Fn(usize) -> String) -> Option<String> {
-    if now == was || text.starts_with('/') || crate::agents::relay::shown(text).is_some() {
+    if now == was || text.starts_with('/') || (crate::agents::relay::shown(text).is_some() && !crate::goal::is(text)) {
         return None;
     }
     let said = match (role(now), role(was)) {

@@ -669,6 +669,7 @@ pub enum Action {
     Older(String, usize),
     Trim(String),
     Unmode(String),
+    Goal(String, crate::goal::Do),
 }
 
 pub struct View<'a> {
@@ -764,6 +765,7 @@ pub struct Shell {
     notes: inspect::Notes,
     pub task_output: HashMap<String, String>,
     pub moded: HashMap<String, String>,
+    pub goals: HashMap<String, crate::goal::Goal>,
     pub roled: HashMap<String, (String, String)>,
     pub next_role: String,
     roles_menu: Option<Menu>,
@@ -2126,7 +2128,7 @@ fn look_up_versions(out: &Mutex<[(Option<String>, Option<String>); PROVIDERS.len
 impl Shell {
     pub fn new(ui: &mut Ui, config: Config) -> Self {
         let sessions = super::sessions::Sessions::new(ui);
-        let (moded, roled) = (sessions.modes(), sessions.roles());
+        let (moded, roled, goals) = (sessions.modes(), sessions.roles(), sessions.goals());
         let (accounts, config_dir) = (crate::accounts::list(), claude_dir(&config));
         let console_t = (config.layout == "console") as u8 as f32;
         let lit = config.light(false);
@@ -2210,6 +2212,7 @@ impl Shell {
             notes: inspect::load_notes(),
             task_output: HashMap::new(),
             moded,
+            goals,
             roled,
             next_role: String::new(),
             roles_menu: None,
@@ -7802,7 +7805,7 @@ impl Shell {
         let history = ((tab_row + p.list_h) * bezier(EASE, p.expand_t)).round();
         let folded = agent.is_some() && ui.size.y < ui.px(520.0) && p.comment_on.is_none() && p.editing.is_none();
         let stats = if agent.is_some() && !folded { ui.px(24.0) } else { 0.0 };
-        let track = agent.filter(|a| p.tab == 0 && !solo && !folded && !p.card() && !super::timeline::items(a).is_empty()).map_or(0.0, |a| (super::timeline::height(ui) * ui.collapse(&format!("timeline-row:{}", a.id), true)).round());
+        let track = agent.filter(|a| p.tab == 0 && !solo && !folded && !p.card() && !super::timeline::items(a, self.goals.get(&a.id)).is_empty()).map_or(0.0, |a| (super::timeline::height(ui) * ui.collapse(&format!("timeline-row:{}", a.id), true)).round());
         let doing = agent.and_then(|a| if self.handoff.as_deref() == Some(a.id.as_str()) { Some("Writing the handoff summary…".to_string()) } else { current_step(a, &self.config.step_text) });
         let now = if doing.is_some() { (ui.px(24.0) * (1.0 - bezier(EASE, p.expand_t))).round() } else { 0.0 };
         let card = agent.and_then(|a| a.pending_permission.as_ref()).filter(|q| ask::is_card(q));
@@ -7824,7 +7827,8 @@ impl Shell {
         let chips = if p.card() { Vec::new() } else { draft::chips(&ui.inputs[p.input].text(), &p.pastes) };
         let strip = if p.card() || (chips.is_empty() && p.outside.is_none() && !self.stashes.contains_key(&here) && !self.queued.contains_key(&here)) { 0.0 } else { ui.px(ROW) };
         let thumbs = if p.images.is_empty() { 0.0 } else { ui.px(72.0) } + strip;
-        let above = head + now + track + stats + body + thumbs;
+        let pursued = agent.filter(|a| a.parent.is_none() && !p.card()).map_or(0.0, |a| (super::goal_row::height(ui) * ui.collapse(&format!("goal-row:{}", a.id), self.goals.contains_key(&a.id))).round());
+        let above = head + now + pursued + track + stats + body + thumbs;
         let height = above + if p.card() { ui.px(16.0) } else { lines as f32 * line + pad * 2.0 - dip * 2.0 };
         let home = Vec2::new(((ui.size.x - w) * 0.5).round(), (base_y - above).min(floor - height).max(if p.card() { top } else { f32::MIN }));
         let home = greets.map_or(home, |m| Vec2::new((home.x + (m.x + (m.w - w) * 0.5 - home.x) * ui.flat).round(), home.y));
@@ -8401,7 +8405,10 @@ impl Shell {
                     if let Some(to) = f.to {
                         action = self.hand_to(&a.id, Some(to));
                     } else if f.key == "error-retry" {
-                        action = a.messages.iter().rev().find(|m| m.user && !m.thinking).map(|m| Action::Send(a.id.clone(), m.text.clone()));
+                        action = a.messages.iter().rev().find(|m| m.user && !m.thinking).map(|m| match crate::goal::ours(&m.text) && self.goals.contains_key(&a.id) {
+                            true => Action::Goal(a.id.clone(), crate::goal::Do::Resume),
+                            false => Action::Send(a.id.clone(), m.text.clone()),
+                        });
                     } else if let Some((path, line)) = crate::crash::find(&a.id).filter(|_| self.repos.demo.is_none()) {
                         if let editor::Event::Notice(ok, said) = editor::open_at(&format!("{}:{line}", path.display())) {
                             (self.notice_ok, self.notice) = (ok, Some(said));
@@ -8422,7 +8429,7 @@ impl Shell {
             }
             if let Some(text) = doing.as_deref().filter(|_| now > 0.5) {
                 let (size, orb, full) = (ui.px(12.0), ui.px(16.0), ui.px(24.0));
-                let row = Rect::new(x, brow - track - now, inner_w, now);
+                let row = Rect::new(x, brow - track - pursued - now, inner_w, now);
                 let alpha = ui.alpha;
                 ui.alpha *= (1.0 - p.expand_t * 2.0).max(0.0);
                 ui.orb_at(Rect::new(x - ui.px(2.0), row.y + ((full - orb) * 0.5).round(), orb, orb), orb, working);
@@ -8435,10 +8442,18 @@ impl Shell {
                 ui.describe("now", Role::Label, format!("{}: {text}", if working { "Working on" } else { "Last step" }), row);
                 ui.alpha = alpha;
             }
+            if pursued > 1.0 {
+                let line = Rect::new(x, brow - track - pursued, inner_w, pursued);
+                match self.goals.get(&a.id).and_then(|g| super::goal_row::draw(ui, a, g, line)) {
+                    Some(crate::goal::Do::Edit) => self.edit_goal(ui, p, &a.id),
+                    Some(what) => action = Some(Action::Goal(a.id.clone(), what)),
+                    None => {}
+                }
+            }
             if track > 1.0 {
                 let line = Rect::new(x, brow - track, inner_w, track);
                 let mut open = !p.timeline_off;
-                if let Some(at) = super::timeline::draw(ui, a, line, &mut open) {
+                if let Some(at) = super::timeline::draw(ui, a, self.goals.get(&a.id), line, &mut open) {
                     p.jump = Some(at);
                 }
                 p.timeline_off = !open;
@@ -8928,7 +8943,11 @@ impl Shell {
                         Ok(()) => format!("Added to {}", file.display()),
                         Err(e) => format!("Could not add to CLAUDE.md: {e}"),
                     });
-                } else if let Some((name, args)) = crate::agents::slash::native(&prompt) {
+                } else if let Some(id) = agent.map(|a| &a.id).filter(|id| prompt == "/goal" && self.goals.contains_key(*id)) {
+                    self.edit_goal(ui, p, id);
+                } else if agent.is_none() && prompt == "/goal" {
+                    (self.notice_ok, self.notice) = (false, Some(crate::goal::HOW.into()));
+                } else if let Some((name, args)) = crate::agents::slash::native(&prompt).filter(|_| agent.is_some() || crate::goal::asked(&prompt).is_none()) {
                     ui.set_input(p.input, "");
                     if agent.is_none() {
                         (p.closing, self.open) = (true, false);
@@ -9205,6 +9224,34 @@ impl Shell {
         } else {
             (self.notice_ok, self.notice) = (false, Some("Voice chat talks with an open chat: send it a first message, then start voice chat".into()));
         }
+    }
+
+    fn edit_goal(&mut self, ui: &mut Ui, p: &mut Panel, id: &str) {
+        let Some(goal) = self.goals.get(id).map(|g| format!("/goal {}", g.text)) else { return };
+        let text = ui.inputs[p.input].text();
+        if !text.starts_with("/goal") && !(text.is_empty() && p.images.is_empty()) {
+            let old = self.stashes.remove(id).unwrap_or_default();
+            let base = old.pastes.len();
+            let now = Draft { text, pastes: std::mem::take(&mut p.pastes), images: std::mem::take(&mut p.images) };
+            let now = if old.is_empty() { now } else { Draft { text: format!("{}\n\n{}", old.text, draft::unfold(&now.text, &now.pastes)), images: [old.images, now.images].concat(), pastes: old.pastes[..base].to_vec() } };
+            self.stashes.insert(id.into(), now);
+        }
+        ui.set_input(p.input, &goal);
+        self.compose |= self.field.is_some();
+    }
+
+    pub fn save_goal(&mut self, id: &str) {
+        let now = self.goals.get(id).map(crate::goal::Goal::save);
+        self.sessions.keep_goal(id, now);
+    }
+
+    pub fn next_queued(&mut self, id: &str) -> Option<String> {
+        let text = self.queued.remove(id)?;
+        let (first, rest) = crate::agents::relay::dequeue(&text);
+        if !rest.is_empty() {
+            self.queued.insert(id.into(), rest.into());
+        }
+        Some(first.into())
     }
 
     fn strip(&mut self, ui: &mut Ui, p: &mut Panel, row: Rect, chips: &[(usize, usize, usize)], here: &str) -> Option<Action> {

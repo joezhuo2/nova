@@ -25,6 +25,7 @@ pub mod history;
 mod draft;
 mod draft_card;
 mod timeline;
+mod goal_row;
 mod term_view;
 mod theme;
 pub mod tint;

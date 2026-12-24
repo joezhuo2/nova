@@ -37,13 +37,27 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
 
 ### Progress timeline
 
-When an agent keeps a todo list (Claude's `TodoWrite`, or `TaskCreate` and `TaskUpdate`), the chat shows it as a row of dots just above the stats row, in Orbit and Console alike, and it stays put while the messages scroll. A chat with no todos shows nothing.
+When an agent keeps a todo list (Claude's `TodoWrite`, or `TaskCreate` and `TaskUpdate`), the chat shows it as a row of dots just above the stats row, in Orbit and Console alike, and it stays put while the messages scroll. A chat with no todos and no goal shows nothing.
 
 - Pending is a hollow gray dot, in progress is a white dot that breathes while the chat works, done is a solid gray dot. A step that is in progress shows amber while the chat waits for a permission or an answer, and red when the turn ended in an error; Claude only reports pending, in progress and done, so these two come from the chat.
 - Hover a dot for the step number, its state and its full text. Click it to scroll the messages to where that step went in progress.
 - Dots slide, change colour and fade in and out as the list changes, and always share the same width. When an agent starts a fresh list after finishing one, the finished list squeezes together to leave room for the current one.
 - The small icon at the left end folds the row into itself and brings it back. Reduce motion in Settings jumps instead of animating and stops the breathing.
 - **Plan timeline** in Settings > Behaviour, off by default, makes new Claude chats write a plan: Nova turns on Claude Code's todo tool, which newer models do not get by themselves, and adds a line to the system prompt asking for a plan in `TodoWrite` for any task of more than two steps. An agent that keeps a todo list on its own shows the timeline either way.
+
+### Goals
+
+`/goal all tests pass and the page loads in under 1 second` tells an agent what done means. It works in a chat, or as the first message of a new one, with every provider. The agent checks its work against the goal before it ends a turn, and Nova sends it on until the goal is met or it needs a decision from you.
+
+- The goal has one row above the timeline: the text, its state (working with the round, met, needs you, or paused with the reason), and buttons to edit it, pause or go on, and end it. Rest the cursor on it for the full text and what proved it.
+- `/goal` alone, or the pencil, puts the goal back in the message box to change it; a draft you had there is stashed and comes back. An edit counts from the next check, and Nova tells the agent what changed. `/goal clear` ends the goal.
+- The agent reports through a `goal_report` tool Nova gives each chat: met with the evidence, not met with what is left, or a question for you. A chat that cannot have the tool, such as one on another machine, ends its reply with a `NOVA GOAL:` line instead.
+- It pauses when you press stop, on an error or a usage limit, when the agent ends two turns without a report, when the same work is left three rounds in a row, and after 25 rounds. The play button goes on. With **Continue a chat when its usage limit resets** on, a limit only makes it wait.
+- While a permission, question or plan card is open, or subagents or background tasks run, it waits. A task that never ends, such as a dev server, holds it for ten minutes at most.
+- A message you send is answered first, then the goal goes on. When the goal needs you, your next message is the answer.
+- A goal is saved with its chat. After a restart it is paused until you press play.
+- You are notified once, when the goal is met or needs you, under the notification settings for finished chats and questions. Rounds stay quiet.
+- The progress timeline shows each round as a dot after the todos, with what was left in its tooltip.
 
 ### Time estimates
 
