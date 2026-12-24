@@ -268,7 +268,7 @@ impl Shell {
     }
 
     pub(super) fn handoff_keys(&self, ui: &mut Ui) -> Vec<Key> {
-        if !self.handoff_menu.as_ref().is_some_and(|m| !m.2.closing) {
+        if !self.handoff_menu.as_ref().is_some_and(|m| !m.2.closing) && self.quote_menu.as_ref().is_none_or(|m| m.2.closing) {
             return Vec::new();
         }
         let (menu, rest) = std::mem::take(&mut ui.input.keys).into_iter().partition(|k| matches!(k, Key::Named(NamedKey::Enter | NamedKey::Escape | NamedKey::ArrowUp | NamedKey::ArrowDown)));

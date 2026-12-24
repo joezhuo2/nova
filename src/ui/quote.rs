@@ -156,6 +156,9 @@ fn styled(shown: &[(String, Style)], source: &[(String, Style)], links: &[String
 
 fn table(rows: &[Vec<String>], from: usize, to: usize, rich: bool) -> String {
     let mut out: Vec<String> = Vec::new();
+    if rich && from / COLUMNS == to / COLUMNS {
+        return rows.get(from / COLUMNS).map_or(String::new(), |r| r.iter().skip(from % COLUMNS).take(to - from + 1).cloned().collect::<Vec<_>>().join(" | "));
+    }
     for (r, row) in rows.iter().enumerate().filter(|(r, _)| (from / COLUMNS..=to / COLUMNS).contains(r)) {
         let cells = row.iter().enumerate().map(|(c, t)| (from..=to).contains(&(r * COLUMNS + c)).then_some(t.as_str()));
         if !rich {
@@ -205,14 +208,15 @@ fn tip(quote: &str) -> String {
     said
 }
 
-fn heights(ui: &mut Ui, quotes: &[String], id: u64, size: f32, wrap: f32, open: &HashSet<u64>, near: bool) -> Vec<(f32, Option<u64>)> {
+fn heights(ui: &mut Ui, quotes: &[String], id: u64, size: f32, wrap: f32, open: &HashSet<u64>, near: bool) -> Vec<(f32, Option<(u64, f32)>)> {
     let (row, inset, place) = ((size * super::markdown::PROSE).round(), ui.px(S12), ui.place);
     let all = quotes.iter().enumerate().map(|(k, q)| {
         let id = hash_of(("quote", id, k));
         ui.place = id;
         let (full, peek) = (ui.tall(q, size, wrap - inset, true, near), row * PEEK);
         let cut = full > peek + row * 1.5;
-        (if cut { (peek + (full - peek) * ui.collapse(&format!("quote:{id}"), open.contains(&id))).round() } else { full }, cut.then_some(id))
+        let h = if cut { (peek + (full - peek) * ui.collapse(&format!("quote:{id}"), open.contains(&id))).round() } else { full };
+        (h, cut.then_some((id, full - h)))
     });
     let all = all.collect();
     ui.place = place;
@@ -238,9 +242,10 @@ pub fn sent(ui: &mut Ui, quotes: &[String], id: u64, at: Vec2, size: f32, wrap: 
             ui.place = hash_of(("quote", id, k));
             ui.fill(Rect::new(at.x, y, ui.px(2.0), h).intersect(&view), ui.px(1.0), veil(super::HAIR, 0.3));
             ui.markdown(&quotes[k], Vec2::new(at.x + inset, y), size, DIM, wrap - inset, shown);
+            ui.soften(Rect { y, h, ..view }, 0.0, cut.map_or(0.0, |c| c.1));
         }
         y += h;
-        if let Some(id) = cut {
+        if let Some((id, _)) = cut {
             inspect::show_more(ui, id, &format!("quote:{id}"), "quote", Vec2::new(at.x + inset, y), size, view, open);
             y += line;
         }
@@ -424,7 +429,7 @@ impl Ui {
                     if !rich || said.trim().is_empty() || (alone && !said.contains('\n') && said.len() < text.len()) { said } else { fenced(lang, &said) }
                 }
                 Piece::Table(rows) if alone => rows.get(from.1 / COLUMNS).and_then(|r| r.get(from.1 % COLUMNS)).map_or(String::new(), |t| slice(t, starts(from.1), stops(from.1))),
-                Piece::Table(rows) => table(rows, parts.0, parts.1, rich),
+                Piece::Table(rows) => table(rows, parts.0, parts.1.min(rows.len() * COLUMNS - 1), rich),
                 Piece::Math(tex) => if rich { format!("$${tex}$$") } else { latex(tex) },
                 Piece::Image { alt, .. } if alt.is_empty() => String::new(),
                 Piece::Image { alt, src } => if rich { format!("![{alt}]({src})") } else { alt.clone() },
@@ -467,7 +472,7 @@ mod tests {
         let mut cut = |from: Place, to: Place| ui.excerpt(REPLY, 13.0, from, to, true);
         assert_eq!(cut((0, 0, 0, 5), (0, 0, 0, 12)), "a **token**");
         assert_eq!(cut((1, 0, 0, 3), (1, 0, 0, 6)), "a()", "a word of code stays inline");
-        assert_eq!(cut((1, 0, 1, 0), (2, 0, 0, 0)), "```rust\nfn b() {}\n```\n\n| Plan |  |\n| --- | --- |");
+        assert_eq!(cut((1, 0, 1, 0), (2, 0, 0, 0)), "```rust\nfn b() {}\n```\n\nPlan", "cells of one row are no table");
         assert_eq!(cut((2, COLUMNS + 1, 0, 0), (2, 2 * COLUMNS + 1, 0, 3)), "|  | 60 |\n| --- | --- |\n| Pro | 600 |");
         assert_eq!(cut((2, 2 * COLUMNS, 0, 0), (2, 2 * COLUMNS, 0, 2)), "Pr", "text inside one cell is plain text");
         assert_eq!(ui.excerpt(REPLY, 13.0, (2, COLUMNS, 0, 0), (2, 2 * COLUMNS + 1, 0, 3), false), "Free\t60\nPro\t600", "a copy is tab-separated");

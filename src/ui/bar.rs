@@ -7862,7 +7862,7 @@ impl Shell {
         let here = p.aim.clone().unwrap_or_default();
         let chips = if p.card() { Vec::new() } else { draft::chips(&ui.inputs[p.input].text(), &p.pastes) };
         let strip = if p.card() || (chips.is_empty() && p.outside.is_none() && !self.stashes.contains_key(&here) && !self.queued.contains_key(&here)) { 0.0 } else { ui.px(ROW) };
-        let quoted = if p.card() || p.quotes.is_empty() { 0.0 } else { ui.px(ROW) };
+        let quoted = if p.card() || p.quotes.is_empty() { 0.0 } else { ui.px(ROW + S4) };
         let thumbs = if p.images.is_empty() { 0.0 } else { ui.px(72.0) } + quoted + strip;
         let above = head + now + track + stats + body + thumbs;
         let height = above + if p.card() { ui.px(16.0) } else { lines as f32 * line + pad * 2.0 - dip * 2.0 };
@@ -8787,7 +8787,7 @@ impl Shell {
             }
         }
         if quoted > 0.0 {
-            quote::chips(ui, &mut p.quotes, &mut p.quote_strip, Rect::new(x, input_y - strip - quoted + ui.px(3.0), inner_w, ui.px(24.0)));
+            quote::chips(ui, &mut p.quotes, &mut p.quote_strip, Rect::new(x, input_y - strip - quoted + ui.px(S8), inner_w, ui.px(24.0)));
         }
         if let Some(back) = p.outside.as_mut().and_then(|o| o.saved(ui.time)) {
             ui.edit_input(p.input, &back);
@@ -9266,7 +9266,7 @@ impl Shell {
         let mut tx = row.x;
         let mut action = None;
         if let Some(q) = self.queued.get(here).cloned() {
-            let said = crate::agents::relay::queued(&q, crate::agents::relay::shown, " ").replace('\n', " ");
+            let said = crate::agents::relay::queued(&q, crate::agents::relay::shown, " ").lines().map(|l| l.strip_prefix('>').map_or(l, str::trim_start)).collect::<Vec<_>>().join(" ");
             let buttons = [("Edit", "Edit: put the held message back in the box; Enter holds it again"), ("Send now", "Send now: the agent reads it at its next step")];
             let room = buttons.iter().map(|b| ui.measure(b.0, small, Font::Label) + ui.px(S16 + 2.0)).sum::<f32>();
             let label = ui.fit(&format!("Held until this turn ends: {said}"), small, Font::Text, (row.w * 0.7 - room).max(ui.px(60.0)));
@@ -13166,8 +13166,8 @@ mod tests {
         ui.input.secondary = false;
         rest(&mut ui, &mut shell);
         let item = ui.access.iter().find(|a| a.key.starts_with("menu:") && a.label.starts_with("Reply")).map(|a| a.rect).expect("a right click offers Reply");
-        mouse(&mut ui, &mut shell, middle(item), true, true);
-        mouse(&mut ui, &mut shell, middle(item), false, false);
+        assert!(item.h > 0.0);
+        step(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         rest(&mut ui, &mut shell);
         assert_eq!(shell.top().quotes[2..], ["Second **bold** answer"], "with nothing selected it quotes the message under the cursor");
         let cross = spot(&ui, "quote:2:remove").unwrap();
