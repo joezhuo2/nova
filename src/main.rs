@@ -679,14 +679,18 @@ impl State {
         let a = self.store.get(id).filter(|_| !text.is_empty())?;
         let said: Vec<(bool, &str)> = a.messages.iter().filter(|m| !m.thinking && m.text != skip && !m.text.starts_with(agents::handoff::MOVED)).map(|m| (m.user, m.text.as_str())).collect();
         let name = agents::acp::provider(&a.model).map_or("Claude", |p| p.0.name);
-        let (prompt, title) = (agents::handoff::carried(&a.title, name, &said, text), a.title.clone());
+        let why = match a.limited_until.filter(|u| *u > context::now()) {
+            Some(until) => format!("stopped because {}", agents::handoff::stopped(&self.shell.own_key(&self.store, a), until)),
+            None => format!("{name} could not resume"),
+        };
+        let (prompt, title) = (agents::handoff::carried(&a.title, name, &why, &said, text), agents::handoff::titled(&a.title));
         let config = self.handoff_config(a, to);
         self.rejoin(id, self.store.called.contains_key(id));
         let new = self.launch_as(config, &prompt, true);
         self.joining = None;
         let new = new?;
         self.relink(id, &new);
-        self.store.apply(&new, AgentEvent::Title(format!("Handoff: {title}").chars().take(60).collect()));
+        self.store.apply(&new, AgentEvent::Title(title));
         self.scene.sync(&self.store);
         self.shell.follow(&mut self.ui, id, &new);
         Some(new)
@@ -3390,7 +3394,7 @@ impl State {
                 let Some(new) = new else { return };
                 self.relink(id, &new);
                 self.took_over(id, &new);
-                self.store.apply(&new, AgentEvent::Title(format!("Handoff: {title}").chars().take(60).collect()));
+                self.store.apply(&new, AgentEvent::Title(agents::handoff::titled(&title)));
                 self.scene.sync(&self.store);
                 self.shell.open_aimed(&mut self.ui, new);
             }
