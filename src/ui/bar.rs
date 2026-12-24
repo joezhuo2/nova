@@ -38,6 +38,8 @@ mod help;
 mod import_card;
 #[path = "devices_card.rs"]
 mod devices_card;
+#[path = "dashboard_card.rs"]
+pub mod dashboard;
 #[path = "projects_card.rs"]
 pub mod projects;
 #[path = "role_menu.rs"]
@@ -72,6 +74,8 @@ mod leave_card;
 mod artifacts_card;
 #[path = "library_card.rs"]
 mod library_card;
+#[path = "system_card.rs"]
+mod system_card;
 #[path = "cloud_card.rs"]
 mod cloud_card;
 
@@ -690,6 +694,11 @@ pub struct Shell {
     field_h: f32,
     bar_mark: usize,
     widths: [f32; 2],
+    stack: Vec<(&'static str, f32)>,
+    stack_cells: Vec<Rect>,
+    stack_room: usize,
+    stack_back: bool,
+    cramped: bool,
     shares: Vec<(f32, Vec<f32>)>,
     sash: Option<((u8, usize, usize), Vec2, [f32; 2])>,
     lift: Option<(String, Vec2)>,
@@ -724,6 +733,8 @@ pub struct Shell {
     importing: (Vec<crate::agents::import::Old>, usize, bool),
     group_at: [usize; GROUPS.len()],
     turn_to: Option<&'static str>,
+    went: Option<dashboard::Go>,
+    usage_read: f32,
     made: (f32, Vec<artifacts_card::Made>),
     library: library_card::Library,
     reveal: Option<(String, Option<PathBuf>)>,
@@ -862,6 +873,7 @@ pub struct Shell {
     skills: Arc<Mutex<skills::Hub>>,
     share: Arc<Mutex<share_row::Hub>>,
     pub history: super::history::Card,
+    pub system: system_card::Card,
     stashes: HashMap<String, Draft>,
     doctor: crate::doctor::Hub,
     release: crate::notes::Hub,
@@ -946,6 +958,9 @@ struct Extras {
 
 const SIDEBAR: f32 = 288.0;
 const COLUMN: f32 = 480.0;
+const SIDES: usize = 3;
+pub(super) const SIDE_KINDS: [&str; 4] = ["history", "notes", "dashboard", "system"];
+const SIDE_LOW: f32 = 220.0;
 const GRID: [usize; 2] = [3, 2];
 pub(super) const FRESH: &str = "new-chat";
 const SOWN: f32 = 30.0;
@@ -1095,11 +1110,14 @@ struct Panel {
     section: usize,
     section_glide: Rubber,
     history: bool,
+    system: bool,
     pastes: Vec<String>,
     outside: Option<Outside>,
     doctor: bool,
     notes: bool,
     projects: bool,
+    dashboard: bool,
+    arranging: bool,
     asked: Asked,
     other: Option<usize>,
     reveal: bool,
@@ -1171,8 +1189,10 @@ impl Panel {
             (self.workflows, "workflows"),
             (self.remotes, "remotes"),
             (self.history, "history"),
+            (self.system, "system"),
             (self.doctor, "doctor"),
             (self.notes, "notes"),
+            (self.dashboard, "dashboard"),
         ];
         kinds.into_iter().find(|k| k.0).map_or("", |k| k.1)
     }
@@ -1187,11 +1207,11 @@ impl Panel {
     }
 
     fn side(&self) -> bool {
-        self.notes || self.history
+        self.notes || self.history || self.system || self.dashboard
     }
 
     fn sized(&self) -> bool {
-        self.settings || self.history || self.notes || self.group().is_some()
+        self.settings || self.history || self.system || self.notes || self.dashboard || self.group().is_some()
     }
 
     fn same(&self, new: &Panel) -> bool {
@@ -2088,6 +2108,11 @@ impl Shell {
             field_h: 0.0,
             bar_mark: 0,
             widths: [SIDEBAR, COLUMN],
+            stack: Vec::new(),
+            stack_cells: Vec::new(),
+            stack_room: SIDES,
+            stack_back: true,
+            cramped: false,
             shares: Vec::new(),
             sash: None,
             lift: None,
@@ -2124,6 +2149,8 @@ impl Shell {
             importing: (Vec::new(), 0, false),
             group_at: [0; GROUPS.len()],
             turn_to: None,
+            went: None,
+            usage_read: f32::MIN,
             made: (f32::MIN, Vec::new()),
             library: library_card::Library::new(ui.new_input()),
             reveal: None,
@@ -2255,6 +2282,7 @@ impl Shell {
             skills: Arc::default(),
             share: Arc::default(),
             history: Default::default(),
+            system: Default::default(),
             stashes: HashMap::new(),
             doctor: Arc::default(),
             release: Arc::default(),
@@ -2503,7 +2531,7 @@ impl Shell {
         }
         let chats: Vec<Vec<String>> = self.grid.iter().map(|c| c.iter().filter(|id| *id != FRESH).cloned().collect()).filter(|c: &Vec<String>| !c.is_empty()).collect();
         self.sessions.keep_grid(&chats);
-        if self.console_t >= 1.0 && self.restore.is_empty() && !self.config.first_run && self.panels.iter().all(|p| p.closing) {
+        if self.console_t >= 1.0 && self.restore.is_empty() && !self.config.first_run && self.panels.iter().all(|p| p.closing || (p.side() && !self.cramped)) {
             self.open_prompt(ui, "");
         }
         if !self.open {
@@ -2579,8 +2607,9 @@ impl Shell {
             let away = std::mem::take(&mut self.away);
             if console {
                 self.restore.extend(away.into_iter().map(|a| a.0));
-                self.grid_wait = 30.0;
+                (self.grid_wait, self.stack_back) = (30.0, true);
             } else {
+                self.trim_sides(1, "");
                 let back = away.into_iter().filter(|a| a.1).map(|a| a.0);
                 self.reopen = Some((self.reopen.take().map_or(Vec::new(), |r| r.0).into_iter().chain(back).collect(), 30.0));
             }
@@ -2596,12 +2625,17 @@ impl Shell {
         self.sessions.dock = Some(side);
         self.span = ui.size.x + if beside { left * ui.flat } else { 0.0 };
         let mut main = Rect::new(edge + left, top, ui.size.x - edge * 2.0 - left, bottom - top);
+        if console {
+            self.stack_sides(ui, if beside { side.h } else { main.h });
+        }
         let swap = self.panels.iter().any(|p| p.side() && p.closing) && self.panels.iter().any(|p| p.side() && !p.closing);
         let column = if swap { 1.0 } else { self.panels.iter().filter(|p| p.side()).map(|p| p.open_t).fold(0.0, f32::max) };
         let mut sashes = Vec::new();
         let mut rest = ui.size.x - edge * 2.0 - if self.sessions.open { (side.w + gap).round() } else { 0.0 };
+        let taken = (ui.px(self.widths[1]).min(rest * 0.6).max(ui.px(300.0)).round() + gap).round();
+        self.cramped = rest - taken < ui.px(300.0);
         if self.panels.iter().any(|p| p.side() && !p.closing) {
-            rest -= (ui.px(self.widths[1]).min(rest * 0.6).max(ui.px(300.0)).round() + gap).round();
+            rest -= taken;
         }
         if self.sessions.shown >= 1.0 {
             sashes.push(((0, 0, 0), Rect::new(side.x + side.w - ui.px(3.0), side.y, gap + ui.px(6.0), side.h), [self.widths[0], 0.0]));
@@ -2617,6 +2651,18 @@ impl Shell {
             }
             if column >= 0.99 {
                 sashes.push(((1, 0, 0), Rect::new(cell.x - gap - ui.px(3.0), cell.y, gap + ui.px(6.0), cell.h), [self.widths[1], 0.0]));
+            }
+            if !self.stack.is_empty() {
+                let (down, all) = (cell.h - gap * (self.stack.len() - 1) as f32, self.stack.iter().map(|s| s.1).sum::<f32>());
+                let mut y = cell.y;
+                self.stack_cells = self.stack.iter().map(|s| {
+                    let (h, at) = (down * s.1 / all, y);
+                    y += h + gap;
+                    Rect { y: at.round(), h: h.round(), ..cell }
+                }).collect();
+                for (i, pair) in self.stack_cells.windows(2).enumerate() {
+                    sashes.push(((4, i, 0), Rect::new(cell.x, pair[0].y + pair[0].h - ui.px(3.0), cell.w, gap + ui.px(6.0)), [down * self.stack[i].1 / all, down * self.stack[i + 1].1 / all]));
+                }
             }
         }
         self.main = Some(main);
@@ -2692,7 +2738,7 @@ impl Shell {
             }
         }
         if self.veil > 0.5 {
-            sashes.retain(|s| s.0.0 < 2);
+            sashes.retain(|s| s.0.0 < 2 || s.0.0 == 4);
         }
         let busy = ui.flat < 1.0 || self.zoomed() || self.config.first_run || self.sessions.drag.is_some() || self.panels.iter().any(|p| p.card() && !p.side() && !p.closing);
         let Some(at) = ui.input.cursor.filter(|_| !busy) else {
@@ -2702,6 +2748,7 @@ impl Shell {
         if self.sash.is_some() && !ui.input.down {
             self.sash = None;
             self.sessions.keep_widths(self.widths);
+            self.sessions.keep_sides(&self.stack);
         }
         if self.sash.is_none() && ui.input.pressed {
             if let Some((key, _, from)) = sashes.iter().find(|s| s.1.contains(at)) {
@@ -2713,6 +2760,9 @@ impl Shell {
                     let down = area.h - gap * (cols[key.1].len() - 1) as f32;
                     let rows: f32 = self.shares[key.1].1.iter().sum();
                     self.shares[key.1].1.iter_mut().for_each(|s| *s *= down / rows);
+                } else if key.0 == 4 {
+                    let scale = from[0] / self.stack[key.1].1;
+                    self.stack.iter_mut().for_each(|s| s.1 *= scale);
                 }
             }
         }
@@ -2727,6 +2777,11 @@ impl Shell {
                     let w = between(moved.x, ui.px(240.0));
                     (self.shares[c].0, self.shares[c + 1].0) = (w, a + b - w);
                 }
+                4 if c + 1 < self.stack.len() => {
+                    let h = between(moved.y, ui.px(140.0));
+                    (self.stack[c].1, self.stack[c + 1].1) = (h, a + b - h);
+                }
+                4 => {}
                 _ => {
                     let h = between(moved.y, ui.px(140.0));
                     (self.shares[c].1[r], self.shares[c].1[r + 1]) = (h, a + b - h);
@@ -2734,8 +2789,65 @@ impl Shell {
             }
         }
         if let Some((key, r, _)) = sashes.iter().find(|s| held.map_or(s.1.contains(at), |h| h == s.0)) {
-            self.sash_line(ui, *r, key.0 != 3, held.is_some());
+            self.sash_line(ui, *r, key.0 < 3, held.is_some());
         }
+    }
+
+    fn trim_sides(&mut self, room: usize, but: &str) {
+        let mut open: Vec<usize> = (0..self.panels.len()).filter(|&i| self.panels[i].side() && !self.panels[i].closing && self.panels[i].kind() != but).collect();
+        open.sort_by_key(|&i| self.stack.iter().position(|s| s.0 == self.panels[i].kind()).unwrap_or(SIDES));
+        while open.len() > room {
+            let out = open.remove(open.iter().position(|&i| !self.panels[i].pinned).unwrap_or(0));
+            self.panels[out].closing = true;
+            self.open &= out + 1 != self.panels.len();
+        }
+    }
+
+    fn stack_sides(&mut self, ui: &mut Ui, tall: f32) {
+        let gap = ui.px(8.0);
+        self.stack_room = (((tall + gap) / (ui.px(SIDE_LOW) + gap)) as usize).clamp(1, SIDES);
+        if std::mem::take(&mut self.stack_back) {
+            let (closing, open) = (self.panels.iter().map(|p| p.closing).collect::<Vec<_>>(), self.open);
+            self.stack = self.sessions.sides();
+            for (kind, _) in self.stack.clone() {
+                if !self.panels.iter().any(|p| p.kind() == kind && !p.closing) {
+                    match kind {
+                        "history" => self.open_history(ui),
+                        "dashboard" => self.toggle_dashboard(ui),
+                        "system" => self.toggle_system(ui),
+                        _ => self.open_notes(ui),
+                    }
+                }
+            }
+            self.panels.iter_mut().zip(&closing).filter(|(p, _)| !p.side()).for_each(|(p, c)| p.closing = *c);
+            if !closing.is_empty() {
+                self.panels.rotate_left(closing.len());
+                self.open = open;
+            }
+        }
+        self.trim_sides(self.stack_room, "");
+        let was: Vec<&str> = self.stack.iter().map(|s| s.0).collect();
+        let open: Vec<&'static str> = self.panels.iter().filter(|p| p.side() && !p.closing).map(|p| p.kind()).collect();
+        let mut stack = self.stack.clone();
+        stack.retain(|s| open.contains(&s.0));
+        for kind in open {
+            if !stack.iter().any(|s| s.0 == kind) {
+                let share = if stack.is_empty() { 1.0 } else { stack.iter().map(|s| s.1).sum::<f32>() / stack.len() as f32 };
+                stack.push((kind, share));
+            }
+        }
+        if !was.iter().eq(stack.iter().map(|s| &s.0)) {
+            if !was.is_empty() && !stack.is_empty() {
+                self.shift = 0.5;
+            }
+            self.sash = self.sash.take().filter(|s| s.0.0 != 4);
+            self.stack = stack;
+            self.sessions.keep_sides(&self.stack);
+        }
+    }
+
+    fn side_cell(&self, kind: &str) -> Option<Rect> {
+        self.stack.iter().position(|s| s.0 == kind).and_then(|i| self.stack_cells.get(i)).copied()
     }
 
     fn sash_line(&mut self, ui: &mut Ui, r: Rect, upright: bool, held: bool) {
@@ -2966,10 +3078,14 @@ impl Shell {
 
     fn focus_on(&mut self, ui: &mut Ui, text: &str, new: Panel) {
         let from = self.panels.last().filter(|_| self.open).and_then(|p| p.aim.clone().or(p.from.clone()));
+        let beside = self.panels.iter().position(|p| new.side() && !self.cramped && self.console() && self.grid.is_empty() && p.fresh() && !p.sent && !p.closing);
         self.dismiss();
+        if let Some(i) = beside {
+            self.panels[i].closing = false;
+        }
         self.away.retain(|a| new.aim.as_ref() != Some(&a.0));
         if new.side() {
-            self.panels.iter_mut().filter(|p| p.side()).for_each(|p| p.closing = true);
+            self.trim_sides(if self.console() { self.stack_room - 1 } else { 0 }, new.kind());
         }
         (self.open, self.pick, self.notice, self.focus, self.sessions_top) = (true, None, None, None, false);
         (self.complete, self.shown, self.accounts.0) = (Menu::default(), Vec::new(), true);
@@ -3003,7 +3119,7 @@ impl Shell {
                 }
                 let new = self.seat(ui, text, new);
                 let stacked = self.panels.iter().filter(|p| !p.closing).count() as f32;
-                let grow = if new.sized() { let [w, h] = if new.history { CARD_SIZE } else { WIDE_CARD }; Vec2::new(ui.px(w - 640.0), ui.px(h - 240.0)) } else if new.card() { Vec2::new(-ui.px(160.0), f32::INFINITY) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
+                let grow = if new.sized() { let [w, h] = if new.history || new.system { CARD_SIZE } else if new.dashboard { [COLUMN, WIDE_CARD[1]] } else { WIDE_CARD }; Vec2::new(ui.px(w - 640.0), ui.px(h - 240.0)) } else if new.card() { Vec2::new(-ui.px(160.0), f32::INFINITY) } else { new.aim.as_deref().map_or(Vec2::ZERO, |id| self.sessions.chat_size(id)) };
                 self.panels.push(Panel { dock_t: self.console_t.round(), expanded: new.expanded || new.card(), grow, offset: Vec2::splat(ui.px(28.0) * stacked), rail: Rubber::new(group.map_or(0, |g| g.1) as f32), from, ..new });
             }
         }
@@ -3392,6 +3508,10 @@ impl Shell {
 
     pub fn open_history(&mut self, ui: &mut Ui) {
         self.focus_on(ui, "", Panel { history: true, ..Panel::default() });
+        self.read_usage();
+    }
+
+    fn read_usage(&self) {
         if self.repos.demo.is_none() {
             let roots = self.roots.iter().cloned().chain(crate::usage::codex_home()).collect();
             return crate::usage::refresh(&self.history.hub, roots, std::env::home_dir(), crate::usage::cache_path());
@@ -3728,7 +3848,11 @@ impl Shell {
         if let Some(i) = hit.filter(|i| *i != last || !self.open) {
             let top = self.panels.remove(i);
             if dismiss {
+                let beside = self.panels.iter().position(|p| top.side() && self.console() && p.fresh() && !p.sent && !p.closing);
                 self.dismiss();
+                if let Some(i) = beside {
+                    self.panels[i].closing = false;
+                }
             }
             self.panels.push(top);
             (self.open, self.complete, self.shown) = (true, Menu::default(), Vec::new());
@@ -4313,6 +4437,9 @@ impl Shell {
         ui.cover.clear();
         action = self.notices(ui).or(action);
         self.split(ui, v.store);
+        if let Some(to) = self.went.take() {
+            action = self.go(ui, &v, to).or(action);
+        }
         let chat = self.panels.last().filter(|p| self.open && !p.closing && !p.card()).map(|p| p.input);
         if self.dictation.as_ref().is_some_and(|d| Some(d.0) != chat) {
             self.stop_dictation();
@@ -6486,7 +6613,9 @@ impl Shell {
             group(LIBRARY, "Skills and plugins, connectors, and the documents and pages your agents made"),
             group(SETUP, &format!("Permission rules, Claude Code settings, installation, older sessions to import and your devices · {}", crate::setup::lock(&self.setup).hint())),
             group(MANAGE, &format!("Memory, background tasks, scheduled prompts, cloud sessions, projects and workflows{running}")),
+            (format!("{VIEW} Dashboard\tUsage, agents that need you, background tasks, scheduled prompts and more at a glance"), "dashboard"),
             (format!("{CHART} Usage history\tTokens by day and by project, and Claude Code's insights report"), "history"),
+            (format!("{} System\tProcessor, memory, disk and GPU use, and which chats and projects use them", help::HEALTH), "system"),
             (super::RULE.to_string(), ""),
             (format!("{} Release notes\tWhat changed in each version of Nova and of Claude Code", help::NOTES), "notes"),
             (check, "update"),
@@ -6546,7 +6675,9 @@ impl Shell {
             ("import", _) => self.importing.2 = true,
             ("devices", _) => self.toggle_devices(ui),
             ("history", _) => self.toggle_history(ui),
+            ("system", _) => self.toggle_system(ui),
             ("notes", _) => self.toggle_notes(ui),
+            ("dashboard", _) => self.toggle_dashboard(ui),
             ("update", _) => return Some(Action::Tray(TrayEvent::Update)),
             ("feedback", _) => self.feedback(ui, ""),
             _ => {}
@@ -7313,7 +7444,7 @@ impl Shell {
             badge(ui, MENU, at);
         }
         let tip = match tasks {
-            0 => "More: session list, library, setup, manage, usage history, release notes, updates and feedback".to_string(),
+            0 => "More: session list, library, setup, manage, dashboard, usage history, system, release notes, updates and feedback".to_string(),
             n => format!("More ({} running)", inspect::plural(n, "background task")),
         };
         if !open {
@@ -7393,7 +7524,7 @@ impl Shell {
         if more_clicked || keyed == Some("more") {
             match &mut self.more {
                 Some(m) => m.closing = !m.closing,
-                None => self.more = Some(Menu { right: true, tips: true, ..Menu::default() }),
+                None => self.more = Some(Menu { right: true, tips: true, rows: 14, ..Menu::default() }),
             }
         }
         self.bar_at = (speed, role, at, rolled);
@@ -7489,7 +7620,7 @@ impl Shell {
         let lines = if blocked.is_some() { 1 } else { ui.inputs[p.input].lines().min(PROMPT_LINES) };
         let found = match p.spot() {
             Some(id) if !p.card() => self.berths.get(id).copied(),
-            None if p.side() => self.column.map(|cell| Berth { cell, slot: None, rest: cell.w }),
+            None if p.side() => self.side_cell(p.kind()).or(self.column.filter(|_| self.stack.is_empty())).map(|cell| Berth { cell, slot: None, rest: cell.w }),
             _ => None,
         };
         if found.is_some() || !p.closing {
@@ -7502,7 +7633,7 @@ impl Shell {
         let field = self.field.filter(|_| berth.is_some_and(|b| b.slot.is_some()));
         let dip = if field.is_some() { ui.px(4.0) * dock } else { 0.0 };
         let heir = berth.filter(|_| p.closing && self.console()).and_then(|b| {
-            let takes = |q: &&Panel| !q.closing && if p.side() { q.side() } else { q.spot().and_then(|id| self.berths.get(id)).is_some_and(|c| c.cell.x == b.cell.x && c.cell.y == b.cell.y) };
+            let takes = |q: &&Panel| !q.closing && if p.side() { q.side() && q.open_t < 1.0 && self.side_cell(q.kind()).is_some_and(|c| (c.x, c.y) == (b.cell.x, b.cell.y)) } else { q.spot().and_then(|id| self.berths.get(id)).is_some_and(|c| c.cell.x == b.cell.x && c.cell.y == b.cell.y) };
             self.panels.iter().find(takes).map(|q| q.open_t)
         });
         match heir {
@@ -7632,7 +7763,7 @@ impl Shell {
             p.text_w.min(col_goal)
         };
         let at = (at + (Vec2::new(full.x, full.y) - at) * zoom).round();
-        let shared = berth.is_some_and(|b| self.panels.iter().any(|q| q.berth.is_some_and(|c| c.cell.x == b.cell.x && c.cell.y == b.cell.y)));
+        let shared = berth.is_some_and(|b| self.panels.iter().any(|q| !(q.side() && q.open_t >= 1.0) && q.berth.is_some_and(|c| c.cell.x == b.cell.x && c.cell.y == b.cell.y)));
         p.seated |= shared && docked > 0.0;
         let seen = p.open_t * if docked > 0.0 && agent.is_some() { 1.0 - self.veil } else { 1.0 };
         let settle = (1.0 - p.open_t) * (1.0 - ui.flat);
@@ -7685,7 +7816,7 @@ impl Shell {
             ui.outline(glass, ui.px(ROUND_CARD), tone);
             ui.outline(Rect::new(glass.x + one, glass.y + one, glass.w - one * 2.0, glass.h - one * 2.0), ui.px(ROUND_CARD) - one, tone);
         }
-        if greets.is_some() {
+        if greets.is_some_and(|m| wide <= m.w) {
             let alpha = std::mem::replace(&mut ui.alpha, p.open_t * ui.flat);
             ui.text(said, Vec2::new((rect.x + (rect.w - wide) * 0.5).round(), rect.y - ui.px(72.0)), big, TEXT, Font::Title, None);
             ui.alpha = alpha;
@@ -8280,6 +8411,8 @@ impl Shell {
                 (Some((g, _)), _) => (GROUPS[g].icon, GROUPS[g].name, GROUPS[g].name, "group-title"),
                 (_, "remotes") => (FOLDER_ICON, "Remotes", "remotes", "remotes-title"),
                 (_, "history") => (CHART, "Usage history", "usage history", "history-title"),
+                (_, "dashboard") => (VIEW, "Dashboard", "dashboard", "dashboard-title"),
+                (_, "system") => (help::HEALTH, "System", "system", "system-title"),
                 (_, "doctor") => (help::HEALTH, "Doctor", "doctor", "doctor-title"),
                 _ => (help::NOTES, "Release notes", "release notes", "notes-title"),
             };
@@ -8290,6 +8423,7 @@ impl Shell {
             let name = place.as_deref().unwrap_or(name);
             let row = Rect::new(x, rect.y, inner_w, head);
             let pin = self.header_buttons(ui, p, row, focused, "panel", body);
+            let pin = if p.dashboard { self.arrange_chip(ui, p, row, pin) } else { pin };
             ui.text_in(icon, row, small, DIM, Font::Icon, None);
             let title = Rect { x: x + ui.px(S24), w: pin.x - x - ui.px(S32), ..row };
             ui.text_in(name, title, ui.px(14.0), TEXT, Font::Title, Some(title));
@@ -8339,8 +8473,12 @@ impl Shell {
                     Some(super::history::Event::Open(path)) => _ = crate::platform::open(path),
                     None => {}
                 }
+            } else if history > 1.0 && p.system {
+                self.system_card(ui, v.store, p, area, focused);
             } else if history > 1.0 && p.doctor {
                 self.doctor_card(ui, p, area, focused);
+            } else if history > 1.0 && p.dashboard {
+                self.dashboard_card(ui, v, p, area, focused);
             } else if history > 1.0 && p.notes {
                 self.notes_card(ui, p, area, focused);
             } else if history > 1.0 && p.imports {
@@ -13345,12 +13483,12 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        for _ in 0..5 {
+        for _ in 0..7 {
             frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
         }
-        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(6));
+        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(8));
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
-        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(4));
+        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(6));
     }
 
     #[test]
@@ -13364,7 +13502,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:6:Release notes");
+        click(&mut ui, &mut shell, "menu:8:Release notes");
         settle(&mut ui, &mut shell);
         assert!(shell.top().notes);
         assert!(ui.access.iter().any(|a| a.key == "notes-section:0:0" && a.label.starts_with(env!("CARGO_PKG_VERSION")) && a.label.ends_with("· running")), "Nova's newest entry comes first and is marked");
@@ -13395,13 +13533,13 @@ mod tests {
         assert!(ui.access.iter().any(|a| a.key == "notes-offline") && ui.access.iter().any(|a| a.key == "notes-retry"));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        assert!(ui.access.iter().any(|a| a.key == "menu:8:Send feedback"), "the whole menu fits without scrolling");
-        assert!(matches!(click(&mut ui, &mut shell, "menu:7:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
+        assert!(ui.access.iter().any(|a| a.key == "menu:10:Send feedback"), "the whole menu fits without scrolling");
+        assert!(matches!(click(&mut ui, &mut shell, "menu:9:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:8:Send feedback");
+        click(&mut ui, &mut shell, "menu:10:Send feedback");
         assert_eq!(shell.notice.as_deref(), Some("The demo opens no browser"));
         shell.feedback(&mut ui, "Paste & crash");
         let url = ui.link.take().unwrap_or_default();
@@ -14730,6 +14868,159 @@ mod tests {
     }
 
     #[test]
+    fn a_side_card_takes_the_new_chats_place_in_a_window_too_narrow_for_both() {
+        let store = Store::default();
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let rest = |ui: &mut Ui, shell: &mut Shell, wide: f32| {
+            for _ in 0..60 {
+                ui.begin(Vec2::new(wide, 800.0), 1.0, 0.016);
+                shell.build(ui, View { store: &store, now: 0, hover: None, live: &|_| false, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                ui.end();
+            }
+        };
+        let fresh = |shell: &Shell| shell.panels.iter().any(|p| p.fresh() && !p.closing);
+        rest(&mut ui, &mut shell, 750.0);
+        assert!(fresh(&shell));
+        shell.toggle_history(&mut ui);
+        rest(&mut ui, &mut shell, 750.0);
+        assert!(!fresh(&shell) && shell.side_cell("history").is_some());
+        rest(&mut ui, &mut shell, 1600.0);
+        assert!(fresh(&shell) && shell.side_cell("history").is_some(), "both show once there is room");
+        rest(&mut ui, &mut shell, 750.0);
+        shell.toggle_history(&mut ui);
+        rest(&mut ui, &mut shell, 750.0);
+        assert!(!fresh(&shell));
+        shell.toggle_history(&mut ui);
+        rest(&mut ui, &mut shell, 750.0);
+        assert!(fresh(&shell) && !shell.panels.iter().any(|p| p.side() && !p.closing), "closing the card leaves the new chat");
+    }
+
+    #[test]
+    fn the_cross_closes_any_stacked_side_card() {
+        let store = Store::default();
+        for first in ["dashboard", "history", "notes"] {
+            let mut ui = Ui::new();
+            let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+            let step = |ui: &mut Ui, shell: &mut Shell, at: Option<Vec2>, down: bool| {
+                ui.begin(Vec2::new(1600.0, 900.0), 1.0, 0.016);
+                (ui.input.cursor, ui.input.pressed, ui.input.down) = (at, down, down);
+                shell.build(ui, View { store: &store, now: 0, hover: None, live: &|_| false, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                ui.end();
+            };
+            (0..40).for_each(|_| step(&mut ui, &mut shell, None, false));
+            shell.toggle_dashboard(&mut ui);
+            (0..60).for_each(|_| step(&mut ui, &mut shell, None, false));
+            shell.toggle_history(&mut ui);
+            (0..60).for_each(|_| step(&mut ui, &mut shell, None, false));
+            shell.toggle_notes(&mut ui);
+            (0..60).for_each(|_| step(&mut ui, &mut shell, None, false));
+            let cell = shell.side_cell(first).unwrap();
+            let cross = ui.access.iter().find(|a| a.label.starts_with("Close this") && cell.contains(Vec2::new(a.rect.x + 2.0, a.rect.y + 2.0))).unwrap().rect;
+            let at = Vec2::new(cross.x + cross.w * 0.5, cross.y + cross.h * 0.5);
+            step(&mut ui, &mut shell, Some(at), false);
+            step(&mut ui, &mut shell, Some(at), true);
+            step(&mut ui, &mut shell, Some(at), false);
+            (0..60).for_each(|_| step(&mut ui, &mut shell, None, false));
+            assert!(shell.side_cell(first).is_none() && shell.stack.len() == 2, "{first} closes: {:?}", shell.stack);
+        }
+    }
+
+    #[test]
+    fn side_cards_stack_drag_their_gap_and_come_back_after_orbit() {
+        let store = Store::default();
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let mut step = |ui: &mut Ui, shell: &mut Shell, tall: f32, at: Option<Vec2>, pressed: bool, down: bool| {
+            ui.begin(Vec2::new(1600.0, tall), 1.0, 0.016);
+            (ui.input.cursor, ui.input.pressed, ui.input.down) = (at, pressed, down);
+            shell.build(ui, View { store: &store, now: 0, hover: None, live: &|_| false, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+            ui.end();
+        };
+        let open = |shell: &Shell| shell.panels.iter().filter(|p| p.side() && !p.closing).count();
+        (0..40).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
+        shell.toggle_history(&mut ui);
+        (0..60).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
+        assert!(shell.panels.iter().any(|p| p.fresh() && !p.closing), "the new chat prompt stays beside the card");
+        let alone = shell.side_cell("history").unwrap();
+        shell.toggle_notes(&mut ui);
+        (0..60).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
+        let cells = |shell: &Shell| (shell.side_cell("history").unwrap(), shell.side_cell("notes").unwrap());
+        let (a, b) = cells(&shell);
+        assert!(open(&shell) == 2 && a.y == alone.y && (a.h - b.h).abs() <= 1.0 && b.y == a.y + a.h + 8.0 && b.y + b.h == alone.y + alone.h, "a second card goes below: {a:?} {b:?}");
+        assert!(shell.panels.iter().filter(|p| p.side()).all(|p| p.rect.h <= a.h + 1.0));
+        let gap = Vec2::new(a.x + 100.0, a.y + a.h + 4.0);
+        step(&mut ui, &mut shell, 900.0, Some(gap), true, true);
+        step(&mut ui, &mut shell, 900.0, Some(gap + Vec2::new(0.0, 90.0)), false, true);
+        assert_eq!(shell.resize, Vec2::Y);
+        step(&mut ui, &mut shell, 900.0, Some(gap + Vec2::new(0.0, 90.0)), false, false);
+        (0..60).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
+        let (c, d) = cells(&shell);
+        assert!((c.h - a.h - 90.0).abs() <= 1.0 && (b.h - d.h - 90.0).abs() <= 1.0, "the gap drags: {c:?} {d:?}");
+        assert_eq!(shell.sessions.sides(), shell.stack, "and the heights are kept");
+        shell.toggle_dashboard(&mut ui);
+        (0..60).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
+        let third = shell.side_cell("dashboard").unwrap();
+        assert!(open(&shell) == 3 && third.y + third.h == alone.y + alone.h, "a third card fits: {third:?}");
+        shell.toggle_dashboard(&mut ui);
+        (0..60).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
+        assert_eq!((open(&shell), cells(&shell)), (2, (c, d)), "closing it gives its room back");
+        shell.config.layout = "orbit".into();
+        (0..60).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
+        assert_eq!(open(&shell), 1, "Orbit floats one of them");
+        shell.config.layout = "console".into();
+        (0..60).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
+        assert_eq!((open(&shell), cells(&shell)), (2, (c, d)));
+        (0..60).for_each(|_| step(&mut ui, &mut shell, 420.0, None, false, false));
+        assert_eq!((open(&shell), shell.side_cell("notes").is_some()), (1, true), "a short window keeps the newest");
+        (0..60).for_each(|_| step(&mut ui, &mut shell, 900.0, None, false, false));
+        assert_eq!(shell.side_cell("notes").unwrap(), alone, "which takes the whole column");
+    }
+
+    #[test]
+    fn the_dashboard_lists_what_matters_opens_it_and_keeps_its_sections_in_order() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
+        let mut store = Store::default();
+        for id in ["a", "b"] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/work/api".into(), model: "m".into(), mode: "manual".into() });
+        }
+        for (a, (title, status)) in store.agents.iter_mut().zip([("Fix the login", Status::NeedsPermission), ("Write the docs", Status::Working)]) {
+            (a.title, a.status) = (title.into(), status);
+        }
+        let step = |ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>, click: Option<&str>| {
+            let at = click.map(|key| ui.access.iter().find(|n| n.key == key).unwrap_or_else(|| panic!("no {key}")).rect).map(|r| Vec2::new(r.x + 20.0, r.y + r.h * 0.5));
+            for held in [at.is_some(), false].into_iter().take(1 + at.is_some() as usize) {
+                ui.begin(Vec2::new(1600.0, 900.0), 1.0, 0.016);
+                (ui.input.cursor, ui.input.pressed, ui.input.down, ui.input.keys) = (at, held, held, if held || at.is_none() { keys.clone() } else { Vec::new() });
+                shell.build(ui, View { store: &store, now: 0, hover: None, live: &|_| true, tips: Vec::new(), folders: Vec::new(), maximized: false, nucleus: None });
+                ui.end();
+            }
+        };
+        let rest = |ui: &mut Ui, shell: &mut Shell| (0..60).for_each(|_| step(ui, shell, Vec::new(), None));
+        rest(&mut ui, &mut shell);
+        shell.toggle_dashboard(&mut ui);
+        rest(&mut ui, &mut shell);
+        let label = |ui: &Ui, key: &str| ui.access.iter().find(|n| n.key == key).map(|n| n.label.clone());
+        assert!(label(&ui, "dash-needs:a").unwrap().starts_with("Fix the login: permission"));
+        assert_eq!((label(&ui, "dash-agents:b").as_deref(), label(&ui, "dash-tasks:none").as_deref()), (Some("Write the docs, api"), Some("No background tasks running")));
+        step(&mut ui, &mut shell, Vec::new(), Some("dash-edit"));
+        rest(&mut ui, &mut shell);
+        step(&mut ui, &mut shell, Vec::new(), Some("dash-show:notes"));
+        step(&mut ui, &mut shell, Vec::new(), None);
+        step(&mut ui, &mut shell, Vec::new(), Some("dash-up:agents"));
+        assert_eq!(shell.config.dashboard, ["usage", "needs", "tasks", "agents", "schedules", "system"]);
+        step(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], None);
+        rest(&mut ui, &mut shell);
+        assert!(shell.top().dashboard && !shell.top().closing && label(&ui, "dash:notes").is_none(), "Esc leaves the editing, not the card");
+        assert!(label(&ui, "dash:agents").is_some());
+        step(&mut ui, &mut shell, Vec::new(), Some("dash-agents:b"));
+        rest(&mut ui, &mut shell);
+        assert_eq!(shell.top().aim.as_deref(), Some("b"), "an item opens its chat");
+        assert!(shell.panels.iter().any(|p| p.dashboard && !p.closing), "and the dashboard stays beside it");
+    }
+
+    #[test]
     fn attached_images_stay_inside_the_card_and_scroll_sideways() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config { layout: "console".into(), ..Config::default() });
@@ -15694,7 +15985,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:4:Usage history");
+        click(&mut ui, &mut shell, "menu:5:Usage history");
         assert!(shell.top().history && shell.prompt_open());
         settle(&mut ui, &mut shell);
         let label = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone()).unwrap_or_default();

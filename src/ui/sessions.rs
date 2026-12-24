@@ -1,6 +1,6 @@
 use super::bar::{Action, CARD_GLASS, CHEVRON_DOWN, CHEVRON_UP, CLOUD, CONFIRM_SECS, CROSS, FRESH, edge_at, model_label, shortcut};
 use super::inspect::{ago, duration, mark, plural, status_word};
-use super::nest::{self, Nest, TEMP, Tree};
+use super::nest::{self, ACTIVE, Nest, TEMP, Tree};
 use super::{DIM, Font, HOVER, KEY, LINE, Menu, RED, Rect, SELECTED, Scroll, TEXT, Ui, ROUND, ROUND_CARD, ROW, ROW_HEAD, ROW_LIST, S12, S16, S24, S32, S4, S8};
 use crate::agents::import::{self, Old};
 use crate::agents::search::{self, Found, Hit};
@@ -35,6 +35,7 @@ const SUBS: usize = 4;
 const CHAT_SIZES: usize = 100;
 const MADE: usize = 500;
 const RESCAN: f32 = 60.0;
+const LINGER: f32 = 4.0;
 
 pub struct Sessions {
     pub open: bool,
@@ -87,6 +88,7 @@ pub struct Sessions {
     loaded: bool,
     pub import: Option<Old>,
     pub restage: bool,
+    ran: HashMap<String, f32>,
 }
 
 pub const DOCK_ROWS: usize = 5;
@@ -167,14 +169,15 @@ pub fn shelved<'a>(mut list: Vec<&'a Agent>, starred: &[String], hidden: &[Strin
 
 pub fn grouped<'a>(subs: &Subs<'a>, list: &[&'a Agent], rest: &[(&'a Path, Vec<&'a Old>)], tree: &Tree<'a>, query: &str, unfolded: &[String], collapsed: &HashSet<&Path>, cap: Option<usize>, order: &[PathBuf]) -> Vec<Row<'a>> {
     let (mut folders, mut chats): (Vec<&Path>, HashMap<&OsStr, Vec<&Agent>>) = Default::default();
-    for (f, a) in list.iter().map(|a| (tree.place(a), Some(*a))).chain(rest.iter().map(|g| (g.0, None))) {
+    let left = |a: &&'a Agent| Some((tree.home(a), None)).filter(|h| h.0 != Path::new(TEMP) && tree.active.contains(a.id.as_str()));
+    for (f, a) in list.iter().flat_map(|a| [Some((tree.place(a), Some(*a))), left(a)]).flatten().chain(rest.iter().map(|g| (g.0, None))) {
         chats.entry(f.as_os_str()).or_insert_with(|| {
             folders.push(f);
             Vec::new()
         }).extend(a);
     }
     let olds: HashMap<&OsStr, &[&Old]> = rest.iter().map(|g| (g.0.as_os_str(), &g.1[..])).collect();
-    folders.sort_by_key(|f| (*f == Path::new(TEMP), order.iter().position(|o| o == f).unwrap_or(usize::MAX)));
+    folders.sort_by_key(|f| (*f != Path::new(ACTIVE), *f == Path::new(TEMP), order.iter().position(|o| o == f).unwrap_or(usize::MAX)));
     let kids = |out: &mut Vec<Row<'a>>, id: &str| {
         for f in tree.kids.get(id).into_iter().flatten() {
             let open = !query.trim().is_empty() || unfolded.contains(&f.seat.key);
@@ -193,7 +196,7 @@ pub fn grouped<'a>(subs: &Subs<'a>, list: &[&'a Agent], rest: &[(&'a Path, Vec<&
         out.push(Row::Group(f, total, shut));
         if !shut {
             let key = f.to_str().unwrap_or_default();
-            let n = cap.filter(|_| query.trim().is_empty() && !unfolded.iter().any(|u| u == key)).map_or(total, |n| n.min(total));
+            let n = cap.filter(|_| f != Path::new(ACTIVE) && query.trim().is_empty() && !unfolded.iter().any(|u| u == key)).map_or(total, |n| n.min(total));
             let ours = n.min(group.len());
             for a in &group[..ours] {
                 out.extend(rows(subs, &[*a], query, unfolded, cap.is_some()));
@@ -365,6 +368,7 @@ impl Sessions {
             menu: None,
             import: None,
             restage: false,
+            ran: HashMap::new(),
             cards: json!({}),
         }
         .restored(load_cards())
@@ -450,6 +454,24 @@ impl Sessions {
     pub fn keep_widths(&mut self, widths: [f32; 2]) {
         if self.widths() != Some(widths) {
             self.cards["console"] = json!(widths);
+            save_cards(&self.cards);
+        }
+    }
+
+    pub fn sides(&self) -> Vec<(&'static str, f32)> {
+        let mut found: Vec<(&'static str, f32)> = Vec::new();
+        for v in self.cards["sides"].as_array().into_iter().flatten() {
+            let share = v[1].as_f64().unwrap_or(1.0) as f32;
+            if let Some(kind) = super::bar::SIDE_KINDS.into_iter().find(|k| v[0] == *k && !found.iter().any(|f| f.0 == *k)) {
+                found.push((kind, if share.is_finite() && share > 0.0 { share } else { 1.0 }));
+            }
+        }
+        found
+    }
+
+    pub fn keep_sides(&mut self, sides: &[(&'static str, f32)]) {
+        if self.sides() != sides {
+            self.cards["sides"] = json!(sides);
             save_cards(&self.cards);
         }
     }
@@ -609,10 +631,16 @@ impl Sessions {
         let smooth = |t: f32| super::anim::bezier(super::anim::EASE, t);
         let count = list.len() + rest.iter().map(|g| g.1.len()).sum::<usize>() + kin.len();
         let none = list.is_empty();
-        let tree = if nested { nest::arrange(&olds, &mut list, &mut rest, kin) } else { Tree::default() };
+        let subs = subs(store);
+        let mut tree = if nested { nest::arrange(&olds, &mut list, &mut rest, kin) } else { Tree::default() };
+        for a in list.iter().filter(|a| a.busy() || subs.get(a.id.as_str()).is_some_and(|s| s.iter().any(|s| s.busy()))) {
+            self.ran.insert(a.id.clone(), ui.time);
+        }
+        self.ran.retain(|_, t| ui.time - *t < LINGER);
+        tree.active = list.iter().filter(|a| nested && self.ran.contains_key(&a.id)).map(|a| a.id.as_str()).collect();
         let (mut folds, mut shut): (HashMap<&OsStr, f32>, HashSet<&Path>) = Default::default();
         let (collapsed, mut key) = (self.collapsed.iter().map(PathBuf::as_path).collect::<HashSet<_>>(), String::new());
-        for f in list.iter().filter(|_| nested).map(|a| tree.place(a)).chain(rest.iter().map(|g| g.0)) {
+        for f in list.iter().filter(|_| nested).flat_map(|a| [tree.place(a), tree.home(a)]).chain(rest.iter().map(|g| g.0)) {
             if !folds.contains_key(f.as_os_str()) {
                 let closed = collapsed.contains(f);
                 key.clear();
@@ -624,7 +652,6 @@ impl Sessions {
                 folds.insert(f.as_os_str(), smooth(t));
             }
         }
-        let subs = subs(store);
         let mut items = if nested { grouped(&subs, &list, &rest, &tree, &query, &self.unfolded, &shut, docked.then_some(DOCK_ROWS), &config.folder_order) } else { rows(&subs, &list, &query, &self.unfolded, false) };
         if docked && !self.loaded && !roots.is_empty() && !cfg!(test) {
             items.push(Row::Label("Loading past sessions…", true));
@@ -912,7 +939,11 @@ impl Sessions {
         if items.is_empty() {
             ui.text_in(if query.is_empty() { "No sessions yet" } else { "No sessions match" }, Rect { x: view.x + ui.px(8.0), h: row, ..view }, size, DIM, Font::Text, Some(view));
         }
+        let mut group = Path::new("");
         for (i, entry) in items.iter().enumerate() {
+            if let Row::Group(f, ..) = entry {
+                group = f;
+            }
             ui.alpha = row_alpha * grow[i] * grow[i];
             let r = Rect::new(view.x, y, view.w, (row * grow[i]).round());
             y += r.h;
@@ -1029,7 +1060,7 @@ impl Sessions {
                 }
                 Row::Group(f, n, shut) => {
                     let name = group_name(config, f);
-                    let (real, put) = (f != Path::new(TEMP) && !f.as_os_str().is_empty(), config.put_away(f));
+                    let (real, put) = (![TEMP, ACTIVE].map(Path::new).contains(&f) && !f.as_os_str().is_empty(), config.put_away(f));
                     if put {
                         ui.alpha *= 0.55;
                     }
@@ -1037,7 +1068,7 @@ impl Sessions {
                     ui.text_in(if shut { CHEVRON_RIGHT } else { CHEVRON_DOWN }, Rect { w, ..line }, small, DIM, Font::Icon, Some(view));
                     let count = (ui.count(&format!("sessions:group:{}", f.display()), n as f64).round() as usize).to_string();
                     let cw = ui.measure(&count, small, Font::Text);
-                    let adds = docked && f != Path::new(TEMP);
+                    let adds = docked && ![TEMP, ACTIVE].map(Path::new).contains(&f);
                     let add = Rect { x: r.x + r.w - side, w: if adds { side } else { 0.0 }, ..r };
                     let end = if adds { add.x - ui.px(4.0) } else { line.x + line.w };
                     let shelve = Rect { x: end - side, w: if hot && real { side } else { 0.0 }, ..r }.intersect(&view);
@@ -1066,7 +1097,9 @@ impl Sessions {
                         ui.hint(add.intersect(&view), &format!("New chat in {name}. Drag it onto the panes to place it"));
                         ui.describe(format!("group-new:{}", f.display()), Role::Button, format!("New chat in {name}"), add.intersect(&view));
                     }
-                    heads.push((f.to_path_buf(), shown));
+                    if f != Path::new(ACTIVE) {
+                        heads.push((f.to_path_buf(), shown));
+                    }
                     if ui.input.secondary && hot {
                         let at = ui.input.cursor.unwrap_or(Vec2::new(shown.x, shown.y));
                         self.group_menu = Some((f.to_path_buf(), Rect::new(at.x, at.y, 1.0, 1.0), Menu::default()));
@@ -1140,7 +1173,7 @@ impl Sessions {
             let edit = Rect { x: erase.x - tool, ..erase };
             let shelve = Rect { x: edit.x - tool, ..erase };
             let star = Rect { x: shelve.x - tool, ..erase };
-            let place = if docked { place.strip_suffix(folder(a).as_str()).unwrap_or(&place).trim_end().to_string() } else { place };
+            let place = if docked && group != Path::new(ACTIVE) { place.strip_suffix(folder(a).as_str()).unwrap_or(&place).trim_end().to_string() } else { place };
             let pw = if tools { tool * 4.0 - ui.px(12.0) } else if editing { 0.0 } else { ui.measure(&place, small, Font::Text).min(line.w * 0.4) };
             let title = Rect { x: line.x + ui.px(S24), w: line.w - ui.px(S24 + S12) - pw, ..line };
             if editing {
@@ -1238,9 +1271,9 @@ impl Sessions {
                 }
             }
         }
-        let folders: Vec<&Path> = items.iter().filter_map(|r| if let Row::Group(f, ..) = r { Some(*f).filter(|f| *f != Path::new(TEMP)) } else { None }).collect();
+        let folders: Vec<&Path> = items.iter().filter_map(|r| if let Row::Group(f, ..) = r { Some(*f).filter(|f| ![TEMP, ACTIVE].map(Path::new).contains(f)) } else { None }).collect();
         if let Some((f, from)) = self.group_press.clone() {
-            if ui.input.down && cursor.is_some_and(|c| c.distance(from) > ui.px(8.0)) {
+            if ui.input.down && f != Path::new(ACTIVE) && cursor.is_some_and(|c| c.distance(from) > ui.px(8.0)) {
                 self.group_drag = Some(f.clone());
             }
             let slot = cursor.map(|c| heads.iter().position(|h| c.y < h.1.y + h.1.h * 0.5).unwrap_or(heads.len()));
@@ -1262,7 +1295,7 @@ impl Sessions {
             }
         }
         if let Some((f, anchor, mut menu)) = self.group_menu.take() {
-            let real = f != Path::new(TEMP);
+            let real = ![TEMP, ACTIVE].map(Path::new).contains(&f.as_path());
             let at = folders.iter().position(|g| *g == f);
             let shut = self.collapsed.contains(&f);
             let mut items: Vec<(&str, u8)> = Vec::new();
@@ -1949,6 +1982,34 @@ mod tests {
         frame(&mut s, &store, &mut config, None, false);
         assert!(config.archived_folders.is_empty(), "a new chat in a folder under it brings the whole folder back");
         assert_eq!(frame(&mut s, &store, &mut config, None, false).len(), 5);
+    }
+
+    #[test]
+    fn running_chats_sit_under_active_work_until_they_rest() {
+        let mut store = folders(&[("a", "/work/api"), ("b", "/work/api"), ("c", "/work/web")]);
+        store.apply("c", AgentEvent::Status(Status::Working));
+        store.apply("a", AgentEvent::Subagent { id: "helper".into(), title: "helper".into(), model: None });
+        store.apply("helper", AgentEvent::Status(Status::Working));
+        let mut ui = Ui::new();
+        let mut s = Sessions::new(&mut ui);
+        s.open = true;
+        let mut config = Config { group_sessions: true, ..Config::default() };
+        let mut frame = |s: &mut Sessions, store: &Store, dt: f32| {
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, dt);
+            s.build(&mut ui, store, &[], &mut config, &[]);
+            ui.access.iter().filter_map(|a| a.key.strip_prefix("group:").or(a.key.strip_prefix("session:")).map(String::from)).collect::<Vec<_>>()
+        };
+        let keys = frame(&mut s, &store, 0.1);
+        assert!(keys[0] == ACTIVE && keys[3].starts_with('/'), "{keys:?}");
+        assert!(keys[1..3].contains(&"a".into()) && keys[1..3].contains(&"c".into()) && keys.contains(&"/work/web".into()), "a busy subagent counts, and the folders stay: {keys:?}");
+        store.apply("c", AgentEvent::Status(Status::NeedsPermission));
+        assert!(frame(&mut s, &store, 0.1)[1..3].contains(&"c".into()), "waiting on you is still active");
+        for id in ["c", "helper"] {
+            store.apply(id, AgentEvent::Status(Status::Waiting));
+        }
+        assert_eq!(frame(&mut s, &store, 1.0)[0], ACTIVE, "a short rest between turns moves nothing");
+        let keys = frame(&mut s, &store, LINGER);
+        assert!(!keys.contains(&ACTIVE.into()) && keys.len() == 5, "{keys:?}");
     }
 
     #[test]

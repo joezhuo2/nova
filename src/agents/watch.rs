@@ -93,6 +93,10 @@ fn running(home: &Path) -> Vec<Value> {
     read.filter(|s| s["pid"].as_u64().is_some_and(|pid| alive(pid as u32))).collect()
 }
 
+pub fn processes(home: &Path) -> Vec<(String, u32, f64)> {
+    running(home).iter().filter_map(|s| Some((s["sessionId"].as_str()?.to_string(), s["pid"].as_u64()? as u32, s["startedAt"].as_f64().map_or(f64::MAX, |ms| ms / 1000.0)))).collect()
+}
+
 fn transcripts(dir: &Path) -> Recent {
     let files = fs::read_dir(dir).into_iter().flatten().flatten();
     let found = files.filter_map(|file| {

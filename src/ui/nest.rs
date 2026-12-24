@@ -6,6 +6,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 pub const TEMP: &str = "Temporary folders";
+pub const ACTIVE: &str = "Active work";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seat {
@@ -32,6 +33,7 @@ pub struct Folder<'a> {
 
 #[derive(Default)]
 pub struct Tree<'a> {
+    pub active: HashSet<&'a str>,
     lost: HashSet<&'a str>,
     homes: Option<&'a HashMap<String, PathBuf>>,
     pub kids: HashMap<&'a str, Vec<Folder<'a>>>,
@@ -40,6 +42,10 @@ pub struct Tree<'a> {
 
 impl<'a> Tree<'a> {
     pub fn place(&self, a: &'a Agent) -> &'a Path {
+        if self.active.contains(a.id.as_str()) { Path::new(ACTIVE) } else { self.home(a) }
+    }
+
+    pub fn home(&self, a: &'a Agent) -> &'a Path {
         if self.lost.contains(a.id.as_str()) { Path::new(TEMP) } else { self.homes.and_then(|m| m.get(&a.id)).unwrap_or(&a.home) }
     }
 
