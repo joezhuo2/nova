@@ -305,6 +305,7 @@ pub struct Agent {
     pub tools: BTreeMap<String, u32>,
     pub messages: VecDeque<Message>,
     pub past: Vec<Message>,
+    pub slid: Vec<usize>,
     pub todos: Vec<Todo>,
     pub old_todos: Vec<Vec<Todo>>,
     pub tasks: Vec<Task>,
@@ -423,6 +424,7 @@ impl Agent {
             made: Vec::new(),
             pulls: Vec::new(),
             shots: Vec::new(),
+            slid: Vec::new(),
             scripted: false,
             made_by: None,
             ruled: Vec::new(),
@@ -524,6 +526,7 @@ impl Agent {
             self.asked = named(&m.text);
         }
         self.messages.insert(i, m);
+        self.slid.push(here);
         if self.messages.len() > MESSAGES {
             self.past.extend(self.messages.pop_front());
         }

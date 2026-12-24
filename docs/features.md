@@ -919,7 +919,9 @@ rows stay, and so does the thinking orb.
   removes it, and several keep their order. It is sent before your text as
   Markdown quote lines (`> `), and the sent message shows it as a quote, a long
   one cut over **Show more**. Quotes stay with their chat's draft, also after a
-  restart. A selection that crosses your own messages quotes only the agent's.
+  restart (one over 100 KB is not saved then; your text is). A selection that
+  crosses your own messages quotes only the agent's. A `/command`, `!command` or
+  `#note` runs as always and leaves the quotes in the box for the next message.
 - `Ctrl+G` opens the message in your default app for `.md` files. Each time
   you save there, the text comes back into the box; the row above it says
   **Editing in your editor**, with **Done** to take the text and stop and
