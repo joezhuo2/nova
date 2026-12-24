@@ -47,6 +47,10 @@ fn log_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+pub fn files() -> Vec<PathBuf> {
+    logs().map_or(Vec::new(), |d| log_files(&d))
+}
+
 fn append(dir: &Path, day: &str, entry: &str) -> std::io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let path = dir.join(format!("nova-{day}.log"));

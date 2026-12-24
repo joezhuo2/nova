@@ -214,7 +214,7 @@ pub fn grouped<'a>(subs: &Subs<'a>, list: &[&'a Agent], rest: &[(&'a Path, Vec<&
     out
 }
 
-fn group_name(config: &Config, folder: &Path) -> String {
+pub(super) fn group_name(config: &Config, folder: &Path) -> String {
     config.projects.iter().find(|p| p.folder == folder && !p.name.is_empty()).map(|p| p.name.clone()).or_else(|| crate::config::folder_name(folder)).unwrap_or_else(|| "No folder".into())
 }
 

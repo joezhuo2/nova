@@ -105,10 +105,13 @@ pub fn encode(s: &str) -> String {
 }
 
 pub fn feedback_url(title: &str, nova: &str, os: &str, cli: Option<&str>) -> String {
+    issue_url(title, &format!("- Nova: {nova}\n- OS: {os}\n- Claude CLI: {}\n\n## What happened\n\n", cli.unwrap_or("not found")))
+}
+
+pub fn issue_url(title: &str, body: &str) -> String {
     let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TITLE_CHARS).collect();
-    let body = format!("- Nova: {nova}\n- OS: {os}\n- Claude CLI: {}\n\n## What happened\n\n", cli.unwrap_or("not found"));
     let titled = if title.is_empty() { String::new() } else { format!("&title={}", encode(&title)) };
-    format!("{NEW_ISSUE}?body={}{titled}", encode(&body))
+    format!("{NEW_ISSUE}?body={}{titled}", encode(body))
 }
 
 #[cfg(test)]

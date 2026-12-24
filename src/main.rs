@@ -15,9 +15,11 @@ mod system;
 mod platform;
 mod preview;
 mod remote;
+mod report;
 mod roles;
 mod rules;
 mod pr;
+mod pulls;
 mod quick;
 mod schedule;
 mod scene;
@@ -2445,6 +2447,7 @@ impl State {
             if let Some(done) = line.as_ref().filter(|l| l["type"] == "nova_deleted").and_then(|l| l["done"].as_array()) {
                 let gone: Vec<&str> = done.iter().filter(|d| d["error"].is_null()).filter_map(|d| d["id"].as_str()).collect();
                 self.store.agents.retain(|a| !gone.iter().any(|id| a.id == *id || a.parent.as_deref() == Some(id)));
+                pulls::forget(&self.shell.code.pulls, &gone);
                 let c = &mut self.shell.config;
                 let (stars, shelved) = (c.starred.len(), c.archived.len());
                 c.starred.retain(|s| !gone.contains(&s.as_str()));
@@ -3422,7 +3425,8 @@ impl State {
             }
             "logout" => self.shell.sign_out(&mut self.ui),
             "release-notes" => self.shell.open_notes(&mut self.ui),
-            "feedback" | "bug" => self.shell.feedback(&mut self.ui, args),
+            "feedback" => self.shell.feedback(&mut self.ui, args),
+            "bug" => self.shell.report(&mut self.ui, args),
             "vim" => {
                 _ = self.tray_event(TrayEvent::VimKeys);
                 let on = self.shell.config.vim;
@@ -3982,6 +3986,7 @@ impl ApplicationHandler<UserEvent> for App {
         let normal = saved;
         let mut shell = Shell::new(&mut ui, config);
         shell.rules = rules::load();
+        shell.adapter = renderer.adapter.clone();
         shell.system_light = window.theme() == Some(Theme::Light);
         shell.lit = shell.config.light(shell.system_light);
         let proxy = self.proxy.clone();

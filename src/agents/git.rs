@@ -258,6 +258,58 @@ fn ci(checks: &[Value]) -> Option<Ci> {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tree {
+    pub root: PathBuf,
+    pub path: PathBuf,
+    pub branch: String,
+    pub at: u64,
+    pub changed: Option<usize>,
+    pub locked: bool,
+    pub gone: bool,
+}
+
+pub fn linked_trees(text: &str) -> Vec<Tree> {
+    let text = text.replace("\r\n", "\n");
+    let mut blocks = text.split("\n\n").filter_map(|b| b.trim_start().strip_prefix("worktree "));
+    let place = |b: &str| PathBuf::from(b.lines().next().unwrap_or_default().replace('/', MAIN_SEPARATOR_STR));
+    let Some(root) = blocks.next().map(place) else { return Vec::new() };
+    let tree = |b: &str| {
+        let mut t = Tree { root: root.clone(), path: place(b), branch: "detached".into(), ..Tree::default() };
+        for line in b.lines().skip(1) {
+            match line.split_once(' ').unwrap_or((line, "")) {
+                ("branch", name) => t.branch = name.trim_start_matches("refs/heads/").into(),
+                ("locked", _) => t.locked = true,
+                ("prunable", _) => t.gone = true,
+                _ => {}
+            }
+        }
+        t
+    };
+    blocks.map(tree).collect()
+}
+
+fn changes(status: &str) -> Vec<&str> {
+    let (mut out, mut parts) = (Vec::new(), status.split('\0'));
+    while let Some(p) = parts.next() {
+        let Some((kind, path)) = p.split_at_checked(3) else { continue };
+        out.push(path);
+        if kind.starts_with(['R', 'C']) {
+            parts.next();
+        }
+    }
+    out
+}
+
+pub fn look_at_tree(t: &mut Tree) {
+    let time = |p: &Path| std::fs::metadata(p).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs());
+    let status = output(&t.path, "git", &["--no-optional-locks", "status", "--porcelain=v1", "-z"]).ok();
+    let files = status.as_deref().map(changes);
+    let commit = run(&t.path, "git", &["log", "-1", "--format=%ct"]).and_then(|s| s.parse().ok());
+    t.at = files.iter().flatten().take(200).filter_map(|f| time(&t.path.join(f))).chain(commit).max().unwrap_or(0);
+    t.changed = files.map(|f| f.len());
+}
+
 pub fn remove_worktree(main_root: &Path, folder: &Path) -> Result<(), String> {
     let mut cmd = Command::new("git");
     cmd.arg("worktree").arg("remove").arg(folder).current_dir(main_root);
@@ -271,6 +323,16 @@ pub fn remove_worktree(main_root: &Path, folder: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn linked_worktrees_are_read_without_the_main_one() {
+        let text = "worktree /work/api\nHEAD 1a\nbranch refs/heads/main\n\nworktree /work/api/.claude/worktrees/fix it\nHEAD 2b\nbranch refs/heads/feat/fix\nlocked by hand\n\nworktree /work/old\nHEAD 3c\ndetached\nprunable gitdir file points to non-existent location\n\n";
+        let trees = linked_trees(text);
+        assert_eq!(trees.iter().map(|t| (t.path.clone(), t.branch.as_str(), t.locked, t.gone)).collect::<Vec<_>>(), [(["", "work", "api", ".claude", "worktrees", "fix it"].join(MAIN_SEPARATOR_STR).into(), "feat/fix", true, false), (["", "work", "old"].join(MAIN_SEPARATOR_STR).into(), "detached", false, true)]);
+        assert!(trees.iter().all(|t| t.root == Path::new(&["", "work", "api"].join(MAIN_SEPARATOR_STR))));
+        assert!(linked_trees("").is_empty() && linked_trees("worktree /work/api\nbare\n\n").is_empty());
+        assert_eq!(changes(" M src/a b.rs\0R  new.rs\0old.rs\0?? é.txt\0"), ["src/a b.rs", "new.rs", "é.txt"]);
+    }
 
     #[test]
     fn unified_diffs_parse_into_files_and_hunks() {

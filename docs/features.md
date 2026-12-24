@@ -175,7 +175,7 @@ rows stay, and so does the thinking orb.
   gap between two cards to share out the height; the open cards and their
   heights come back at the next start. A short window holds fewer cards. The
   column runs to the bottom of the window when the bar fits beside it, and ends
-  above the bar when it does not. Settings, Library, Setup, Manage and the
+  above the bar when it does not. Settings, Library, Setup, Manage, Code and the
   other cards open over a dimmed window.
 - **Reading width**: messages keep to a column 760 px wide in the middle of a
   wide pane, and the message box lines up with it. Files, diffs and the terminal use the whole pane. While a single chat has its preview open, the message box sits under the messages.
@@ -396,7 +396,7 @@ rows stay, and so does the thinking orb.
   messages the caller when a called chat finishes, fails or has waited a minute
   for you; messages that come while the caller is busy are sent together. Chats
   already running keep what they started with.
-- **Workflows**, a tab of the **Manage** card, holds rules that pick the provider,
+- **Workflows**, a tab of the **Code** card, holds rules that pick the provider,
   model, effort and mode a chat starts with. A rule fires on a Nova action (New chat,
   Review, Security review, Fix CI, Address review comments, Handoff, Scheduled
   prompt), on a prompt prefix such as `/design`, or on keywords in the prompt.
@@ -883,11 +883,12 @@ rows stay, and so does the thinking orb.
   guesses your next message after each turn from the second one on, and it
   shows dimmed in the empty message box. `Tab` or `Right` takes it into the
   box; it is never sent by itself. Claude Code spends a few tokens on each guess.
-- The bar's `☰` menu keeps most cards in three groups, each one card with its
+- The bar's `☰` menu keeps most cards in four groups, each one card with its
   tabs on the left like Settings. **Library** has Artifacts, Skills, Plugins
   and Connectors. **Setup** has Permission rules, Claude Code settings,
-  Installation, Import previous sessions and Devices. **Manage** has Memory, Background
-  tasks, Scheduled prompts, Cloud session, Projects and Workflows. A row opens
+  Installation, Import previous sessions and Devices. **Manage** has Background
+  tasks, Scheduled prompts and Cloud session. **Code** has Projects, Source
+  control, Worktrees, Workflows and Memory. A row opens
   its group on the tab you used last; hotkeys, slash commands, `Ctrl+K` and
   pins open their tab directly. What you typed in a tab stays while you look at
   another.
@@ -1184,7 +1185,7 @@ rows stay, and so does the thinking orb.
   `adb` when it is installed, with USB debugging on; without it Windows names
   only the phones connected by USB. iPhones, iPads and iOS simulators show on a
   Mac with Xcode.
-- **Memory**, a tab of the **Manage** card, also opened by `/memory`, lists every
+- **Memory**, a tab of the **Code** card, also opened by `/memory`, lists every
   memory file the CLI loads, grouped by level with a line on when each loads:
   the organization's `CLAUDE.md` (read-only), your `~/.claude/CLAUDE.md` and
   `~/.claude/rules`, `CLAUDE.md` files in the folders above the project, the
@@ -1209,8 +1210,22 @@ rows stay, and so does the thinking orb.
   as that file's text in every file but `CLAUDE.md` and `QWEN.md`, because
   only Claude Code, Gemini and Qwen read imports themselves. A file changed outside Nova is never overwritten: its row offers
   **Take** (bring the change into `NOVA.md`) and **Overwrite**.
-- **Projects**, a tab of the **Manage** card, keeps folders with their own
+- **Projects**, a tab of the **Code** card, keeps folders with their own
   instructions, files, defaults and coordinator: see [Projects](#projects).
+- **Source control**, a tab of the **Code** card, lists the GitHub pull requests
+  and issues your agents made, commented on, viewed, closed or merged, with the
+  title, state, project, chat and time of each. Click **Time**, **Project** or
+  **Number** to sort, and again to turn the order around. A row opens the page
+  in your browser, and its button opens the chat. Nova finds them in `gh`
+  commands and links in the chats it shows, and keeps the newest 500. Titles
+  and states come from the GitHub CLI (`gh`) while the tab is open.
+- **Worktrees**, a tab of the **Code** card, lists the extra git worktrees of
+  your projects and of the folders your chats run in: branch, changes that are
+  not committed, last change and the chat that works there. Sort by **Time** or
+  **Project**. The buttons open the folder, start a chat there, or remove the
+  worktree after a second click. Git refuses while it has changes, the branch
+  stays, and files git ignores go with the folder. SSH and WSL folders are left
+  out.
 - **Skills** and **Plugins** are two tabs of the **Library** card. Skills has
   the pages Skills and Browse; Plugins has Plugins, Marketplaces and Hooks.
   **Skills** lists your skills (`~/.claude/skills`), the project's
@@ -1264,12 +1279,22 @@ rows stay, and so does the thinking orb.
   versions or 120 KB), with the installed version marked. It is downloaded once a day into
   `%APPDATA%\nova\claude-changelog.md`; offline, the saved copy shows, or a
   line with **Retry**. Links open in the browser only when clicked.
-- **Send feedback** in the bar's `☰` menu, `/feedback` or `/bug` opens a new
+- **Send feedback** in the bar's `☰` menu, or `/feedback`, opens a new
   issue on Nova's GitHub page in your browser, filled in with the Nova,
   Windows and Claude CLI versions and an empty "What happened" section; text
   after the command becomes its title. Nothing else goes in the link: no
   paths, folders, session names, account or transcript. You review and submit
   it there.
+- **Report a bug** in the bar's `☰` menu, or `/bug TITLE`, shows the details of
+  your Nova: its version, your system, graphics card and window, the CLI
+  versions it knows, a few settings, and the end of its log with the last
+  crash. Paths, names, chat titles, email addresses and keys are taken out, and
+  an error that may quote a chat is left out. **Copy** copies the text; **Open
+  issue** copies it and opens a new issue on GitHub with the versions filled
+  in, where you paste the rest and submit.
+- **About Nova**, the last row of the bar's `☰` menu, shows the version you have
+  and your system, with an icon that copies both, and links to the source,
+  releases, privacy page and licence.
 - `/vim` turns Vim keys in the message box on or off.
 
 ## Usage and tray
@@ -1360,7 +1385,7 @@ rows stay, and so does the thinking orb.
 
 ## Projects
 
-**Projects**, a tab of the **Manage** card, lists folders you keep as projects. **Add a
+**Projects**, a tab of the **Code** card, lists folders you keep as projects. **Add a
 folder as a project** picks an existing folder; **New project** takes a name and
 creates `Documents\Nova\<name>`, and its **Folder** button picks another parent
 folder, which Nova remembers. Opening a project sets the bar's folder and its

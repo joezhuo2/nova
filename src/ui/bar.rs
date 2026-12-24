@@ -78,6 +78,10 @@ mod library_card;
 mod system_card;
 #[path = "cloud_card.rs"]
 mod cloud_card;
+#[path = "source_card.rs"]
+pub mod source_card;
+#[path = "worktrees_card.rs"]
+mod worktrees_card;
 
 type Choices = [(&'static str, &'static str)];
 const CLAUDE_MODELS: &Choices = &crate::config::CLAUDE_MODELS;
@@ -413,7 +417,8 @@ const SETTINGS_ICONS: [&str; 7] = [GEAR, VIEW, rules_card::ADD, TERMINAL, LOGIN,
 const LIBRARY: usize = 0;
 const SETUP: usize = 1;
 const MANAGE: usize = 2;
-const GROUPS: [Group; 3] = [
+const CODING: usize = 3;
+const GROUPS: [Group; 4] = [
     Group {
         id: "library",
         icon: skills::PUZZLE,
@@ -431,12 +436,21 @@ const GROUPS: [Group; 3] = [
         icon: ACTIVITY,
         name: "Manage",
         tabs: &[
-            ("memory", memory_card::NOTES, "Memory"),
             ("tasks", ACTIVITY, "Background tasks"),
             ("schedules", CLOCK, "Scheduled prompts"),
             ("cloud", CLOUD, "Cloud session"),
+        ],
+    },
+    Group {
+        id: "code",
+        icon: CODE,
+        name: "Code",
+        tabs: &[
             ("projects", projects::PROJECTS, "Projects"),
+            ("source", HANDOFF, "Source control"),
+            ("worktrees", RESTORE, "Worktrees"),
             ("workflows", BRANCH, "Workflows"),
+            ("memory", memory_card::NOTES, "Memory"),
         ],
     },
 ];
@@ -732,6 +746,7 @@ pub struct Shell {
     devices: crate::devices::Hub,
     importing: (Vec<crate::agents::import::Old>, usize, bool),
     group_at: [usize; GROUPS.len()],
+    pub code: source_card::Code,
     turn_to: Option<&'static str>,
     went: Option<dashboard::Go>,
     usage_read: f32,
@@ -789,6 +804,7 @@ pub struct Shell {
     zoom_t: f32,
     console_t: f32,
     pub system_light: bool,
+    pub adapter: String,
     room: Vec2,
     pub lit: bool,
     turning: bool,
@@ -1114,6 +1130,8 @@ struct Panel {
     pastes: Vec<String>,
     outside: Option<Outside>,
     doctor: bool,
+    about: bool,
+    report: Option<help::Report>,
     notes: bool,
     projects: bool,
     dashboard: bool,
@@ -1132,6 +1150,8 @@ struct Panel {
     artifacts: bool,
     plugins: bool,
     cloud: bool,
+    source: bool,
+    worktrees: bool,
     parked: Vec<Panel>,
     rail: Rubber,
     from: Option<String>,
@@ -1187,10 +1207,14 @@ impl Panel {
             (self.cloud, "cloud"),
             (self.projects, "projects"),
             (self.workflows, "workflows"),
+            (self.source, "source"),
+            (self.worktrees, "worktrees"),
             (self.remotes, "remotes"),
             (self.history, "history"),
             (self.system, "system"),
             (self.doctor, "doctor"),
+            (self.about, "about"),
+            (self.report.is_some(), "report"),
             (self.notes, "notes"),
             (self.dashboard, "dashboard"),
         ];
@@ -2148,6 +2172,7 @@ impl Shell {
             devices: Default::default(),
             importing: (Vec::new(), 0, false),
             group_at: [0; GROUPS.len()],
+            code: source_card::Code::default(),
             turn_to: None,
             went: None,
             usage_read: f32::MIN,
@@ -2285,6 +2310,7 @@ impl Shell {
             system: Default::default(),
             stashes: HashMap::new(),
             doctor: Arc::default(),
+            adapter: String::new(),
             release: Arc::default(),
             find: None,
             reopen: None,
@@ -4054,6 +4080,7 @@ impl Shell {
             }
         }
         self.serve_projects();
+        self.note_code(ui.time, v.store);
         let news = self.dispatch.iter().find_map(|d| {
             let mut d = crate::dispatch::lock(d);
             d.news.take().map(|n| (n, d.url.clone().filter(|_| d.up())))
@@ -6612,7 +6639,8 @@ impl Shell {
             (format!("{} Session list\tEvery chat Nova knows: search, group, star and archive them · {}", super::sessions::TOGGLE, self.config.key("sessions")), "sessions"),
             group(LIBRARY, "Skills and plugins, connectors, and the documents and pages your agents made"),
             group(SETUP, &format!("Permission rules, Claude Code settings, installation, older sessions to import and your devices · {}", crate::setup::lock(&self.setup).hint())),
-            group(MANAGE, &format!("Memory, background tasks, scheduled prompts, cloud sessions, projects and workflows{running}")),
+            group(MANAGE, &format!("Background tasks, scheduled prompts and cloud sessions{running}")),
+            group(CODING, "Projects, the pull requests and issues your agents worked on, worktrees, workflows and memory"),
             (format!("{VIEW} Dashboard\tUsage, agents that need you, background tasks, scheduled prompts and more at a glance"), "dashboard"),
             (format!("{CHART} Usage history\tTokens by day and by project, and Claude Code's insights report"), "history"),
             (format!("{} System\tProcessor, memory, disk and GPU use, and which chats and projects use them", help::HEALTH), "system"),
@@ -6620,6 +6648,8 @@ impl Shell {
             (format!("{} Release notes\tWhat changed in each version of Nova and of Claude Code", help::NOTES), "notes"),
             (check, "update"),
             (format!("{FEEDBACK} Send feedback\tOpens a new Nova issue on GitHub in your browser, with your Nova, OS and CLI versions filled in"), "feedback"),
+            (format!("{MAX_WARNING} Report a bug\tShows your versions, settings and Nova's log with private details taken out, then opens a new issue on GitHub"), "report"),
+            (format!("{} About Nova\tThe version you have, the licence, and links to the source, releases and privacy page", help::ABOUT), "about"),
         ]
     }
 
@@ -6639,6 +6669,8 @@ impl Shell {
             "schedules" => format!("Prompts that start a new agent on a timer; add one with /schedule · {}", if self.config.schedules.is_empty() { "None scheduled".into() } else { format!("{} scheduled", self.config.schedules.len()) }),
             "cloud" => format!("Send a prompt to a new session on claude.ai/code that runs in Anthropic's cloud; teleport it here later · {}", self.config.key("cloud")),
             "projects" => "Folders with their own instructions, pinned files, memory, coordinator and threads".into(),
+            "source" => "Pull requests and issues your agents made, commented on, viewed or merged on GitHub".into(),
+            "worktrees" => "The extra git worktrees of your projects, with their branch, changes and chat: open or remove them".into(),
             _ => format!("Rules that pick the provider and model for review, design, security and other work · {}", workflows_card::count(&self.config)),
         };
         GROUPS.iter().flat_map(|g| g.tabs).map(|&(id, icon, name)| (format!("{icon} {name}\t{}", about(id)), id)).collect()
@@ -6672,6 +6704,8 @@ impl Shell {
             ("cloud", _) => self.cloud_prompt(ui),
             ("projects", _) => self.toggle_projects(ui),
             ("workflows", _) => self.toggle_workflows(ui),
+            ("source", _) => self.toggle_source(ui),
+            ("worktrees", _) => self.toggle_worktrees(ui),
             ("import", _) => self.importing.2 = true,
             ("devices", _) => self.toggle_devices(ui),
             ("history", _) => self.toggle_history(ui),
@@ -6680,6 +6714,8 @@ impl Shell {
             ("dashboard", _) => self.toggle_dashboard(ui),
             ("update", _) => return Some(Action::Tray(TrayEvent::Update)),
             ("feedback", _) => self.feedback(ui, ""),
+            ("report", _) => self.report(ui, ""),
+            ("about", _) => self.toggle_about(ui),
             _ => {}
         }
         None
@@ -7444,7 +7480,7 @@ impl Shell {
             badge(ui, MENU, at);
         }
         let tip = match tasks {
-            0 => "More: session list, library, setup, manage, dashboard, usage history, system, release notes, updates and feedback".to_string(),
+            0 => "More: session list, library, setup, manage, code, dashboard, usage history, system, release notes, updates, feedback, bug reports and about".to_string(),
             n => format!("More ({} running)", inspect::plural(n, "background task")),
         };
         if !open {
@@ -7772,6 +7808,8 @@ impl Shell {
         p.rect = outer;
         let typed = height - above;
         let (said, big) = (GREETINGS[p.greeting % GREETINGS.len()], ui.px(24.0));
+        let fit = (rect.w - pad * 2.0) / ui.measure(said, big, Font::Title).max(1.0);
+        let big = if p.slotted && fit < 1.0 { (big * fit * 0.98).max(ui.px(16.0)) } else { big };
         let wide = if greets.is_some() || p.slotted { ui.measure(said, big, Font::Title) } else { 0.0 };
         let own = (p.slotted && berth.is_some()).then(|| {
             let (greeting, box_w) = ((big * LINE + ui.px(S24)).round(), (rect.w - pad * 2.0).min(ui.px(inspect::READING)));
@@ -8414,6 +8452,8 @@ impl Shell {
                 (_, "dashboard") => (VIEW, "Dashboard", "dashboard", "dashboard-title"),
                 (_, "system") => (help::HEALTH, "System", "system", "system-title"),
                 (_, "doctor") => (help::HEALTH, "Doctor", "doctor", "doctor-title"),
+                (_, "report") => (MAX_WARNING, "Report a bug", "report", "report-title"),
+                (_, "about") => (help::ABOUT, "About Nova", "about", "about-title"),
                 _ => (help::NOTES, "Release notes", "release notes", "notes-title"),
             };
             let place = match p.folder.as_deref().filter(|_| p.setup).and_then(crate::remote::name) {
@@ -8479,6 +8519,10 @@ impl Shell {
                 self.doctor_card(ui, p, area, focused);
             } else if history > 1.0 && p.dashboard {
                 self.dashboard_card(ui, v, p, area, focused);
+            } else if history > 1.0 && p.about {
+                self.about_card(ui, p, area);
+            } else if history > 1.0 && p.report.is_some() {
+                self.report_card(ui, p, area, focused);
             } else if history > 1.0 && p.notes {
                 self.notes_card(ui, p, area, focused);
             } else if history > 1.0 && p.imports {
@@ -8487,6 +8531,10 @@ impl Shell {
                 self.devices_card(ui, p, area, focused);
             } else if history > 1.0 && p.workflows {
                 self.workflows_card(ui, p, area, focused);
+            } else if history > 1.0 && p.source {
+                action = self.source_card(ui, v, p, area, focused);
+            } else if history > 1.0 && p.worktrees {
+                self.worktrees_card(ui, v, p, area, focused);
             } else if history > 1.0 && p.rules {
                 self.rules_card(ui, p, area, focused);
             } else if history > 1.0 {
@@ -12428,7 +12476,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
-        let old = [("Artifacts", "artifacts"), ("Skills", "skills"), ("Plugins", "plugins"), ("Connectors", "connectors"), ("Permission rules", "rules"), ("Claude Code settings", "claude"), ("Installation", "setup"), ("Import previous sessions", "import"), ("Devices", "devices"), ("Memory", "memory"), ("Background tasks", "tasks"), ("Scheduled prompts", "schedules"), ("Cloud session", "cloud"), ("Projects", "projects"), ("Workflows", "workflows")];
+        let old = [("Artifacts", "artifacts"), ("Skills", "skills"), ("Plugins", "plugins"), ("Connectors", "connectors"), ("Permission rules", "rules"), ("Claude Code settings", "claude"), ("Installation", "setup"), ("Import previous sessions", "import"), ("Devices", "devices"), ("Memory", "memory"), ("Background tasks", "tasks"), ("Scheduled prompts", "schedules"), ("Cloud session", "cloud"), ("Projects", "projects"), ("Workflows", "workflows"), ("Source control", "source"), ("Worktrees", "worktrees")];
         for (name, kind) in old {
             frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+K".into())]);
             settle(&mut ui, &mut shell);
@@ -12460,6 +12508,49 @@ mod tests {
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
         settle(&mut ui, &mut shell);
         assert!(has(&ui, "device-fact:here:0"), "the keyboard opens it too");
+    }
+
+    #[test]
+    fn source_control_lists_pulls_opens_their_page_and_chat_and_worktrees_ask_before_removing() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work/api".into(), model: "m".into(), mode: "manual".into() });
+        let settle = |ui: &mut Ui, shell: &mut Shell, store: &Store| (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), store, true)));
+        let press = |ui: &mut Ui, shell: &mut Shell, store: &Store, key: &str| {
+            let r = ui.access.iter().find(|a| a.key == key).map(|a| a.rect).unwrap_or_else(|| panic!("{key} is not on screen"));
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+            let action = frame_with(ui, shell, Vec::new(), store, true);
+            (ui.input.cursor, ui.input.pressed) = (None, false);
+            action
+        };
+        let listed = |ui: &Ui, what: &str| ui.access.iter().filter(|a| a.key.starts_with(what) && !a.key.ends_with("-open-chat")).map(|a| a.key.clone()).collect::<Vec<_>>();
+        shell.toggle_source(&mut ui);
+        settle(&mut ui, &mut shell, &store);
+        assert!(ui.access.iter().any(|a| a.key == "source-none"));
+        let row = |repo: &str, number, at, chat: &str, state: &str| crate::pulls::Row { repo: repo.into(), number, at, chat: chat.into(), state: state.into(), home: "/work/api".into(), ..Default::default() };
+        crate::pulls::lock(&shell.code.pulls).rows = vec![row("joe/api", 3, 50, "a", "Open"), row("joe/web", 9, 20, "gone", "Merged"), row("joe/web", 4, 10, "", crate::pulls::GONE)];
+        settle(&mut ui, &mut shell, &store);
+        assert_eq!(listed(&ui, "pull:"), ["pull:joe/api#3", "pull:joe/web#9"], "one GitHub does not know is left out");
+        press(&mut ui, &mut shell, &store, "source-sort:number");
+        settle(&mut ui, &mut shell, &store);
+        assert_eq!(listed(&ui, "pull:"), ["pull:joe/web#9", "pull:joe/api#3"]);
+        press(&mut ui, &mut shell, &store, "source-sort:number");
+        settle(&mut ui, &mut shell, &store);
+        assert_eq!(listed(&ui, "pull:"), ["pull:joe/api#3", "pull:joe/web#9"], "a second click turns it around");
+        press(&mut ui, &mut shell, &store, "pull:joe/api#3");
+        assert_eq!(ui.link.take().as_deref(), Some("https://github.com/joe/api/pull/3"));
+        assert!(matches!(press(&mut ui, &mut shell, &store, "pull:joe/web#9-open-chat"), Some(Action::Open(id)) if id == "gone"));
+        shell.repos.demo = Some(crate::agents::demo::repo());
+        shell.toggle_worktrees(&mut ui);
+        settle(&mut ui, &mut shell, &store);
+        let first = listed(&ui, "worktree:").into_iter().find(|k| k.ends_with("rate-limit")).unwrap();
+        press(&mut ui, &mut shell, &store, &format!("{first}-remove-worktree"));
+        settle(&mut ui, &mut shell, &store);
+        assert!(ui.access.iter().any(|a| a.key == first && a.label.starts_with("Remove rate-limit?")), "the first click only asks");
+        press(&mut ui, &mut shell, &store, &format!("{first}-keep"));
+        settle(&mut ui, &mut shell, &store);
+        assert!(ui.access.iter().any(|a| a.key == first && a.label.starts_with("rate-limit, 4 changes not committed")));
     }
 
     #[test]
@@ -13186,7 +13277,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:3:Manage");
+        click(&mut ui, &mut shell, "menu:4:Code");
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "group-tab:memory");
         settle(&mut ui, &mut shell);
@@ -13300,7 +13391,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:3:Manage");
+        click(&mut ui, &mut shell, "menu:4:Code");
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "group-tab:projects");
         settle(&mut ui, &mut shell);
@@ -13483,12 +13574,12 @@ mod tests {
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        for _ in 0..7 {
+        for _ in 0..8 {
             frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
         }
-        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(8));
+        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(9));
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
-        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(6));
+        assert_eq!(shell.more.as_ref().map(|m| m.sel), Some(7));
     }
 
     #[test]
@@ -13502,7 +13593,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:8:Release notes");
+        click(&mut ui, &mut shell, "menu:9:Release notes");
         settle(&mut ui, &mut shell);
         assert!(shell.top().notes);
         assert!(ui.access.iter().any(|a| a.key == "notes-section:0:0" && a.label.starts_with(env!("CARGO_PKG_VERSION")) && a.label.ends_with("· running")), "Nova's newest entry comes first and is marked");
@@ -13533,13 +13624,13 @@ mod tests {
         assert!(ui.access.iter().any(|a| a.key == "notes-offline") && ui.access.iter().any(|a| a.key == "notes-retry"));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
-        assert!(ui.access.iter().any(|a| a.key == "menu:10:Send feedback"), "the whole menu fits without scrolling");
-        assert!(matches!(click(&mut ui, &mut shell, "menu:9:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
+        assert!(ui.access.iter().any(|a| a.key == "menu:11:Send feedback") && ui.access.iter().any(|a| a.key == "menu:13:About Nova"), "the whole menu fits without scrolling");
+        assert!(matches!(click(&mut ui, &mut shell, "menu:10:Check for updates"), Some(Action::Tray(TrayEvent::Update))));
         click(&mut ui, &mut shell, "more");
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:10:Send feedback");
+        click(&mut ui, &mut shell, "menu:11:Send feedback");
         assert_eq!(shell.notice.as_deref(), Some("The demo opens no browser"));
         shell.feedback(&mut ui, "Paste & crash");
         let url = ui.link.take().unwrap_or_default();
@@ -13550,6 +13641,29 @@ mod tests {
             let action = frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
             assert!(matches!(action, Some(Action::Slash(None, ref n, _)) if n == name), "/{name} is Nova's own");
         }
+        ui.link = None;
+        shell.adapter = "Radeon (Dx12, IntegratedGpu)".into();
+        (shell.config.providers, shell.config.mode) = (vec!["codex".into()], "secret mode of acme".into());
+        shell.config.remotes = crate::agents::demo::remotes();
+        shell.report(&mut ui, "Paste & crash");
+        settle(&mut ui, &mut shell);
+        let text = shell.top().report.as_ref().map(|r| r.text.clone()).unwrap();
+        assert!(text.contains(env!("CARGO_PKG_VERSION")) && text.contains("Radeon") && text.contains("Providers: codex") && !text.contains("acme"), "{text}");
+        assert!(shell.config.remotes.iter().all(|h| text.lines().filter(|l| !l.starts_with("- OS: ")).all(|l| !l.contains(&h.name) && !l.contains(h.remote.target()))), "a remote is counted, not named");
+        assert!(ui.access.iter().any(|a| a.key == "report-text" && a.label == text) && ui.link.is_none(), "the whole text shows before anything opens");
+        click(&mut ui, &mut shell, "report-open");
+        let url = ui.link.take().unwrap_or_default();
+        assert!(url.starts_with("https://github.com/joezhuo2/nova/issues/new?body=") && url.ends_with("&title=Paste%20%26%20crash") && url.len() < 2000, "{url}");
+        assert!(!url.contains("Settings%0A") && url.contains("What%20happened"));
+        shell.more_run(&mut ui, "about", None);
+        settle(&mut ui, &mut shell);
+        assert!(shell.top().about && ui.access.iter().any(|a| a.key == "about-version" && a.label.starts_with(env!("CARGO_PKG_VERSION"))));
+        for (key, end) in [("about-source", "/nova"), ("about-releases", "/nova/releases"), ("about-privacy", "/docs/privacy.md"), ("about-licence", "/LICENSE")] {
+            click(&mut ui, &mut shell, key);
+            assert!(ui.link.take().is_some_and(|l| l.starts_with("https://github.com/joezhuo2/nova") && l.ends_with(end)), "{key}");
+        }
+        shell.more_run(&mut ui, "about", None);
+        assert!(shell.top().closing, "the row closes the card again");
         shell.open_doctor(&mut ui, None);
         settle(&mut ui, &mut shell);
         assert!(shell.top().doctor && ui.access.iter().any(|a| a.key == "doctor-again"));
@@ -15985,7 +16099,7 @@ mod tests {
         settle(&mut ui, &mut shell);
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowUp)]);
         settle(&mut ui, &mut shell);
-        click(&mut ui, &mut shell, "menu:5:Usage history");
+        click(&mut ui, &mut shell, "menu:6:Usage history");
         assert!(shell.top().history && shell.prompt_open());
         settle(&mut ui, &mut shell);
         let label = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone()).unwrap_or_default();

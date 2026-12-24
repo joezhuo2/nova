@@ -178,7 +178,7 @@ pub fn chip(r: &Rule) -> String {
 }
 
 pub fn note(r: &Rule) -> String {
-    format!("The workflow rule **{}** picked {} for this chat. Change it in More > Manage > Workflows.", r.name, target(r))
+    format!("The workflow rule **{}** picked {} for this chat. Change it in More > Code > Workflows.", r.name, target(r))
 }
 
 pub fn prompt_for(model: &str, text: &str) -> String {

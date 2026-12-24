@@ -27,7 +27,7 @@ pub const NATIVE: [(&str, &str); 27] = [
     ("logout", "Sign out of Claude in the Setup card"),
     ("release-notes", "Show what changed in Nova and in Claude Code"),
     ("feedback", "Open a new Nova issue on GitHub: /feedback TITLE"),
-    ("bug", "Report a Nova bug on GitHub: /bug TITLE"),
+    ("bug", "Report a Nova bug: see the details first, then open the issue on GitHub: /bug TITLE"),
     ("vim", "Turn Vim keys in the message box on or off"),
 ];
 
