@@ -288,6 +288,8 @@ struct Sent {
     keep: bool,
 }
 
+const BUSY_ELSEWHERE: &str = "This chat is working in another program: send again when its turn ends";
+
 struct Start {
     launch: Launch,
     token: Option<Token>,
@@ -641,7 +643,7 @@ impl State {
                 (self.shell.notice_ok, self.shell.notice) = (false, Some("The session is restarting: send again in a moment".into()));
                 return false;
             }
-            None => self.resume(id, text),
+            None => return self.resume(id, text),
         }
         true
     }
@@ -689,7 +691,7 @@ impl State {
         Config { model: a.model.clone(), chrome: a.chrome.unwrap_or(c.chrome), add_dirs: c.dirs_for(&a.home), ..c.clone() }.launch_args(None)
     }
 
-    fn resume(&mut self, from: &str, text: &str) {
+    fn resume(&mut self, from: &str, text: &str) -> bool {
         self.whole(from);
         let kept: Vec<String> = self.store.get(from).and_then(|a| a.unsent.as_ref()).into_iter().flatten().map(|k| k.1.clone()).collect();
         let text = if kept.iter().any(|k| k == text || agents::relay::shown(k).is_some_and(|k| k == text)) { "" } else { text };
@@ -698,22 +700,29 @@ impl State {
         if let Some(c) = self.unresumable(from).filter(|_| !unborn) {
             return self.carry_on(&c, all.trim_end());
         }
-        let Some(a) = self.store.get(from).filter(|a| a.parent.is_none() && !(a.source == Source::External && a.busy())) else { return };
+        let Some(a) = self.store.get(from).filter(|a| a.parent.is_none()) else { return false };
+        if a.source == Source::External && a.busy() {
+            (self.shell.notice_ok, self.shell.notice) = (false, Some(BUSY_ELSEWHERE.into()));
+            return false;
+        }
         if let Some((provider, name)) = self.lost_login(from) {
             let to = agents::handoff::Dest { model: a.model.clone(), account: Some(self.shell.config.login_of(&provider).filter(|n| accounts::exists(n)).map_or_else(|| accounts::main_name(&provider), Into::into)) };
             let on = agents::handoff::login_label(&accounts::join(&provider, to.account.as_deref()));
-            if self.carry(from, all.trim_end(), Some(to), "").is_some() {
+            let carried = self.carry(from, all.trim_end(), Some(to), "").is_some();
+            if carried {
                 (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("The login {name} was removed, so this chat carries on in a new chat on {on}")));
             }
-            return;
+            return carried;
         }
         if a.cloud.is_some() {
             let said = format!("This is a cloud session: teleport it ({}) to send it messages here", self.shell.config.key("teleport"));
-            return (self.shell.notice_ok, self.shell.notice) = (false, Some(said));
+            (self.shell.notice_ok, self.shell.notice) = (false, Some(said));
+            return false;
         }
         if a.folder.to_str().is_some_and(|f| f.starts_with('/')) {
             let said = format!("This session ran on another machine in {}: add that machine under Settings > Remotes, with a default folder that holds it, then send again", a.folder.display());
-            return (self.shell.notice_ok, self.shell.notice) = (false, Some(said));
+            (self.shell.notice_ok, self.shell.notice) = (false, Some(said));
+            return false;
         }
         if let Some(h) = remote::host(&a.folder) {
             remote::retry(h.remote.target());
@@ -731,7 +740,7 @@ impl State {
             }
         };
         let id = if unborn { from.into() } else { launch.id() };
-        let Some((id, _)) = self.start_as(id, &launch, "", token.as_ref()) else { return };
+        let Some((id, _)) = self.start_as(id, &launch, "", token.as_ref()) else { return false };
         if let Some(a) = self.store.agents.iter_mut().find(|a| a.id == from) {
             let gone = a.unsent.take().unwrap_or_default();
             a.messages.retain(|m| !gone.iter().any(|g| m.id.as_ref() == Some(&g.0)));
@@ -747,7 +756,7 @@ impl State {
             self.crown(&folder, &id);
         }
         if kept.is_empty() && text.is_empty() {
-            return;
+            return true;
         }
         self.shell.aim_at(from, &id);
         for k in &kept {
@@ -758,6 +767,7 @@ impl State {
             self.send(&id, &text);
         }
         self.starting(&id);
+        true
     }
 
     fn starting(&mut self, id: &str) {
@@ -766,8 +776,8 @@ impl State {
         }
     }
 
-    fn carry_on(&mut self, c: &agents::chats::Chat, text: &str) {
-        self.carry(&c.id, text, None, &agents::chats::why(c));
+    fn carry_on(&mut self, c: &agents::chats::Chat, text: &str) -> bool {
+        self.carry(&c.id, text, None, &agents::chats::why(c)).is_some()
     }
 
     fn carry(&mut self, id: &str, text: &str, to: Option<agents::handoff::Dest>, skip: &str) -> Option<String> {
