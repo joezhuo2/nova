@@ -26,6 +26,7 @@ FEATHER_LINES = [
 
 ICONS = [
     (0xE700, "MENU", "navigation"),
+    (0xE709, "SHIP", "airplane"),
     (0xE70B, "memory NOTES", "note"),
     (0xE70D, "CHEVRON_DOWN", "chevron_down"),
     (0xE70E, "CHEVRON_UP", "chevron_up"),
@@ -54,6 +55,7 @@ ICONS = [
     (0xE77B, "LOGIN", "person"),
     (0xE783, "Status::Error", "error_circle"),
     (0xE7A7, "REWIND", "arrow_undo"),
+    (0xE7BE, "ROLE", "hat_graduation"),
     (0xE7BA, "MAX_WARNING", "warning"),
     (0xE823, "CLOCK", "clock"),
     (0xE838, "EXPLORE", "folder_open"),
@@ -89,9 +91,13 @@ ICONS = [
     (0xE9D9, "ACTIVITY", "pulse"),
     (0xEA18, "SHIELD", "shield"),
     (0xEA3A, "RING", "circle"),
+    (0xEA80, "IDEAS", "lightbulb"),
     (0xEA86, "PUZZLE", "puzzle_piece"),
     (0xEA8F, "NEEDS", "alert"),
+    (0xEB3C, "RULER", "ruler"),
     (0xEB9F, "IMAGE", "image"),
+    (0xEBE8, "BUG", "bug"),
+    (0xEC4A, "SPEED", "top_speed"),
     (0xED15, "FEEDBACK", "person_feedback"),
     (0xF003, "BRANCH", "branch_fork"),
 ]
