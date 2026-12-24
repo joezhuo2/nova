@@ -1314,9 +1314,10 @@ rows stay, and so does the thinking orb.
   line's number. You can close the card or open another pull request while a
   review is sent: a notice tells how it ended, and what you typed meanwhile
   stays. When GitHub does not answer, the card keeps saying that the review may
-  or may not be there until you choose **Send again** or **It is there**.
-  **Review with an
-  agent** starts a chat with the Review specialization that gives its findings
+  or may not be there until **Send again** gets through or you choose **It is
+  there**. A comment you began in one file stays in that file when you begin
+  another one in a second file. If the saved reviews cannot be read, Nova keeps
+  a copy of the file and says where. **Review with an agent** starts a chat with the Review specialization that gives its findings
   there and posts nothing. It needs the GitHub CLI (`gh`), signed in.
 - **New issue** in Source control or the command palette, or `/issue TITLE`,
   opens a form: repository (your projects, the current one
@@ -1324,8 +1325,8 @@ rows stay, and so does the thinking orb.
   fills in one of the repository's Markdown templates and keeps text you wrote.
   Labels, assignees and milestone need the right to sort issues there. The
   draft stays after a restart until **Create issue** sends it or you clear it.
-  When GitHub does not answer, the form asks you to choose **Create again** or
-  **It is there**.
+  When GitHub does not answer, the form keeps asking until **Create again** gets
+  through or you choose **It is there**, which keeps what you wrote after it.
 - **Worktrees**, a tab of the **Code** card, lists the extra git worktrees of
   your projects and of the folders your chats run in: branch, changes that are
   not committed, last change and the chat that works there. Sort by **Time** or

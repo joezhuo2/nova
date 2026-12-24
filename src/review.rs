@@ -98,22 +98,33 @@ pub struct Kept {
     pub viewed: BTreeMap<String, String>,
     pub at: u64,
     pub sent: Sent,
-    pub posted: Option<(String, Vec<Draft>)>,
+    pub posted: Vec<(String, Vec<Draft>)>,
 }
 
 impl Kept {
     pub fn end(&mut self, sent: Sent) {
-        match sent {
-            Sent::Done => return self.landed(),
-            Sent::Unsure => {}
-            _ => self.posted = None,
+        if sent == Sent::Done {
+            let last = self.posted.pop();
+            return self.clear(last);
+        }
+        if sent != Sent::Unsure || self.posted.len() > 1 {
+            self.posted.pop();
         }
         self.sent = sent;
     }
 
+    pub fn doubt(&self) -> bool {
+        self.sent != Sent::Busy && !self.posted.is_empty()
+    }
+
     pub fn landed(&mut self) {
-        self.sent = Sent::No;
-        let Some((message, drafts)) = self.posted.take() else { return };
+        let first = self.posted.first().cloned();
+        self.clear(first);
+    }
+
+    fn clear(&mut self, posted: Option<(String, Vec<Draft>)>) {
+        (self.sent, self.posted) = (Sent::No, Vec::new());
+        let Some((message, drafts)) = posted else { return };
         for d in &drafts {
             let Some(i) = self.drafts.iter().position(|x| x == d) else { continue };
             self.drafts.remove(i);
@@ -128,7 +139,7 @@ impl Kept {
     }
 
     pub fn unsent(&self) -> bool {
-        self.posted.is_some() || !self.drafts.is_empty() || !self.message.trim().is_empty() || self.open.as_ref().is_some_and(|o| !o.0.body.trim().is_empty())
+        !self.posted.is_empty() || !self.drafts.is_empty() || !self.message.trim().is_empty() || self.open.as_ref().is_some_and(|o| !o.0.body.trim().is_empty())
     }
 }
 
@@ -524,7 +535,8 @@ pub fn submit(hub: &Hub, id: &str, p: &Arc<Pull>, k: &mut Kept, anyway: bool) ->
     if k.sent == Sent::Busy || unready(p, k).is_some() {
         return false;
     }
-    (k.sent, k.posted) = (Sent::Busy, Some((k.message.clone(), k.drafts.clone())));
+    k.sent = Sent::Busy;
+    k.posted.push((k.message.clone(), k.drafts.clone()));
     if cfg!(test) {
         return true;
     }
@@ -564,7 +576,7 @@ pub type All = HashMap<String, Kept>;
 pub fn render(all: &All) -> String {
     let mut list: Vec<(&String, &Kept)> = all.iter().filter(|k| k.1.unsent() || !k.1.viewed.is_empty()).collect();
     list.sort_by_key(|k| std::cmp::Reverse((k.1.unsent(), k.1.at)));
-    let one = |k: &Kept| json!({"commit": k.commit, "message": k.message, "event": k.event, "at": k.at, "viewed": k.viewed, "drafts": k.drafts.iter().map(draft_json).collect::<Vec<_>>(), "open": k.open.as_ref().map(|o| draft_json(&o.0)), "editing": k.open.as_ref().and_then(|o| o.1), "posted": k.posted.as_ref().map(|p| json!({"message": p.0, "drafts": p.1.iter().map(draft_json).collect::<Vec<_>>()}))});
+    let one = |k: &Kept| json!({"commit": k.commit, "message": k.message, "event": k.event, "at": k.at, "viewed": k.viewed, "drafts": k.drafts.iter().map(draft_json).collect::<Vec<_>>(), "open": k.open.as_ref().map(|o| draft_json(&o.0)), "editing": k.open.as_ref().and_then(|o| o.1), "posted": k.posted.iter().map(|p| json!({"message": p.0, "drafts": p.1.iter().map(draft_json).collect::<Vec<_>>()})).collect::<Vec<_>>()});
     let keep = list.iter().filter(|k| k.1.unsent()).count().max(KEPT);
     Value::Object(list.into_iter().take(keep).map(|(id, k)| (id.clone(), one(k))).collect()).to_string()
 }
@@ -575,8 +587,8 @@ pub fn parse(text: &str) -> All {
         let drafts: Vec<Draft> = drafts_from(&v["drafts"]);
         let editing = v["editing"].as_u64().map(|n| n as usize).filter(|n| *n < drafts.len());
         let viewed = v["viewed"].as_object().into_iter().flatten().filter_map(|(p, s)| Some((p.clone(), s.as_str()?.to_string()))).collect();
-        let posted = v["posted"].is_object().then(|| (word(&v["posted"], "message").to_string(), drafts_from(&v["posted"]["drafts"])));
-        let sent = if posted.is_some() { Sent::Unsure } else { Sent::No };
+        let posted: Vec<_> = v["posted"].as_array().into_iter().flatten().map(|p| (word(p, "message").to_string(), drafts_from(&p["drafts"]))).collect();
+        let sent = if posted.is_empty() { Sent::No } else { Sent::Unsure };
         Kept { sent, posted, commit: word(v, "commit").into(), message: word(v, "message").into(), event: v["event"].as_u64().map_or(0, |e| e.min(2) as usize), drafts, open: draft_from(&v["open"]).map(|d| (d, editing)), viewed, at: v["at"].as_u64().unwrap_or(0) }
     };
     all.iter().map(|(id, v)| (id.clone(), one(v))).collect()
@@ -586,8 +598,33 @@ fn store(name: &str) -> Option<PathBuf> {
     crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join(name))
 }
 
-pub fn fetch(name: &str) -> Option<String> {
-    std::fs::read_to_string(store(name)?).ok()
+static HELD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn copy(path: &Path) -> std::io::Result<()> {
+    std::fs::copy(path, path.with_extension("json.bad")).map(drop)
+}
+
+fn saved(path: &Path) -> Result<Option<String>, String> {
+    let why = match std::fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => "could not be read",
+        Ok(bytes) => match String::from_utf8(bytes).ok().filter(|t| matches!(serde_json::from_str(t), Ok(Value::Object(_)))) {
+            Some(text) => return Ok(Some(text)),
+            None => "is damaged",
+        },
+    };
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    match copy(path) {
+        Ok(()) => Err(format!("{name} {why}, so Nova starts without your drafts. The old file is kept as {name}.bad")),
+        Err(_) => {
+            HELD.lock().unwrap_or_else(|e| e.into_inner()).push(path.into());
+            Err(format!("{name} {why}, so Nova starts without your drafts and saves nothing over it until it has a copy"))
+        }
+    }
+}
+
+pub fn fetch(name: &str) -> Result<Option<String>, String> {
+    store(name).map_or(Ok(None), |path| saved(&path))
 }
 
 static UNSAVED: Mutex<BTreeMap<&str, String>> = Mutex::new(BTreeMap::new());
@@ -598,7 +635,15 @@ pub fn unsaved(name: &str) -> Option<String> {
 
 fn write(name: &'static str, path: &Path, text: &str) {
     let part = path.with_extension("part");
-    let done = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&part, text)).and_then(|()| std::fs::rename(&part, path));
+    let kept = {
+        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        let ok = if held.iter().any(|p| p == path) { copy(path) } else { Ok(()) };
+        if ok.is_ok() {
+            held.retain(|p| p != path);
+        }
+        ok
+    };
+    let done = kept.and_then(|()| path.parent().map_or(Ok(()), std::fs::create_dir_all)).and_then(|()| std::fs::write(&part, text)).and_then(|()| std::fs::rename(&part, path));
     let mut all = UNSAVED.lock().unwrap_or_else(|e| e.into_inner());
     match done {
         Ok(()) => _ = all.remove(name),
@@ -737,10 +782,24 @@ mod tests {
         load(&hub, "b", 2, true);
         assert!(!submit(&hub, "a#1", &p, &mut k, false), "opening another pull request does not free this one");
         k.end(Sent::Failed("offline".into()));
-        assert!(k.posted.is_none() && submit(&hub, "a#1", &p, &mut k, false), "a failed one can be sent again");
+        assert!(k.posted.is_empty() && submit(&hub, "a#1", &p, &mut k, false), "a failed one can be sent again");
         k.end(Sent::Unsure);
         let back = parse(&render(&All::from([("a#1".to_string(), k)])))["a#1"].clone();
-        assert!(back.sent == Sent::Unsure && back.posted.is_some(), "the doubt outlives a restart");
+        assert!(back.sent == Sent::Unsure && back.doubt(), "the doubt outlives a restart");
+        let mut k = back;
+        k.message = "Second try".into();
+        for again in [Sent::Failed("offline".into()), Sent::Moved, Sent::Unsure] {
+            assert!(submit(&hub, "a#1", &p, &mut k, true) && !k.doubt() && k.posted.len() == 2);
+            k.end(again);
+            assert!(k.doubt() && k.posted.len() == 1, "a second send that fails says nothing about the first");
+            assert!(parse(&render(&All::from([("a#1".to_string(), k.clone())])))["a#1"].doubt());
+        }
+        let mut there = k.clone();
+        there.landed();
+        assert!(!there.doubt() && there.message == "Second try", "only what the first send held is cleared");
+        assert!(submit(&hub, "a#1", &p, &mut k, true));
+        k.end(Sent::Done);
+        assert!(!k.doubt() && !k.unsent());
     }
 
     #[test]
@@ -754,10 +813,10 @@ mod tests {
         k.open = Some((Draft { body: "half".into(), ..c.clone() }, Some(2)));
         k.end(Sent::Done);
         assert_eq!((k.message.as_str(), k.drafts.len(), k.drafts[0].body.as_str(), &k.drafts[1]), ("One more thing", 2, "Changed", &c));
-        assert!(k.open.as_ref().is_some_and(|o| o.0.body == "half" && o.1 == Some(1)) && k.posted.is_none() && k.sent == Sent::No);
+        assert!(k.open.as_ref().is_some_and(|o| o.0.body == "half" && o.1 == Some(1)) && k.posted.is_empty() && k.sent == Sent::No);
         let mut k = Kept { drafts: vec![a.clone()], open: Some((a, Some(0))), event: 1, ..Kept::default() };
         submit(&Hub::default(), "a#1", &Arc::new(pull()), &mut k, false);
-        k.posted = Some((String::new(), k.drafts.clone()));
+        k.posted = vec![(String::new(), k.drafts.clone())];
         k.end(Sent::Done);
         assert!(!k.unsent() && k.event == 0);
     }
@@ -793,6 +852,30 @@ mod tests {
         assert!(gone.lost);
         settle(&old, &mut gone);
         assert!(!gone.lost && gone.line == 4);
+    }
+
+    #[test]
+    fn a_damaged_file_is_copied_before_anything_is_written_over_it() {
+        let dir = std::env::temp_dir().join(format!("nova-damaged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, bad) = (dir.join("r.json"), dir.join("r.json.bad"));
+        assert_eq!(saved(&path), Ok(None));
+        for damaged in [&b"{\"t/t#1\": {\"mess"[..], b"", b"[1]", b"{\"a\": \"\xff\"}"] {
+            std::fs::write(&path, damaged).unwrap();
+            assert!(saved(&path).is_err_and(|e| e.contains("r.json is damaged") && e.contains("r.json.bad")));
+            write("b-test.json", &path, "{}");
+            assert_eq!((std::fs::read(&bad).unwrap().as_slice(), saved(&path)), (damaged, Ok(Some("{}".into()))));
+        }
+        std::fs::remove_file(&bad).unwrap();
+        std::fs::create_dir(&bad).unwrap();
+        std::fs::write(&path, "damaged").unwrap();
+        assert!(saved(&path).is_err());
+        write("b-test.json", &path, "{}");
+        assert!(std::fs::read(&path).unwrap() == b"damaged" && unsaved("b-test.json").is_some(), "without a copy the file stays as it is");
+        std::fs::remove_dir(&bad).unwrap();
+        write("b-test.json", &path, "{}");
+        assert!(std::fs::read(&bad).unwrap() == b"damaged" && std::fs::read(&path).unwrap() == b"{}" && unsaved("b-test.json").is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

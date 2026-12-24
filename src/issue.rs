@@ -16,7 +16,28 @@ pub struct Form {
     pub labels: Vec<String>,
     pub people: Vec<String>,
     pub milestone: Option<u64>,
-    pub posted: bool,
+    pub posted: Vec<(String, String)>,
+}
+
+impl Form {
+    pub fn end(&mut self, sent: &Sent) {
+        if *sent != Sent::Unsure || self.posted.len() > 1 {
+            self.posted.pop();
+        }
+    }
+
+    pub fn landed(&mut self) {
+        let Some((title, body)) = self.posted.first().cloned() else { return };
+        self.posted.clear();
+        let Some(rest) = self.body.strip_prefix(body.as_str()) else { return };
+        self.body = rest.trim_start().into();
+        if self.title == title {
+            self.title.clear();
+        }
+        if self.title.is_empty() && self.body.is_empty() {
+            *self = Form { repo: std::mem::take(&mut self.repo), ..Form::default() };
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -250,7 +271,7 @@ pub fn render(f: &Form) -> String {
 pub fn parse(text: &str) -> Form {
     let v: Value = serde_json::from_str(text).unwrap_or_default();
     let list = |k: &str| v[k].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
-    Form { repo: word(&v, "repo").into(), title: word(&v, "title").into(), body: word(&v, "body").into(), labels: list("labels"), people: list("assignees"), milestone: v["milestone"].as_u64(), posted: v["posted"] == true }
+    Form { repo: word(&v, "repo").into(), title: word(&v, "title").into(), body: word(&v, "body").into(), labels: list("labels"), people: list("assignees"), milestone: v["milestone"].as_u64(), posted: v["posted"].as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_str()?.into(), p[1].as_str()?.into()))).collect() }
 }
 
 pub fn demo(repo: &str) -> Facts {
@@ -302,6 +323,32 @@ mod tests {
         assert!(fit(&mut draft, &facts("joe/api", &v)) && draft.labels == ["bug"] && draft.milestone == Some(3));
         v["hasIssuesEnabled"] = false.into();
         assert!(facts("joe/api", &v).shut.contains("turned off"));
+    }
+
+    #[test]
+    fn a_doubt_stays_until_an_answer_and_later_text_stays_after_it() {
+        let sent = |f: &Form| (f.title.clone(), f.body.clone());
+        let mut f = form();
+        f.posted.push(sent(&f));
+        f.end(&Sent::Unsure);
+        f.body.push_str("\n\nOne more thing");
+        for again in [Sent::Failed("offline".into()), Sent::Unsure] {
+            f.posted.push(sent(&f));
+            f.end(&again);
+            assert_eq!(f.posted, [sent(&form())], "a second try that fails says nothing about the first");
+        }
+        assert_eq!(parse(&render(&f)), f);
+        let mut other = Form { body: "Rewritten".into(), ..f.clone() };
+        f.landed();
+        assert_eq!((f.title.as_str(), f.body.as_str(), f.posted.len()), ("", "One more thing", 0));
+        other.landed();
+        assert_eq!((other.title, other.body.as_str()), (form().title, "Rewritten"));
+        let mut same = Form { labels: vec!["bug".into()], posted: vec![sent(&form())], ..form() };
+        same.landed();
+        assert_eq!(same, Form { repo: "joe/api".into(), ..Form::default() });
+        let mut first = Form { posted: vec![sent(&form())], ..form() };
+        first.end(&Sent::Failed("offline".into()));
+        assert_eq!(first, form());
     }
 
     #[test]

@@ -145,7 +145,8 @@
   pull request's title and description to the model of the new chat.
 - The New issue form reads your repositories' labels, people, milestones and
   templates through `gh`. Its draft stays in `%APPDATA%/nova/issue.json` until
-  **Create issue** sends it to GitHub.
+  **Create issue** sends it to GitHub. If one of these two files is damaged, a
+  copy stays next to it as `reviews.json.bad` or `issue.json.bad`.
 - Release notes download Claude Code's public changelog and send nothing about
   you. Feedback only opens a link in your browser; nothing is sent until you
   submit the issue on GitHub.

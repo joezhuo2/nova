@@ -150,15 +150,19 @@ impl Shell {
         folders.extend(self.projects().into_iter().filter(|f| Some(f) != here.as_ref()));
         let c = &mut self.code.issue;
         c.read(ui);
-        let f = c.form.get_or_insert_with(|| if demo { Form::default() } else { review::fetch(STORE).map_or(Form::default(), |t| issue::parse(&t)) });
-        let blank = f.title.trim().is_empty() && f.body.trim().is_empty();
+        let mut bad = None;
+        let f = c.form.get_or_insert_with(|| {
+            let text = if demo { None } else { review::fetch(STORE).unwrap_or_else(|e| { bad = Some(e); None }) };
+            text.map_or(Form::default(), |t| issue::parse(&t))
+        });
+        let blank = f.title.trim().is_empty() && f.body.trim().is_empty() && f.posted.is_empty();
         if blank {
             *f = Form { title: title.into(), ..Form::default() };
             c.dirty = Some(ui.time);
         } else if !title.is_empty() && f.title.trim().is_empty() {
             f.title = title.into();
         }
-        let doubt = f.posted;
+        let doubt = !f.posted.is_empty();
         let other = !title.is_empty() && f.title != title;
         (c.here, c.at, c.clearing, c.fitted) = (here, if f.title.is_empty() { Spot::Title } else { Spot::Body }, false, None);
         c.fill(ui);
@@ -179,6 +183,9 @@ impl Shell {
         self.focus_on(ui, "", Panel { issue: true, ..Panel::default() });
         if other {
             (self.notice_ok, self.notice) = (true, Some("An issue you did not create yet is still here. Create or clear it first".into()));
+        }
+        if bad.is_some() {
+            (self.notice_ok, self.notice) = (false, bad);
         }
         let repo = self.code.issue.form.as_ref().map_or(String::new(), |f| f.repo.clone());
         if !repo.is_empty() {
@@ -217,16 +224,17 @@ impl Shell {
         };
         if let Some(sent) = news {
             let name = c.form.as_ref().map_or(String::new(), |f| f.repo.clone());
+            let first = if c.form.as_ref().is_some_and(|f| f.posted.len() > 1) { ". The first one may already be there" } else { "" };
             let said = match &sent {
                 Sent::Done(repo, number, _) => format!("Issue #{number} is created in {repo}"),
-                Sent::Failed(e) => format!("Your issue for {name} was not created. {e}"),
+                Sent::Failed(e) => format!("Your issue for {name} was not created. {e}{first}"),
                 _ => format!("{}, so your issue for {name} may or may not be there. Open it to choose", review::SILENT),
             };
             c.seen = self.open && self.panels.iter().any(|p| p.issue && !p.closing);
             if !c.seen {
                 (self.notice_ok, self.notice) = (done, Some(said));
             }
-            c.form.iter_mut().for_each(|f| f.posted = sent == Sent::Unsure);
+            c.form.iter_mut().for_each(|f| f.end(&sent));
             c.dirty = Some(f32::MIN);
         }
         let bad = review::unsaved(STORE);
@@ -321,9 +329,11 @@ impl Shell {
 
         let missing = !form.repo.is_empty() && !places.iter().any(|p| Some(&p.folder) == self.code.issue.here.as_ref()) && !looking;
         let here = self.code.issue.here.as_deref().and_then(crate::config::folder_name).filter(|_| missing && !demo);
+        let doubt = !sending && !form.posted.is_empty();
         let (said, bad) = match (&sent, &error, reason) {
+            (Sent::Failed(e), ..) if doubt => (format!("Not created again. {e}. The first one may or may not be there: look at the repository's issues, then choose"), true),
+            _ if doubt => (format!("{}, so the issue may or may not be there. Look at the repository's issues, then choose", review::SILENT), true),
             (Sent::Failed(e), ..) => (format!("Not created. {e}. Your text is kept"), true),
-            (Sent::Unsure, ..) => (format!("{}, so the issue may or may not be there. Look at the repository's issues, then choose", review::SILENT), true),
             (Sent::Busy, ..) => ("Creating the issue…".into(), false),
             (_, Some(e), _) => (e.clone(), true),
             _ if self.code.issue.warned => (review::unsaved(STORE).unwrap_or_default(), true),
@@ -366,7 +376,7 @@ impl Shell {
             }
         }
 
-        let (bar, doubt) = (Rect { y: foot, h: row, ..area }, sent == Sent::Unsure);
+        let bar = Rect { y: foot, h: row, ..area };
         if above {
             let r = Rect { y: foot - note, h: note, ..area };
             ui.wrapped(&said, Vec2::new(r.x, r.y), small, if doubt { super::super::AMBER } else { RED }, Font::Text, area.w, Some(area));
@@ -382,10 +392,10 @@ impl Shell {
             }
         }
         if doubt {
-            let (r, hit) = chip(ui, Chip { key: "issue-there", word: "It is there", tip: "Empties the form", off: None, on: false }, left, bar, area);
+            let (r, hit) = chip(ui, Chip { key: "issue-there", word: "It is there", tip: "Removes what was sent from this form", off: None, on: false }, left, bar, area);
             left = r.x - gap;
             if hit {
-                self.wipe_issue(ui);
+                self.issue_there(ui);
             }
         } else if !(form.title.is_empty() && form.body.is_empty()) && !sending {
             let sure = self.code.issue.clearing;
@@ -416,7 +426,7 @@ impl Shell {
             } else if issue::create(&self.code.issue.hub, &form) {
                 let c = &mut self.code.issue;
                 (c.seen, c.dirty) = (false, Some(f32::MIN));
-                c.form.iter_mut().for_each(|f| f.posted = true);
+                c.form.iter_mut().for_each(|f| f.posted.push((form.title.clone(), form.body.clone())));
             }
         } else if submit {
             (self.notice_ok, self.notice) = (false, reason.map(String::from));
@@ -469,6 +479,15 @@ impl Shell {
         if !menu.done() {
             p.menu = Some((k, anchor, menu));
         }
+    }
+
+    fn issue_there(&mut self, ui: &mut Ui) {
+        let c = &mut self.code.issue;
+        c.read(ui);
+        c.form.iter_mut().for_each(Form::landed);
+        (c.at, c.dirty) = (Spot::Title, Some(f32::MIN));
+        c.fill(ui);
+        issue::lock(&c.hub).sent = Sent::No;
     }
 
     fn wipe_issue(&mut self, ui: &mut Ui) {
@@ -536,12 +555,17 @@ mod tests {
             (l.sent, l.news) = (sent, true);
         };
         (shell.open, shell.notice) = (false, None);
+        shell.code.issue.form.as_mut().unwrap().posted.push(("Paste crashes".into(), "Every time".into()));
         end(&shell, Sent::Unsure);
         shell.tend_issue(&mut ui);
-        assert!(form(&shell).posted && shell.notice.take().is_some_and(|n| n.contains("may or may not be there")));
+        assert!(form(&shell).posted.len() == 1 && shell.notice.take().is_some_and(|n| n.contains("may or may not be there")));
         issue::lock(&shell.code.issue.hub).sent = Sent::No;
         shell.open_issue(&mut ui, "", None);
         assert_eq!(issue::lock(&shell.code.issue.hub).sent, Sent::Unsure, "the doubt is still there after a restart");
+        ui.set_input(body, "Every time, and on Linux");
+        shell.issue_there(&mut ui);
+        assert!(ui.inputs[body].text() == ", and on Linux" && ui.inputs[title].text().is_empty() && form(&shell).posted.is_empty());
+        ui.set_input(title, "Paste crashes");
         shell.open = false;
         end(&shell, Sent::Done("joe/api".into(), 7, "Paste crashes".into()));
         shell.tend_issue(&mut ui);

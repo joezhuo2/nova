@@ -301,8 +301,10 @@ impl Shell {
         let demo = self.repos.demo.is_some();
         let c = &mut self.code.review;
         c.read_inputs(ui);
+        let mut bad = None;
         if c.kept.is_none() {
-            c.kept = Some(if demo { Default::default() } else { review::fetch(STORE).map_or(Default::default(), |t| review::parse(&t)) });
+            let text = if demo { None } else { review::fetch(STORE).unwrap_or_else(|e| { bad = Some(e); None }) };
+            c.kept = Some(text.map_or(Default::default(), |t| review::parse(&t)));
         }
         if (c.repo.as_str(), c.number) != (repo, number) {
             (c.repo, c.number, c.pick, c.finishing) = (repo.into(), number, None, false);
@@ -313,6 +315,9 @@ impl Shell {
         c.fill(ui);
         self.load_pull();
         self.focus_on(ui, "", Panel { pull: true, ..Panel::default() });
+        if bad.is_some() {
+            (self.notice_ok, self.notice) = (false, bad);
+        }
     }
 
     fn load_pull(&mut self) {
@@ -338,7 +343,7 @@ impl Shell {
             });
             let k = c.mine();
             if k.sent == Sent::Moved {
-                k.sent = Sent::No;
+                k.sent = if k.posted.is_empty() { Sent::No } else { Sent::Unsure };
             }
             let (all, lost) = (k.drafts.len(), k.drafts.iter().filter(|d| d.lost).count());
             c.anchor = c.mine().open.as_ref().map_or(0, |o| o.0.start.unwrap_or(o.0.line));
@@ -353,12 +358,14 @@ impl Shell {
         }
         for (id, sent) in ended {
             let (here, done) = (id == c.id(), sent == Sent::Done);
+            let again = c.kept.as_ref().and_then(|k| k.get(&id)).is_some_and(|k| k.posted.len() > 1);
+            let first = if again { ". The first one may already be there" } else { "" };
             let seen = here && self.open && self.panels.iter().any(|p| p.pull && !p.closing);
             let said = match &sent {
                 Sent::Done => Some(format!("Your review of {id} is on GitHub")),
                 _ if seen => None,
-                Sent::Failed(e) => Some(format!("Your review of {id} was not sent. {e}")),
-                Sent::Moved => Some(format!("Your review of {id} was not sent: the branch got new commits")),
+                Sent::Failed(e) => Some(format!("Your review of {id} was not sent. {e}{first}")),
+                Sent::Moved => Some(format!("Your review of {id} was not sent: the branch got new commits{first}")),
                 _ => Some(format!("{}, so your review of {id} may or may not be there. Open it to choose", review::SILENT)),
             };
             if let Some(said) = said {
@@ -379,6 +386,9 @@ impl Shell {
             }
             c = &mut self.code.review;
         }
+        if let Some(path) = c.aside.take() {
+            (self.notice_ok, self.notice) = (true, Some(format!("The comment you began in {path} is kept with your review")));
+        }
         let bad = review::unsaved(STORE);
         if let Some(e) = bad.as_ref().filter(|_| !c.warned) {
             (self.notice_ok, self.notice) = (false, Some(e.clone()));
@@ -386,9 +396,6 @@ impl Shell {
         c.warned = bad.is_some();
         let c = &mut self.code.review;
         if !demo && c.dirty.is_some_and(|t| ui.time - t > SAVE_SECS) {
-        if let Some(path) = c.aside.take() {
-            (self.notice_ok, self.notice) = (true, Some(format!("The comment you began in {path} is kept with your review")));
-        }
             c.save(false);
         }
     }
@@ -441,6 +448,11 @@ impl Shell {
             return None;
         };
         self.code.review.plant(&p);
+        if self.code.review.typing == Some(Typing::Comment) {
+            let c = &mut self.code.review;
+            let of = c.mine().open.as_ref().map(|o| o.0.path.clone());
+            c.typing.take_if(|_| of.is_none_or(|x| review::file(&p, &x).map(|f| &f.path) != c.pick.as_ref()));
+        }
         let keyed = focused && self.code.review.typing.is_none();
         if focused && !keyed && ui.key(NamedKey::Escape) {
             let c = &mut self.code.review;
@@ -448,11 +460,6 @@ impl Shell {
             if c.mine().open.as_ref().is_some_and(|o| o.0.body.trim().is_empty()) {
                 c.change(ui.time, |k| k.open = None);
             }
-        if self.code.review.typing == Some(Typing::Comment) {
-            let c = &mut self.code.review;
-            let of = c.mine().open.as_ref().map(|o| o.0.path.clone());
-            c.typing.take_if(|_| of.is_none_or(|x| review::file(&p, &x).map(|f| &f.path) != c.pick.as_ref()));
-        }
         }
         let list_w = (area.w * 0.26).clamp(ui.px(168.0), ui.px(300.0));
         let gap = ui.px(S32 + S16);
@@ -1014,10 +1021,13 @@ impl Shell {
 
     fn pull_said(&mut self, p: &Pull, sent: &Sent, error: &Option<String>) -> (String, bool) {
         let c = &mut self.code.review;
-        let n = c.mine().drafts.len();
+        let (n, doubt) = (c.mine().drafts.len(), c.mine().doubt());
+        const FIRST: &str = "The first one may or may not be there: look at the pull request on GitHub, then choose";
         match (sent, error) {
+            (Sent::Failed(e), _) if doubt => (format!("Not sent again. {e}. {FIRST}"), true),
+            (Sent::Moved, _) if doubt => (format!("Not sent again: the branch got new commits. {FIRST}"), true),
             (Sent::Failed(e), _) => (format!("Not sent. {e}. Your comments are kept"), true),
-            (Sent::Unsure, _) => (format!("{}, so your review may or may not be there. Look at the pull request on GitHub, then choose", review::SILENT), true),
+            _ if doubt => (format!("{}, so your review may or may not be there. Look at the pull request on GitHub, then choose", review::SILENT), true),
             (Sent::Moved, _) => ("The branch got new commits after you loaded it. Your comments are kept".into(), true),
             (_, Some(e)) => (e.clone(), true),
             _ if c.warned && c.mine().unsent() => (review::unsaved(STORE).unwrap_or_default(), true),
@@ -1029,7 +1039,7 @@ impl Shell {
     }
 
     fn pull_foot_height(&mut self, ui: &mut Ui, p: &Pull, sent: &Sent, error: &Option<String>, area: Rect) -> f32 {
-        let e = ui.collapse("review-finish", self.code.review.finishing || *sent == Sent::Unsure);
+        let e = ui.collapse("review-finish", self.code.review.finishing || self.code.review.mine().doubt());
         let (said, bad) = self.pull_said(p, sent, error);
         let note = if bad { (ui.wrapped_height(&said, ui.px(12.0), area.w)).max(ui.px(S16)) + ui.px(S8) } else { 0.0 };
         let tight = tight(ui, area);
@@ -1042,13 +1052,14 @@ impl Shell {
     fn pull_foot(&mut self, ui: &mut Ui, p: &Arc<Pull>, sent: &Sent, error: &Option<String>, area: Rect, focused: bool) -> Option<Action> {
         let (small, row_h, gap) = (ui.px(12.0), ui.px(ROW), ui.px(S8));
         let demo = self.repos.demo.is_some();
-        let finishing = self.code.review.finishing || *sent == Sent::Unsure;
+        let doubt = self.code.review.mine().doubt();
+        let finishing = self.code.review.finishing || doubt;
         let e = ui.collapse("review-finish", finishing);
         let (said, bad) = self.pull_said(p, sent, error);
         let mut y = area.y + ui.px(S16);
         if bad {
             let h = ui.wrapped_height(&said, small, area.w);
-            ui.wrapped(&said, Vec2::new(area.x, y), small, if matches!(sent, Sent::Moved | Sent::Unsure) { AMBER } else { RED }, Font::Text, area.w, Some(area));
+            ui.wrapped(&said, Vec2::new(area.x, y), small, if doubt || *sent == Sent::Moved { AMBER } else { RED }, Font::Text, area.w, Some(area));
             ui.describe("review-said", Role::Label, said.clone(), Rect { y, h, ..area });
             y += h.max(ui.px(S16)) + gap;
         }
@@ -1087,18 +1098,18 @@ impl Shell {
             let off = if busy { Some("Sending your review…") } else { review::unready(p, &kept) };
             let word = match sent {
                 Sent::Busy => "Sending…",
+                _ if doubt => "Send again",
                 Sent::Moved => "Submit anyway",
-                Sent::Unsure => "Send again",
                 _ => "Submit review",
             };
             let tip = if *sent == Sent::Moved { "Sends it against the commit you read" } else { "Sends the message and every comment as one review (Ctrl+Enter)" };
-            let (at, hit) = chip(ui, Chip { key: "review-submit", word, tip, off, on: off.is_none() && *sent != Sent::Unsure }, area.x + area.w, row, area);
+            let (at, hit) = chip(ui, Chip { key: "review-submit", word, tip, off, on: off.is_none() && !doubt }, area.x + area.w, row, area);
             let (_, second) = match sent {
+                _ if doubt => chip(ui, Chip { key: "review-there", word: "It is there", tip: "Removes what was sent from this card", off: None, on: false }, at.x - gap, row, area),
                 Sent::Moved => chip(ui, Chip { key: "review-newer", word: "Load new commits", tip: "Your comments move with their lines", off: None, on: false }, at.x - gap, row, area),
-                Sent::Unsure => chip(ui, Chip { key: "review-there", word: "It is there", tip: "Removes what was sent from this card", off: None, on: false }, at.x - gap, row, area),
                 _ => chip(ui, Chip { key: "review-hide", word: "Hide", tip: "Keeps your message", off: None, on: false }, at.x - gap, row, area),
             };
-            if second && *sent == Sent::Unsure {
+            if second && doubt {
                 let c = &mut self.code.review;
                 c.read_inputs(ui);
                 c.change(ui.time, Kept::landed);
@@ -1282,17 +1293,6 @@ mod tests {
     }
 
     #[test]
-    fn a_half_typed_comment_of_a_file_that_is_gone_is_in_the_overview() {
-        let (mut ui, mut shell) = open();
-        ui.begin(Vec2::new(1400.0, 900.0), 1.0, 0.016);
-        shell.code.review.mine().open = Some((Draft { path: "src/gone.rs".into(), line: 3, body: "Half".into(), ..Draft::default() }, None));
-        let p = review::lock(&shell.code.review.hub).pull.clone().unwrap();
-        shell.code.review.fill(&mut ui);
-        shell.pull_over(&mut ui, &p, Rect::new(0.0, 0.0, 900.0, 3000.0), true, true);
-        assert!(ui.access.iter().any(|a| a.key == "review-comment" && a.value.as_deref() == Some("Half")) && ui.access.iter().any(|a| a.key == "review-cancel"));
-    }
-
-    #[test]
     fn a_second_file_takes_the_keys_and_the_first_comment_stays_in_its_own() {
         let (mut ui, mut shell) = open();
         let p = review::lock(&shell.code.review.hub).pull.clone().unwrap();
@@ -1327,6 +1327,17 @@ mod tests {
     }
 
     #[test]
+    fn a_half_typed_comment_of_a_file_that_is_gone_is_in_the_overview() {
+        let (mut ui, mut shell) = open();
+        ui.begin(Vec2::new(1400.0, 900.0), 1.0, 0.016);
+        shell.code.review.mine().open = Some((Draft { path: "src/gone.rs".into(), line: 3, body: "Half".into(), ..Draft::default() }, None));
+        let p = review::lock(&shell.code.review.hub).pull.clone().unwrap();
+        shell.code.review.fill(&mut ui);
+        shell.pull_over(&mut ui, &p, Rect::new(0.0, 0.0, 900.0, 3000.0), true, true);
+        assert!(ui.access.iter().any(|a| a.key == "review-comment" && a.value.as_deref() == Some("Half")) && ui.access.iter().any(|a| a.key == "review-cancel"));
+    }
+
+    #[test]
     fn a_result_reaches_its_own_pull_request_whatever_is_open() {
         let (mut ui, mut shell) = open();
         let message = shell.code.review.inputs.unwrap()[1];
@@ -1345,6 +1356,11 @@ mod tests {
         shell.open_pull(&mut ui, "joe/nova", 7, PathBuf::new());
         ui.set_input(message, "Other");
         assert!(end(&mut shell, &mut ui, Sent::Unsure).is_some_and(|n| n.contains("joe/nova#42 may or may not be there")));
+        let k = shell.code.review.kept.as_mut().unwrap().get_mut("joe/nova#42").unwrap();
+        assert!(review::submit(&hub, "joe/nova#42", &p, k, false));
+        k.posted[1].0 = "Nice".into();
+        assert!(end(&mut shell, &mut ui, Sent::Failed("offline".into())).is_some_and(|n| n.contains("was not sent") && n.contains("first one may already be there")));
+        assert!(shell.code.review.kept.as_ref().unwrap()["joe/nova#42"].doubt());
         assert!(end(&mut shell, &mut ui, Sent::Done).is_some_and(|n| n.contains("joe/nova#42 is on GitHub")));
         assert_eq!(shell.code.review.mine().message, "Other");
         shell.open_pull(&mut ui, "joe/nova", 42, PathBuf::new());
