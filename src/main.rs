@@ -1227,6 +1227,7 @@ impl State {
         if self.owed.remove(from) {
             self.owed.insert(to.into());
         }
+        self.shell.relink_undo(from, to);
         if self.shell.config.relink(from, to) {
             self.shell.config.save();
         }

@@ -3395,6 +3395,12 @@ impl Shell {
         crate::agents::relay::enqueue_once(self.queued.entry(id.into()).or_default(), text);
     }
 
+    pub fn relink_undo(&mut self, from: &str, to: &str) {
+        if let Some((_, Undo::Schedule(_, s))) = self.undo.as_mut().filter(|u| matches!(&u.1, Undo::Schedule(_, s) if s.bound() == Some(from))) {
+            s.chat = Some(to.into());
+        }
+    }
+
     pub fn has_queued(&self, id: &str) -> bool {
         self.queued.contains_key(id)
     }
