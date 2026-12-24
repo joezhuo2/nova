@@ -1,24 +1,22 @@
-use super::{DIM, FAINT, Font, KEY, PIN_FILL, ROUND, Rect, S12, S24, S4, S8, TEXT, Ui};
+use super::{DIM, Font, KEY, PIN_FILL, ROUND, Rect, S12, S24, S4, S8, TEXT, Ui};
 use crate::marks::Mark;
 use accesskit::Role;
 
-pub(super) fn chips(ui: &mut Ui, marks: &mut Vec<Mark>, scroll: &mut super::Scroll, row: Rect) -> bool {
-    let (small, badge) = (ui.px(12.0), ui.px(18.0));
-    let widths: Vec<(String, f32)> = marks.iter().map(|m| {
-        let note = ui.fit(&m.note.replace('\n', " "), small, Font::Text, ui.px(200.0).min(row.w - ui.px(72.0)));
-        let w = ui.measure(&note, small, Font::Text) + badge + ui.px(S4 + S8 + S4 + S24 + S4);
+const BADGE: f32 = 18.0;
+
+pub(super) fn labels(ui: &mut Ui, marks: &[Mark], room: f32) -> Vec<(String, f32)> {
+    let small = ui.px(12.0);
+    marks.iter().map(|m| {
+        let note = ui.fit(&m.note.replace('\n', " "), small, Font::Text, ui.px(200.0).min(room - ui.px(72.0)));
+        let w = ui.measure(&note, small, Font::Text) + ui.px(BADGE + S4 + S8 + S4 + S24 + S4);
         (note, w.ceil())
-    }).collect();
-    let all = widths.iter().map(|w| w.1 + ui.px(S8)).sum::<f32>() - ui.px(S8);
-    let over = (all - row.w).max(0.0);
-    let wheel = if over > 0.0 && ui.hovered(row) { std::mem::take(&mut ui.input.scroll) + std::mem::take(&mut ui.input.pan) } else { 0.0 };
-    let grown = all > scroll.content + 0.5;
-    scroll.target = if grown { over } else { super::wheeled(scroll.pos, scroll.target, -wheel * ui.px(60.0)).clamp(0.0, over) };
-    scroll.content = all;
-    super::ease(&mut scroll.pos, scroll.target, super::SCROLL_RATE, ui.dt);
-    let mut x = row.x - scroll.pos.min(over).round();
+    }).collect()
+}
+
+pub(super) fn chips(ui: &mut Ui, marks: &mut Vec<Mark>, labels: &[(String, f32)], row: Rect, mut x: f32) {
+    let (small, badge) = (ui.px(12.0), ui.px(BADGE));
     let mut gone = None;
-    for (i, (note, w)) in widths.iter().enumerate() {
+    for (i, (note, w)) in labels.iter().enumerate() {
         let whole = Rect::new(x, row.y, *w, row.h);
         x += w + ui.px(S8);
         let r = whole.intersect(&row);
@@ -44,9 +42,8 @@ pub(super) fn chips(ui: &mut Ui, marks: &mut Vec<Mark>, scroll: &mut super::Scro
             if ui.button(hit) {
                 gone = Some(i);
             }
-            let tone = if ui.hovered(hit) { DIM } else { FAINT };
             let wide = ui.measure(super::bar::CROSS, small, Font::Icon);
-            ui.text_in(super::bar::CROSS, Rect { x: (cross.x + (cross.w - wide) * 0.5).round(), ..cross }, small, tone, Font::Icon, Some(row));
+            ui.text_in(super::bar::CROSS, Rect { x: (cross.x + (cross.w - wide) * 0.5).round(), ..cross }, small, DIM, Font::Icon, Some(row));
             ui.hint(hit, "Remove this note and its pin");
             ui.describe(format!("mark-remove:{i}"), Role::Button, format!("Remove note {}", i + 1), hit);
         }
@@ -54,5 +51,4 @@ pub(super) fn chips(ui: &mut Ui, marks: &mut Vec<Mark>, scroll: &mut super::Scro
     if let Some(i) = gone {
         marks.remove(i);
     }
-    grown
 }

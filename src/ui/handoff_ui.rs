@@ -177,7 +177,7 @@ impl Shell {
                 all.push(Fix { label: format!("Continue on {name}"), key: format!("limit-continue:{key}"), tip, to: Some(to) });
             }
         }
-        if a.messages.iter().any(|m| m.user && !m.thinking) {
+        if a.unsent.as_ref().is_none_or(|u| !u.is_empty()) && a.messages.iter().any(|m| m.user && !m.thinking) {
             all.push(Fix { label: "Retry last message".into(), key: "error-retry".into(), tip: "Sends your last message again".into(), to: None });
         }
         all.push(Fix { label: "Show log".into(), key: "error-log".into(), tip: "Opens Nova's error log at this chat's error, or shows its transcript when the log has none".into(), to: None });
@@ -195,9 +195,8 @@ impl Shell {
                 0 => (LOGIN_ROW, "login", &mut self.config.switch_login),
                 _ => (LIMIT_ROW, "limit", &mut self.config.switch_on_limit),
             };
-            ui.text_in(words[0], label, size, TEXT, Font::Text, Some(view));
-            let (tw, th) = (ui.px(30.0), ui.px(16.0));
-            let track = Rect::new(label.x + label.w - tw, r.y + ((row - th) * 0.5).round(), tw, th);
+            let track = switch_track(ui, label.x + label.w, r);
+            row_name(ui, words[0], label, track.x, TEXT, view);
             if track.within(&view) {
                 ui.switch(&format!("switch:{id}"), track, *on, super::super::KEY);
             }
@@ -268,7 +267,7 @@ impl Shell {
     }
 
     pub(super) fn handoff_keys(&self, ui: &mut Ui) -> Vec<Key> {
-        if !self.handoff_menu.as_ref().is_some_and(|m| !m.2.closing) {
+        if !self.handoff_menu.as_ref().is_some_and(|m| !m.2.closing) && self.quote_menu.as_ref().is_none_or(|m| m.2.closing) {
             return Vec::new();
         }
         let (menu, rest) = std::mem::take(&mut ui.input.keys).into_iter().partition(|k| matches!(k, Key::Named(NamedKey::Enter | NamedKey::Escape | NamedKey::ArrowUp | NamedKey::ArrowDown)));

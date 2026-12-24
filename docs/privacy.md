@@ -28,10 +28,11 @@
   Nova copies your settings and instruction files for that CLI into it and links
   folders such as skills; a key you wrote into those settings, for example for
   an MCP server, is copied with them. Nova never copies a sign-in. It reads each
-  login's own files on this PC to see whether it is signed in, on which Codex
-  plan, and whether it is a subscription or an API key, and keeps none of the
+  login's own files on this PC to see whether it is signed in, on which Claude or
+  Codex plan, and whether it is a subscription or an API key, and keeps none of the
   tokens. For a Claude login it only checks that an account is named in that
-  login's `.claude.json`. Removing a login leaves its folder.
+  login's `.claude.json`. The plan name Kiro gives with its usage is kept in
+  `plans.json` in Nova's settings folder. Removing a login leaves its folder.
 - `%APPDATA%/nova/cards.json` notes which login each chat runs on.
 - The Devices tab of the Manage card reads the system, processor, memory, disk,
   graphics, uptime and Claude version of this computer and of the remotes you
@@ -128,6 +129,8 @@
   fingerprints, not the contents of a server's settings.
 - Continuing a chat on another provider sends that chat's messages to the
   provider you pick, or to the next one in your list when the switch is on.
+- The cost estimate, off by default, reads the open chat's own session files on
+  this computer and uses a price list built into Nova. It sends nothing.
 - Usage history reads the session files of the other provider CLIs on this
   PC and sends nothing.
 - The System card reads this computer's load and, for every running process,

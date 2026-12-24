@@ -32,6 +32,7 @@ camera to its strand; a message opens at the words you searched for.
 | Search earlier prompts | `Ctrl+R` |
 | Write the message in your editor | `Ctrl+G` |
 | Put the draft aside or bring it back | `Ctrl+Shift+S` |
+| Reply to the text selected in a message: quote it in the message box | `Alt+Q`, the **Reply** button at the selection, or right-click the message |
 | Undo, redo in a text field | `Ctrl+Z`, `Ctrl+Y` or `Ctrl+Shift+Z` |
 | Undo a removal while its notice shows | `Ctrl+Z`, or **Undo** on the notice |
 | Take the suggested next prompt | `Tab` or `Right` in the empty box |

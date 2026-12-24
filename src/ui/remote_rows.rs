@@ -142,14 +142,13 @@ impl Shell {
                     let (said, tip) = self.dispatch_words();
                     (DISPATCH, said, tip)
                 };
-                let w = ui.text_in(name, label, size, TEXT, Font::Text, Some(view));
-                let (tw, th) = (ui.px(30.0), ui.px(16.0));
-                let track = Rect::new(label.x + label.w - tw, r.y + ((r.h - th) * 0.5).round(), tw, th);
+                let track = switch_track(ui, label.x + label.w, r);
+                let w = row_name(ui, name, label, track.x, TEXT, view);
                 if track.within(&view) {
                     ui.switch(&format!("switch:{name}"), track, on, super::super::KEY);
                 }
                 if !said.is_empty() {
-                    let fitted = ui.fit(&said, small, Font::Text, (label.w - w - tw - ui.px(30.0)).max(0.0));
+                    let fitted = ui.fit(&said, small, Font::Text, (label.w - w - track.w - ui.px(30.0)).max(0.0));
                     let sw = ui.measure(&fitted, small, Font::Text);
                     ui.text_in(&fitted, Rect { x: track.x - sw - ui.px(S12), ..label }, small, if said.starts_with("Failed") { RED } else { DIM }, Font::Text, Some(view));
                 }
@@ -168,8 +167,8 @@ impl Shell {
                     Row::Reach => (self.config.dispatch_all as usize, REACH, REACHES.to_vec(), "dispatch-reach"),
                     _ => (REMOTE_SCOPES.iter().position(|s| s.1 == self.config.remote_scope).unwrap_or(0), SCOPE, REMOTE_SCOPES.map(|s| s.0).to_vec(), "remote-scope"),
                 };
-                ui.text_in(words[0], label, size, TEXT, Font::Text, Some(view));
                 let anchor = choice_chip(ui, names[k], label, r, view);
+                row_name(ui, words[0], label, anchor.x, TEXT, view);
                 if !busy {
                     ui.hint(shown, words[1]);
                 }
@@ -193,7 +192,7 @@ impl Shell {
                 }
             }
             Row::Add => {
-                ui.text_in(ADD, label, size, TEXT, Font::Text, Some(view));
+                row_name(ui, ADD, label, f32::INFINITY, TEXT, view);
                 if !busy {
                     ui.hint(shown, if self.config.remote_folders.is_empty() && self.config.remote_scope == "only" { "No folder is listed yet, so no chat turns it on by itself" } else { "Your projects, recent folders, or any other folder" });
                 }

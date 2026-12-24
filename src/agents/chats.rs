@@ -123,14 +123,22 @@ fn upsert(chats: &mut Vec<Chat>, mut c: Chat, own: impl FnOnce(&Chat) -> Option<
     chats.split_off(MOST.min(chats.len()))
 }
 
+fn rollout_of(sid: &str, home: &Path) -> Option<PathBuf> {
+    let mut files = Vec::new();
+    super::import::rollouts(&home.join(".codex").join("sessions"), &mut files);
+    crate::accounts::bases("codex").iter().skip(1).for_each(|b| super::import::rollouts(&b.join("sessions"), &mut files));
+    files.into_iter().find(|f| f.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.ends_with(sid)))
+}
+
+pub fn rollout(id: &str) -> Option<(String, PathBuf)> {
+    let sid = super::acp::session(id).or_else(|| Some(get(id)?.sid)).filter(|s| !s.is_empty())?;
+    let path = rollout_of(&sid, &std::env::home_dir()?)?;
+    Some((sid, path))
+}
+
 fn own(c: &Chat, home: &Path) -> Option<PathBuf> {
     match super::acp::provider(&c.model)?.0.id {
-        "codex" => {
-            let mut files = Vec::new();
-            super::import::rollouts(&home.join(".codex").join("sessions"), &mut files);
-            crate::accounts::bases("codex").iter().skip(1).for_each(|b| super::import::rollouts(&b.join("sessions"), &mut files));
-            files.into_iter().find(|f| f.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.ends_with(&c.sid)))
-        }
+        "codex" => rollout_of(&c.sid, home),
         "kiro" => super::kiro::saved(&home.join(".kiro")).into_iter().find(|s| s.0 == c.sid).map(|s| s.4),
         _ => None,
     }

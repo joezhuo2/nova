@@ -16,20 +16,29 @@ pub struct Draft {
     pub text: String,
     pub pastes: Vec<String>,
     pub images: Vec<PathBuf>,
+    pub quotes: Vec<String>,
     pub marks: Vec<Mark>,
 }
 
 impl Draft {
     pub fn is_empty(&self) -> bool {
-        self.text.trim().is_empty() && self.images.is_empty() && self.marks.is_empty()
+        self.text.trim().is_empty() && self.images.is_empty() && self.quotes.is_empty() && self.marks.is_empty()
     }
 }
 
-pub fn kept(id: &str, text: String, pastes: Vec<String>, mut marks: Vec<Mark>) -> Option<(String, Draft)> {
-    let long = text.len() + pastes.iter().map(String::len).sum::<usize>() > KEEP_BYTES;
-    let (text, pastes) = if long { (String::new(), Vec::new()) } else { (text, pastes) };
-    marks.iter_mut().for_each(|m| (m.tab, m.doc) = (0, 0));
-    (!(text.trim().is_empty() && marks.is_empty())).then(|| (id.into(), Draft { text, pastes, images: Vec::new(), marks }))
+pub fn kept(id: &str, draft: Draft) -> Option<(String, Draft)> {
+    let mut draft = Draft { images: Vec::new(), ..draft };
+    let mut size = draft.text.len() + draft.pastes.iter().map(String::len).sum::<usize>();
+    if size > KEEP_BYTES {
+        (draft.text, draft.pastes, size) = (String::new(), Vec::new(), 0);
+    }
+    draft.quotes.retain(|q| {
+        let fits = size + q.len() <= KEEP_BYTES;
+        size += if fits { q.len() } else { 0 };
+        fits
+    });
+    draft.marks.iter_mut().for_each(|m| (m.tab, m.doc) = (0, 0));
+    (!draft.is_empty()).then(|| (id.into(), draft))
 }
 
 pub fn merge(old: &[(String, Draft)], now: Vec<(String, Draft)>) -> Vec<(String, Draft)> {
@@ -45,15 +54,15 @@ pub fn read(path: &Path) -> Vec<(String, Draft)> {
         .iter()
         .filter_map(|v| {
             let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
-            let pastes = v.get("pastes").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect());
-            kept(&text("id")?, text("text")?, pastes, marks::load(&v["marks"]))
+            let list = |k: &str| v.get(k).and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+            kept(&text("id")?, Draft { text: text("text")?, pastes: list("pastes"), quotes: list("quotes"), marks: marks::load(&v["marks"]), ..Draft::default() })
         })
         .collect();
     merge(&[], all)
 }
 
 pub fn write(path: &Path, list: &[(String, Draft)]) -> std::io::Result<()> {
-    let body = Value::Array(list.iter().map(|(id, d)| json!({"id": id, "text": d.text, "pastes": d.pastes, "marks": marks::save(&d.marks)})).collect());
+    let body = Value::Array(list.iter().map(|(id, d)| json!({"id": id, "text": d.text, "pastes": d.pastes, "quotes": d.quotes, "marks": marks::save(&d.marks)})).collect());
     let tmp = path.with_extension("json.tmp");
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -112,6 +121,19 @@ pub fn unfold(text: &str, pastes: &[String]) -> String {
         at = e;
     }
     out + &text[at..]
+}
+
+impl Draft {
+    pub fn join(&mut self, other: Draft) {
+        if self.is_empty() {
+            return *self = other;
+        }
+        let text = unfold(&other.text, &other.pastes);
+        self.text = [self.text.trim_end(), text.trim()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
+        self.images.extend(other.images);
+        self.quotes.extend(other.quotes);
+        self.marks.extend(other.marks);
+    }
 }
 
 pub struct Outside {
@@ -194,6 +216,10 @@ mod tests {
         assert!(!path.exists());
     }
 
+    fn kept(id: &str, text: String, pastes: Vec<String>) -> Option<(String, Draft)> {
+        super::kept(id, Draft { text, pastes, ..Draft::default() })
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("nova-drafts-test-{}-{name}", std::process::id()));
         _ = std::fs::remove_dir_all(&dir);
@@ -203,10 +229,9 @@ mod tests {
     #[test]
     fn drafts_come_back_from_disk_without_the_text_that_was_sent_or_emptied() {
         let file = scratch("round");
-        let a = kept("a", "half a thought".into(), vec!["pasted".into()], Vec::new()).unwrap();
-        let mark = Mark { id: "m".into(), note: "smaller".into(), lines: vec!["Selector: #save".into()], ..Mark::default() };
-        let b = kept("b", String::new(), Vec::new(), vec![Mark { tab: 3, doc: 2, ..mark }]).unwrap();
-        assert!(kept("c", "  \n".into(), Vec::new(), Vec::new()).is_none(), "an empty box is no draft");
+        let a = kept("a", "half a thought".into(), vec!["pasted".into()]).unwrap();
+        let b = super::kept("b", Draft { quotes: vec!["first".into(), "two\nlines".into()], marks: marks::load(&json!([{"id": "m", "note": "smaller", "name": "#save", "lines": ["Selector: #save"]}])), ..Draft::default() }).unwrap();
+        assert!(kept("c", "  \n".into(), Vec::new()).is_none(), "an empty box is no draft");
         write(&file, &[a.clone(), b.clone()]).unwrap();
         assert_eq!(read(&file), [a.clone(), b.clone()]);
         assert!(!file.with_extension("json.tmp").exists(), "the temp file is renamed away");
@@ -231,15 +256,18 @@ mod tests {
 
     #[test]
     fn the_file_is_capped_in_chats_and_in_bytes_per_draft() {
-        assert!(kept("big", "x".repeat(KEEP_BYTES + 1), Vec::new(), Vec::new()).is_none());
-        assert!(kept("big", "x".into(), vec!["y".repeat(KEEP_BYTES)], Vec::new()).is_none(), "pastes count toward the cap");
-        assert!(kept("ok", "x".repeat(KEEP_BYTES), Vec::new(), Vec::new()).is_some());
+        assert!(kept("big", "x".repeat(KEEP_BYTES + 1), Vec::new()).is_none());
+        assert!(kept("big", "x".into(), vec!["y".repeat(KEEP_BYTES)]).is_none(), "pastes count toward the cap");
+        let quotes = vec!["q".repeat(KEEP_BYTES + 1), "short".into()];
+        let (_, long) = super::kept("quoted", Draft { text: "typed".into(), quotes, ..Draft::default() }).unwrap();
+        assert_eq!((long.text.as_str(), long.quotes), ("typed", vec!["short".to_string()]), "a quote too long to save never takes the typed text with it");
+        assert!(kept("ok", "x".repeat(KEEP_BYTES), Vec::new()).is_some());
         let notes = vec![Mark { id: "m".into(), note: "n".repeat(2000), ..Mark::default() }; 300];
-        assert!(kept("notes", "x".repeat(KEEP_BYTES + 1), Vec::new(), notes).is_some_and(|(_, d)| d.marks.len() == 300 && d.text.is_empty()), "notes are always kept");
-        let many: Vec<_> = (0..KEEP_CHATS + 5).map(|i| kept(&i.to_string(), format!("t{i}"), Vec::new(), Vec::new()).unwrap()).collect();
+        assert!(super::kept("notes", Draft { text: "x".repeat(KEEP_BYTES + 1), marks: notes, ..Draft::default() }).is_some_and(|(_, d)| d.marks.len() == 300 && d.text.is_empty()), "notes are always kept");
+        let many: Vec<_> = (0..KEEP_CHATS + 5).map(|i| kept(&i.to_string(), format!("t{i}"), Vec::new()).unwrap()).collect();
         let merged = merge(&[], many.clone());
         assert_eq!((merged.len(), merged[0].0.as_str()), (KEEP_CHATS, "5"), "the oldest go first");
-        let edited = kept("10", "changed".into(), Vec::new(), Vec::new()).unwrap();
+        let edited = kept("10", "changed".into(), Vec::new()).unwrap();
         let mut now = merged.clone();
         now[5] = edited.clone();
         assert_eq!(merge(&merged, now).last(), Some(&edited), "a draft just changed is the newest");

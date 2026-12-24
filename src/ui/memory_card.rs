@@ -70,10 +70,12 @@ impl Shell {
         roots.flat_map(|r| instructions::levels(&r)).find(|l| l.nova == path || l.targets.iter().any(|t| t.path == path))
     }
 
-    pub fn nova_refresh(&self, folder: &Path) {
+    pub fn nova_refresh(&self, folder: &Path) -> impl FnOnce() + Send + use<> {
         let roots = self.config.unified_instructions.then(|| self.memory_roots(Some(folder))).flatten();
-        for l in roots.iter().flat_map(instructions::levels).filter(|l| l.nova.is_file()) {
-            _ = instructions::regenerate(&l);
+        move || {
+            for l in roots.iter().flat_map(instructions::levels).filter(|l| l.nova.is_file()) {
+                _ = instructions::regenerate(&l);
+            }
         }
     }
 
