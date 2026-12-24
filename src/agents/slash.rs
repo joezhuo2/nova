@@ -19,7 +19,7 @@ pub const NATIVE: [(&str, &str); 28] = [
     ("add-dir", "Give this chat, or new agents, another folder"),
     ("export", "Save the transcript to Downloads"),
     ("rename", "Name this session: /rename NEW NAME"),
-    ("schedule", "Start a new agent on a timer: /schedule every 30m PROMPT or /schedule daily 09:00 PROMPT"),
+    ("schedule", "Run a prompt in this chat on a timer: /schedule every 30m PROMPT or daily 09:00 PROMPT; /schedule new every 30m PROMPT starts a new chat each time"),
     ("cloud", "Send a prompt to a new cloud session on claude.ai/code: /cloud PROMPT"),
     ("login", "Sign in to Claude in the Installation card"),
     ("doctor", "Check the Claude Code install, sign-in, settings and MCP servers"),
@@ -36,6 +36,11 @@ pub fn native(prompt: &str) -> Option<(&str, &str)> {
     let rest = prompt.strip_prefix('/')?;
     let (name, args) = rest.split_once(char::is_whitespace).map_or((rest, ""), |(n, a)| (n, a.trim()));
     NATIVE.iter().any(|c| c.0 == name).then_some((name, args))
+}
+
+pub fn named(prompt: &str) -> bool {
+    let word = prompt.strip_prefix('/').and_then(|r| r.split(char::is_whitespace).next());
+    word.is_some_and(|w| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || "-_:.".contains(c)))
 }
 
 /// The control request that answers `name`, for the commands that ask the running session.

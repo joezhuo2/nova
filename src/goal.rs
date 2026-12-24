@@ -105,6 +105,7 @@ pub struct Goal {
     pressed: Option<Instant>,
     ours: bool,
     fresh: bool,
+    pub typed: bool,
     news: bool,
     nudged: bool,
     run: u32,
@@ -173,6 +174,25 @@ pub fn asked(prompt: &str) -> Option<String> {
     (!text.is_empty() && text != CLEAR).then(|| start(text))
 }
 
+pub fn command(text: &str) -> Option<&str> {
+    text.strip_prefix("/goal").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace))
+}
+
+pub fn unstarted(goals: &mut HashMap<String, Goal>, id: &str, typed: bool) -> Option<String> {
+    let g = goals.get_mut(id)?;
+    let said = typed.then(|| format!("/goal {}", g.text));
+    if typed && g.rounds.is_empty() {
+        goals.remove(id);
+        return said;
+    }
+    g.halt("the agent could not start");
+    g.code = None;
+    if typed {
+        g.told = None;
+    }
+    said
+}
+
 pub fn pinned(prompt: &str, pins: &str) -> Option<String> {
     (is(prompt) && !pins.is_empty()).then(|| prompt.replacen(OPEN, &format!("{OPEN}{}\n\n", pins.trim_end()), 1))
 }
@@ -239,7 +259,7 @@ pub fn follow(goals: &mut HashMap<String, Goal>, from: &str, to: &str) -> bool {
 
 impl Goal {
     pub fn new(text: &str) -> Goal {
-        Goal { text: text.trim().into(), state: State::Working, why: String::new(), rounds: Vec::new(), at: None, limit: false, told: None, code: None, report: None, due: None, hold: None, expects: false, pressed: None, ours: false, fresh: false, news: false, nudged: false, run: 0, same: 0 }
+        Goal { text: text.trim().into(), state: State::Working, why: String::new(), rounds: Vec::new(), at: None, limit: false, told: None, code: None, report: None, due: None, hold: None, expects: false, pressed: None, ours: false, fresh: false, typed: false, news: false, nudged: false, run: 0, same: 0 }
     }
 
     pub fn begun(prompt: &str) -> Option<Goal> {
@@ -349,7 +369,6 @@ impl Goal {
     pub fn moved(&mut self) {
         self.asked();
         self.took();
-        self.code = None;
         if self.limit {
             self.go();
         }
@@ -421,6 +440,10 @@ impl Goal {
             (_, None) => (SET.to_string(), "The user set a goal for this chat. Start on it now and keep working until it is met.".to_string()),
             (_, Some(old)) if !current => ("the goal changed".into(), format!("The user changed the goal. The old one no longer counts:\n<old_goal>\n{old}\n</old_goal>\nWork on the new one from here.")),
             (Some((_, left)), _) => {
+                if !self.ours {
+                    self.code = None;
+                    return self.on(format!("round {}", self.round()), format!("The goal is not met yet. You said this is left: {left}\nCarry on with it."));
+                }
                 self.same = if self.rounds.last().is_some_and(|r| r.verdict == Verdict::Left && alike(&r.text, &left)) { self.same + 1 } else { 1 };
                 (self.run, self.nudged) = (self.run + 1, false);
                 self.keep(Verdict::Left, left.clone());
@@ -448,6 +471,10 @@ impl Goal {
             }
             (None, _) => (format!("round {}", self.round()), "The goal still stands. Carry on with it from where the work is now.".into()),
         };
+        self.on(head, body)
+    }
+
+    fn on(&mut self, head: String, body: String) -> Next {
         let code = code();
         let said = message(&head, &body, &self.text, &code);
         (self.due, self.ours, self.fresh, self.code) = (None, true, false, Some(code));
@@ -767,6 +794,38 @@ mod tests {
         g.ready();
         assert_eq!(head(g.next(IDLE, "Done.")), "Goal from Nova: round 1", "the carry-on turn needs no report");
         assert_eq!((at(161, false), Limit::of(None, true, true, 90), Limit::of(Some(100), false, false, 161)), (Some(Limit::Stays), None, None));
+    }
+
+    #[test]
+    fn a_turn_for_the_user_or_a_schedule_is_no_round() {
+        let mut g = begun();
+        for _ in 0..=SAME {
+            g.asked();
+            assert_eq!(head(end(&mut g, "not_met", "docs")), "Goal from Nova: round 1");
+        }
+        assert_eq!((g.rounds.len(), g.run), (0, 0));
+        g.asked();
+        assert_eq!((end(&mut g, "met", "90 passed"), g.state), (Next::Rest, State::Met), "but it can meet the goal");
+    }
+
+    #[test]
+    fn a_late_failure_keeps_a_goal_with_rounds_paused() {
+        let mut g = begun();
+        end(&mut g, "not_met", "docs");
+        let mut goals = HashMap::from([("a".to_string(), g)]);
+        assert_eq!(unstarted(&mut goals, "a", false), None, "a round of Nova's own does not go to the message box");
+        assert_eq!((goals["a"].state, goals["a"].why.as_str()), (State::Paused, "the agent could not start"));
+        assert_eq!(unstarted(&mut goals, "a", true).as_deref(), Some("/goal all tests pass"));
+        let g = goals.get_mut("a").unwrap();
+        g.edit("all tests pass");
+        g.push();
+        assert_eq!(head(g.next(IDLE, "")), "/goal all tests pass", "typed again it starts again");
+        assert!(unstarted(&mut goals, "b", true).is_none());
+    }
+
+    #[test]
+    fn only_the_command_itself_is_a_goal_command() {
+        assert_eq!((command("/goal x"), command("/goal"), command("/goal clear"), command("/goals"), command("a /goal")), (Some(" x"), Some(""), Some(" clear"), None, None));
     }
 
     #[test]

@@ -409,7 +409,11 @@ impl Sessions {
 
     pub fn keep_role(&mut self, id: &str, role: &str, told: &str) {
         let mut list = self.cards["roles"].as_array().cloned().unwrap_or_default();
+        let had = list.len();
         list.retain(|r| r[0] != id);
+        if role.is_empty() && told.is_empty() && list.len() == had {
+            return;
+        }
         if !(role.is_empty() && told.is_empty()) {
             list.push(json!([id, role, told]));
         }

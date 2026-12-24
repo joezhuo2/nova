@@ -111,7 +111,7 @@ pub fn typed(text: &str) -> &str {
     cut.map_or(text, |at| text[..at].trim_end())
 }
 
-pub fn rules(k: usize, targets: [u32; 2]) -> String {
+pub fn rules(k: usize, targets: [f64; 2]) -> String {
     standards::part(k, targets, true, standards::edited)
 }
 
@@ -155,7 +155,7 @@ mod tests {
     #[test]
     fn roles_use_the_same_rules_as_the_build_standards() {
         assert!(ROLES.iter().flat_map(|r| r.rules).all(|&k| k < standards::GROUPS.len()));
-        assert!(standards::part(2, [1, 0], true, |_| None).contains("impatient user"));
-        assert!(standards::part(3, [2, 0], true, |_| None).ends_with("at most 2% CPU of the whole computer, child processes included."));
+        assert!(standards::part(2, [1.0, 0.0], true, |_| None).contains("impatient user"));
+        assert!(standards::part(3, [2.0, 0.0], true, |_| None).ends_with("at most 2% CPU of the whole computer, child processes included."));
     }
 }
