@@ -164,7 +164,7 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, 
         if t > 0.0 {
             ui.fill(r, ui.px(ROUND), super::veil(SELECTED, SELECTED[3] * t));
         }
-        let tip = if on { format!("Stop marking up the page ({mark} or Esc)") } else { format!("Mark up the page: click an element and write a note on it ({mark})") };
+        let tip = if let Some(why) = tab.unfit().filter(|_| !on) { why } else if on { format!("Stop marking up the page ({mark} or Esc)") } else { format!("Mark up the page: click an element and write a note on it ({mark})") };
         let node = ui.access.len();
         if icon(ui, r, MARK, &tip, "preview-mark", can) {
             previews.page(&a.id).tab().mark(!on);

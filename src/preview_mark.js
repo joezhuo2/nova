@@ -1,14 +1,15 @@
 async function (args) {
   if (document.readyState === "loading") await new Promise((done) => document.addEventListener("DOMContentLoaded", done, { once: true }));
+  if (document.documentElement?.namespaceURI !== "http://www.w3.org/1999/xhtml") return { why: "This kind of page cannot be marked up" };
   const nova = (globalThis.nova ??= { next: 0, refs: new Map(), ids: new WeakMap() });
 
   const start = () => {
     const say = (op, more) => globalThis.novaMark(JSON.stringify({ op, ...more }));
     const squash = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
-    const short = (s, most) => ((s = squash(s)), s.length > most ? `${s.slice(0, most - 1)}…` : s);
+    const short = (s, most) => ((s = squash(String(s ?? "").slice(0, most * 20))), s.length > most ? `${s.slice(0, most - 1)}…` : s);
     const styled = (el) => el.ownerDocument.defaultView.getComputedStyle(el);
     const above = (el) => el.assignedSlot ?? el.parentElement ?? el.getRootNode().host ?? null;
-    const secret = (name) => /value|checked|selected|nonce|srcdoc|^on/i.test(name);
+    const secret = (name) => /value|checked|selected|nonce|srcdoc|^on|passw|pwd|passcode|passphrase|secret|token|credential|api-?key|auth|csrf|xsrf|session|otp|cvv|cvc|card-?n|iban|ssn/i.test(name);
     const wide = () => visualViewport.width * visualViewport.scale;
     const tall = () => visualViewport.height * visualViewport.scale;
     const closest = (a, low, high) => Math.max(low, Math.min(a, high));
@@ -27,19 +28,31 @@ async function (args) {
     };
     const corner = (frame) => {
       const [at, s] = [frame.getBoundingClientRect(), styled(frame)];
-      return { x: at.left + frame.clientLeft + parseFloat(s.paddingLeft), y: at.top + frame.clientTop + parseFloat(s.paddingTop) };
+      const [kx, ky] = [at.width / frame.offsetWidth || 1, at.height / frame.offsetHeight || 1];
+      return { x: at.left + (frame.clientLeft + parseFloat(s.paddingLeft)) * kx, y: at.top + (frame.clientTop + parseFloat(s.paddingTop)) * ky, kx, ky };
+    };
+    const bent = (el) => {
+      for (let up = el; up; up = above(up)) {
+        const s = styled(up);
+        if (s.rotate !== "none" || s.perspective !== "none" || s.offsetPath !== "none" || s.zoom !== "1") return true;
+        const m = new DOMMatrixReadOnly(s.transform);
+        if (!m.is2D || m.b || m.c) return true;
+      }
+      return false;
     };
 
     const host = document.createElement("div");
     for (const [k, v] of Object.entries({ all: "initial", display: "block", position: "fixed", inset: "0 auto auto 0", width: "0", height: "0", margin: "0", padding: "0", border: "0", overflow: "visible", background: "none", "z-index": "2147483647" })) host.style.setProperty(k, v, "important");
     host.popover = "manual";
     const root = host.attachShadow({ mode: "closed" });
-    const sheet = new CSSStyleSheet();
-    sheet.replaceSync(`
+    const TONES = `
       * { box-sizing: border-box; margin: 0; font: 13px/20px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
       .all { --card: #1b1d24; --edge: #ffffff24; --text: #eceef4; --dim: #a5a7ad; --soft: #ffffff14; --softer: #ffffff24; --go: #a24e19; --goer: #b85a1f; color: var(--text); color-scheme: dark; }
       .all.light { --card: #ffffff; --edge: #0000001f; --text: #1a1c22; --dim: #5c5f68; --soft: #0000000d; --softer: #0000001a; color-scheme: light; }
-      .all.hush { visibility: hidden; }
+      button:focus-visible, textarea:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+      @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }`;
+    const OUTER = `
+      .all.hush { opacity: 0; }
       .shield { position: fixed; inset: 0; cursor: crosshair; touch-action: pan-x pan-y; }
       .ring, .tag, .pin, .box { position: fixed; left: 0; top: 0; }
       .ring { border: 2px solid var(--ring); border-radius: 4px; pointer-events: none; opacity: 0; transition: opacity 100ms ease-out; }
@@ -50,46 +63,85 @@ async function (args) {
       .pin:hover { filter: brightness(1.15); }
       .pin:active { filter: brightness(0.9); }
       .pin[hidden], .box[hidden], .shield[hidden] { display: none; }
-      .box { width: min(280px, calc(100vw - 16px)); padding: 8px; border: 1px solid var(--edge); border-radius: 12px; background: var(--card); box-shadow: 0 8px 28px #0006; animation: in 120ms ease-out; }
-      textarea { display: block; width: 100%; min-height: 60px; max-height: 136px; padding: 8px; border: 0; border-radius: 7px; background: var(--soft); color: var(--text); caret-color: currentColor; resize: none; outline: none; field-sizing: content; overflow-wrap: anywhere; scrollbar-width: thin; }
+      .box { border: 1px solid var(--edge); border-radius: 12px; background: var(--card); box-shadow: 0 8px 28px #0006; animation: in 120ms ease-out; }
+      @keyframes in { from { opacity: 0; scale: 0.94; } }`;
+    const INNER = `
+      html, body { height: 100%; overflow: hidden; background: var(--card); }
+      .pad { display: flex; flex-direction: column; gap: 8px; max-height: var(--most); padding: 8px; }
+      textarea { display: block; flex: 0 1 auto; width: 100%; min-height: min(60px, max(36px, var(--most) - 52px - var(--said, 0px))); max-height: 136px; padding: 8px; border: 0; border-radius: 7px; background: var(--soft); color: var(--text); caret-color: currentColor; resize: none; outline: none; field-sizing: content; overflow-wrap: anywhere; scrollbar-width: thin; }
       textarea::placeholder { color: var(--dim); opacity: 1; }
-      .row { display: flex; gap: 8px; margin-top: 8px; }
-      .row span { flex: 1; }
+      .full { flex: none; color: var(--dim); font-size: 12px; line-height: 16px; }
+      .row { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+      .drop { margin-right: auto; }
+      .pad:has(.full:not([hidden])) { --said: 24px; }
+      .pad.tight { gap: 4px; padding: 4px; }
+      .pad.tight textarea { min-height: 28px; padding: 4px 8px; }
       .row button { height: 28px; padding: 0 12px; border: 0; border-radius: 7px; background: var(--soft); color: var(--text); cursor: pointer; transition: background 100ms ease-out; }
-      .row button[hidden] { display: none; }
+      [hidden] { display: none !important; }
       .row button:hover { background: var(--softer); }
       .row button.go { background: var(--go); color: #fff; }
       .row button.go:hover { background: var(--goer); }
       .row button:active { filter: brightness(0.9); }
-      .row button:disabled { background: var(--soft); color: var(--dim); cursor: default; filter: none; }
-      button:focus-visible, textarea:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
-      @keyframes in { from { opacity: 0; scale: 0.94; } }
-      @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
-    `);
-    root.adoptedStyleSheets = [sheet];
+      .row button:disabled { background: var(--soft); color: var(--dim); cursor: default; filter: none; }`;
+    const styles = (scope, view, rules) => {
+      const sheet = new view.CSSStyleSheet();
+      sheet.replaceSync(TONES + rules);
+      scope.adoptedStyleSheets = [sheet];
+    };
+    styles(root, globalThis, OUTER);
     const all = make("div", "all");
     const shield = make("div", "shield");
     const ring = make("div", "ring");
     const tag = make("div", "tag");
     const spots = make("div", "spots");
-    const box = make("div", "box");
+    const box = make("iframe", "box");
+    const pad = make("div", "pad");
     const field = make("textarea", "note");
+    const full = make("div", "full");
     const row = make("div", "row");
     const [drop, cancel, go] = [make("button", "drop", "Remove"), make("button", "cancel", "Cancel"), make("button", "go", "Add")];
+    const MOST = 2000;
     field.placeholder = "What should change here?";
-    field.maxLength = 2000;
+    field.maxLength = MOST;
     field.setAttribute("aria-label", "Note on this element");
-    row.append(drop, make("span", ""), cancel, go);
-    box.append(field, row);
-    box.setAttribute("role", "dialog");
-    box.setAttribute("aria-label", "Note");
-    [shield.hidden, box.hidden] = [true, true];
+    full.setAttribute("role", "status");
+    row.append(drop, cancel, go);
+    pad.append(field, full, row);
+    box.title = "Note";
+    [shield.hidden, box.hidden, full.hidden] = [true, true, true];
     all.append(shield, ring, tag, spots, box);
     root.append(all);
 
+    let look = { light: false, ring: "", pin: "" };
+    const paint = () => {
+      for (const el of [all, box.contentDocument?.documentElement]) {
+        if (!el) continue;
+        el.classList.add("all");
+        el.classList.toggle("light", look.light);
+        el.style.setProperty("--ring", look.ring);
+        el.style.setProperty("--pin", look.pin);
+      }
+    };
+    const dress = () => {
+      const doc = box.contentDocument;
+      if (!doc?.body) return false;
+      if (pad.ownerDocument === doc && pad.isConnected) return true;
+      const at = [field.selectionStart, field.selectionEnd];
+      styles(doc, doc.defaultView, INNER);
+      doc.body.replaceChildren(pad);
+      doc.addEventListener("keydown", pressed);
+      paint();
+      if (open) {
+        field.focus({ preventScroll: true });
+        field.setSelectionRange(...at);
+      }
+      return true;
+    };
+    box.addEventListener("load", () => dress() && layout());
+
     const pins = new Map();
     const elements = new Map();
-    let [on, over, at, open, good, typing, due, hushed] = [false, null, null, null, "", false, 0, 0];
+    let [on, over, at, open, due, hushed, fights, holding] = [false, null, null, null, 0, 0, [], false];
 
     const place = (el) => {
       const r = el.getBoundingClientRect();
@@ -110,7 +162,8 @@ async function (args) {
         now = view === globalThis.top ? null : view.frameElement;
         if (now) {
           const c = corner(now);
-          [x, y, l, t, rr, b] = [x + c.x, y + c.y, l + c.x, t + c.y, rr + c.x, b + c.y];
+          [x, y, w, h] = [c.x + x * c.kx, c.y + y * c.ky, w * c.kx, h * c.ky];
+          [l, t, rr, b] = [c.x + l * c.kx, c.y + t * c.ky, c.x + rr * c.kx, c.y + b * c.ky];
         }
       }
       return { x, y, w, h, l, t, r: rr, b, seen: rr > l && b > t };
@@ -118,17 +171,19 @@ async function (args) {
 
     const under = (x, y) => {
       let [scope, el] = [document, null];
+      all.style.pointerEvents = "none";
       for (;;) {
-        const got = scope.elementsFromPoint(x, y).find((e) => e !== host && e.getRootNode() === scope);
-        if (!got) break;
+        const got = scope.elementFromPoint(x, y);
+        if (!got || got === host || got.getRootNode() !== scope) break;
         el = got;
         const doc = inner(el);
         if (el.shadowRoot) scope = el.shadowRoot;
         else if (doc?.body) {
           const c = corner(el);
-          [x, y, scope] = [x - c.x, y - c.y, doc];
+          [x, y, scope] = [(x - c.x) / c.kx, (y - c.y) / c.ky, doc];
         } else break;
       }
+      all.style.pointerEvents = "";
       while (el?.ownerSVGElement) el = el.ownerSVGElement;
       return el;
     };
@@ -163,6 +218,7 @@ async function (args) {
         const step = CSS.escape(up.localName) + (alike.length > 1 ? `:nth-of-type(${alike.indexOf(up) + 1})` : "");
         tail = tail ? `${step} > ${tail}` : step;
         if (sure(tail)) return tail;
+        if (tail.length > 500) return `… > ${tail}`;
       }
       return tail;
     };
@@ -170,15 +226,14 @@ async function (args) {
       const steps = [];
       for (let now = el; now; ) {
         const scope = now.getRootNode();
-        const css_ = css(now, scope);
         const [from, out] = scope.host ? ["shadow", scope.host] : scope !== document ? ["frame", scope.defaultView?.frameElement] : ["", null];
-        steps.unshift({ from, css: css_ });
+        steps.unshift({ from, css: css(now, scope) });
         now = out;
       }
-      return steps;
+      return steps.slice(-12);
     };
 
-    const FIELDS = "input,select,textarea,[contenteditable],[role=textbox]";
+    const FIELDS = "input,select,textarea,[contenteditable],[role=textbox],[role=combobox],[role=searchbox],[role=spinbutton]";
     const typed = (el) => el.isContentEditable || !!el.closest(FIELDS);
     const words = (el) => {
       if (typed(el)) return "";
@@ -210,40 +265,55 @@ async function (args) {
     const title = (el) => `${el.localName}${el.getAttribute("id") ? `#${el.getAttribute("id")}` : ""}${[...el.classList].slice(0, 3).map((c) => `.${c}`).join("")}`;
 
     const holds = (el) => {
-      if (inner(el) === null && /^i?frame$/.test(el.localName)) return true;
-      if (el.localName.includes("-") && !el.shadowRoot && !el.childElementCount) return true;
-      if (el.localName === "input") return !/^(button|submit|reset|image|hidden)$/.test(el.type) && (/^(checkbox|radio|range|color)$/.test(el.type) || el.value !== "" || el.matches(":autofill"));
+      if (/^(i?frame|object|embed|fencedframe)$/.test(el.localName)) return !inner(el);
+      if (el.localName === "input") return !/^(button|submit|reset|image|hidden)$/.test(el.type) && (/^(checkbox|radio|range|color)$/.test(el.type) || el.value !== "" || el.validity.badInput || el.matches(":autofill"));
       if (el.localName === "select" || el.localName === "textarea") return el.value !== "";
-      return (el.isContentEditable || el.getAttribute("role") === "textbox") && squash(el.textContent) !== "";
+      return (el.isContentEditable || /^(textbox|combobox|searchbox|spinbutton)$/.test(el.getAttribute("role"))) && squash(el.textContent) !== "";
     };
     const bare = (scope, area) => {
+      const meets = (el) => {
+        const p = place(el);
+        return !area || (p.w > 0 && p.h > 0 && p.x < area.x + area.w && p.x + p.w > area.x && p.y < area.y + area.h && p.y + p.h > area.y);
+      };
       for (const el of scope.querySelectorAll("*")) {
-        if (holds(el)) {
-          const p = place(el);
-          if (p.l < area.x + area.w && p.r > area.x && p.t < area.y + area.h && p.b > area.y) return false;
-        }
+        if (holds(el) && meets(el)) return false;
         if (el.shadowRoot && !bare(el.shadowRoot, area)) return false;
         const doc = inner(el);
-        if (doc && !bare(doc, area)) return false;
+        if (doc && (!area || meets(el)) && !bare(doc, area && !bent(el) ? area : null)) return false;
       }
       return true;
     };
     const area = (el) => {
-      const p = place(el);
-      if (!p.seen) return null;
+      const [p, v] = [place(el), visualViewport];
+      for (let up = el.ownerDocument.defaultView.frameElement; up; up = up.ownerDocument.defaultView.frameElement) if (bent(up)) return null;
       for (const pad of [8, 0]) {
-        const [x, y] = [Math.max(0, p.l - pad), Math.max(0, p.t - pad)];
-        const a = { x, y, w: Math.min(innerWidth, p.r + pad) - x, h: Math.min(innerHeight, p.b + pad) - y };
-        if (bare(document, a)) return a;
+        const [x, y] = [Math.max(v.offsetLeft, p.l - pad), Math.max(v.offsetTop, p.t - pad)];
+        const a = { x, y, w: Math.min(v.offsetLeft + v.width, p.r + pad) - x, h: Math.min(v.offsetTop + v.height, p.b + pad) - y };
+        if (p.seen && a.w > 0 && a.h > 0 && bare(document, a)) return a;
       }
       return null;
+    };
+    const KINDS = ["input", "select", "textarea", "iframe", "object", "embed", "contenteditable"];
+    const census = () => {
+      const found = KINDS.map(() => 0);
+      const has = (s, i) => s.toLowerCase().includes(i < 6 ? `<${KINDS[i]}>` : KINDS[i]);
+      const count = (top) => {
+        const walk = document.createTreeWalker(top, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT | NodeFilter.SHOW_CDATA_SECTION | NodeFilter.SHOW_COMMENT);
+        for (let n = top.nodeType === 1 ? top : walk.nextNode(); n; n = walk.nextNode()) {
+          const tests = n.nodeType === 1 ? [...n.attributes].flatMap((a) => [a.localName, a.value]) : [n.data];
+          KINDS.forEach((k, i) => (found[i] += n.localName === k || tests.some((s) => has(s, i)) ? 1 : 0));
+          for (const more of [n === host ? root : n.shadowRoot, inner(n)?.documentElement]) if (more) count(more);
+        }
+      };
+      count(document.documentElement);
+      return KINDS.map((k, i) => [i < 6 ? `<${k}>` : k, found[i]]);
     };
     const about = (el) => {
       const [p, s, steps] = [place(el), styled(el), trail(el)];
       return {
-        steps, tag: el.localName, role: el.getAttribute("role") || ROLES[el.localName] || "", eid: el.getAttribute("id") ?? "", classes: [...el.classList].join(" "),
-        name: title(el), text: words(el), html: html(el), at: [p.x, p.y, p.w, p.h, innerWidth, innerHeight].map(Math.round),
-        look: LOOK.map((k) => [k, s.getPropertyValue(k)]),
+        steps, tag: short(el.localName, 40), role: short(el.getAttribute("role") || ROLES[el.localName], 40), eid: short(el.getAttribute("id"), 80), classes: short(el.getAttribute("class"), 200),
+        name: short(title(el), 80), text: words(el), html: html(el), at: [p.x, p.y, p.w, p.h, innerWidth, innerHeight].map(Math.round),
+        look: LOOK.map((k) => [k, short(s.getPropertyValue(k), 60)]),
       };
     };
 
@@ -263,11 +333,13 @@ async function (args) {
       put(tag, closest(p.l, 8, Math.max(8, wide() - tag.offsetWidth - 8)), top);
     };
     const layout = () => {
+      cancelAnimationFrame(due);
       due = 0;
+      keep();
       const taken = [];
       for (const pin of pins.values()) {
         if (!pin.el.isConnected) {
-          const next = pin.steps.length === 1 ? document.querySelectorAll(pin.steps[0].css) : [];
+          const next = pin.css ? document.querySelectorAll(pin.css) : [];
           if (next.length === 1) watch((pin.el = next[0]));
         }
         const p = pin.el.isConnected && pin.el.ownerDocument.defaultView && pin.el.checkVisibility() ? place(pin.el) : null;
@@ -280,16 +352,23 @@ async function (args) {
         taken.push([x, y]);
         put(pin.dot, x, y);
       }
-      if (open) {
+      if (open && dress()) {
         outline(open.el, false);
         const p = open.el.isConnected && open.el.ownerDocument.defaultView ? place(open.el) : null;
-        const [w, h] = [box.offsetWidth, box.offsetHeight];
+        const v = visualViewport;
+        const [left, top, right, low] = [v.offsetLeft + 8, v.offsetTop + 8, v.offsetLeft + v.width - 8, v.offsetTop + v.height - 8];
+        const w = Math.max(96, Math.min(280, right - left));
+        box.style.width = `${w}px`;
+        pad.classList.toggle("tight", low - top < 116);
+        pad.style.setProperty("--most", `${Math.max(88, low - top - 2)}px`);
+        const h = pad.offsetHeight + 2;
+        box.style.height = `${h}px`;
         if (p?.w || p?.h) {
-          const low = p.b + (p.t < 34 ? 38 : 8);
-          open.spot = [p.l, low + h <= tall() - 8 ? low : p.t - 40 - h >= 8 ? p.t - 40 - h : tall() - h - 8];
+          const under = p.b + (p.t < 34 ? 38 : 8);
+          open.spot = [p.l, under + h <= low ? under : p.t - 40 - h >= top ? p.t - 40 - h : low - h];
         }
         const [x, y] = open.spot ?? [8, 8];
-        put(box, closest(x, 8, Math.max(8, wide() - w - 8)), closest(y, 8, Math.max(8, tall() - h - 8)));
+        put(box, closest(x, left, Math.max(left, right - w)), closest(y, top, Math.max(top, low - h)));
       } else outline(on ? over : null, false);
     };
     const soon = () => (due ||= requestAnimationFrame(layout));
@@ -297,6 +376,7 @@ async function (args) {
     const sizes = new ResizeObserver(soon);
     const changes = new MutationObserver(soon);
     const seen = new Set();
+    const MOVES = ["scroll", "resize", "transitionend", "animationend", "load"];
     const watch = (el) => {
       sizes.observe(el);
       for (let view = el.ownerDocument.defaultView; view; view = view === globalThis.top ? null : view.parent) {
@@ -304,44 +384,102 @@ async function (args) {
         seen.add(view.document);
         sizes.observe(view.document.documentElement);
         changes.observe(view.document, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "open"] });
-        for (const k of ["scroll", "resize", "transitionend", "animationend", "load"]) view.addEventListener(k, soon, { capture: true, passive: true });
+        for (const k of MOVES) view.addEventListener(k, soon, { capture: true, passive: true });
       }
     };
     const rest = () => {
       if (on || open || pins.size) return;
       sizes.disconnect();
       changes.disconnect();
-      for (const doc of seen) for (const k of ["scroll", "resize", "transitionend", "animationend", "load"]) doc.defaultView?.removeEventListener(k, soon, { capture: true });
+      for (const doc of seen) for (const k of MOVES) doc.defaultView?.removeEventListener(k, soon, { capture: true });
       seen.clear();
       removeEventListener("keydown", keys, true);
+      document.removeEventListener("toggle", topped, true);
+      removeEventListener("focusin", strayed, true);
+      visualViewport.removeEventListener("scroll", soon);
+      visualViewport.removeEventListener("resize", soon);
       cancelAnimationFrame(due);
       due = 0;
       host.remove();
     };
+    const hold = () => {
+      if (open && !holding && document.activeElement !== host) {
+        holding = true;
+        field.focus({ preventScroll: true });
+        holding = false;
+      }
+    };
+    const strayed = () => {
+      hold();
+      soon();
+    };
+    const covered = () => on && innerWidth > 0 && innerHeight > 0 && document.elementFromPoint(innerWidth / 2, innerHeight / 2) !== host;
+    const modals = (scope) => [...scope.querySelectorAll("*")].flatMap((el) => [...(el.matches(":modal") ? [el] : []), ...(el.shadowRoot ? modals(el.shadowRoot) : [])]);
     const raise = () => {
-      const modal = [...document.querySelectorAll(":modal")].pop() ?? document.documentElement;
-      if (host.parentNode !== modal) modal.append(host);
-      if (host.matches(":popover-open")) host.hidePopover();
-      host.showPopover();
+      const over = document.querySelector(":modal") || covered() ? modals(document).reverse() : [];
+      for (const to of [...over, document.documentElement]) {
+        if (host.parentNode !== to) to.append(host);
+        if (host.matches(":popover-open")) host.hidePopover();
+        host.showPopover();
+        if (!covered()) break;
+      }
+      if (open && dress()) hold();
       addEventListener("keydown", keys, true);
+      document.addEventListener("toggle", topped, true);
+      addEventListener("focusin", strayed, true);
+      visualViewport.addEventListener("scroll", soon);
+      visualViewport.addEventListener("resize", soon);
       watch(document.documentElement);
     };
+    const keep = () => {
+      if (!on && !open && !pins.size) return;
+      const top = host.isConnected && host.matches(":popover-open") && host.checkVisibility();
+      const lost = open && document.activeElement !== host;
+      if (top && !lost && !covered() && (on || !document.querySelector(":modal") || host.parentNode.matches(":modal"))) return;
+      const now = performance.now();
+      fights = [...fights.filter((t) => now - t < 2000), now];
+      if (fights.length < 20) raise();
+      if (fights.length >= 20 || covered()) {
+        if (open && field.value.trim()) save(false);
+        shut();
+        leave();
+      }
+    };
+    const topped = (e) => {
+      if (e.target !== host && e.newState === "open" && (on || open)) {
+        raise();
+        keep();
+      }
+    };
 
+    const half = () => {
+      const [note, pin] = [field.value.trim(), open?.pin];
+      const kept = !open || !note || note === pin?.note ? null : pin ? { op: "edit", id: pin.id, note } : { op: "add", id: open.id, note, ...open.about };
+      if (kept || open?.told) say("half", { half: kept });
+      if (open) open.told = !!kept;
+    };
     const shut = () => {
       if (!open) return;
-      [open, box.hidden, field.value, good] = [null, true, "", ""];
+      if (open.told) say("half", { half: null });
+      [open, box.hidden, field.value, full.hidden] = [null, true, "", true];
       over = null;
       rest();
       soon();
     };
-    const ready = () => (go.disabled = !good.trim());
+    const ready = () => (go.disabled = !field.value.trim());
+    const fresh = () => Array.from(crypto.getRandomValues(new Uint32Array(3)), (n) => n.toString(36)).join("");
     const show = (el, pin) => {
-      open = { el, pin, about: pin ? null : about(el) };
-      [drop.hidden, go.textContent, field.value, good] = [!pin, pin ? "Save" : "Add", pin?.note ?? "", pin?.note ?? ""];
+      open = { el, pin, id: fresh(), about: pin ? null : about(el), told: false };
+      [drop.hidden, go.textContent, field.value, full.hidden] = [!pin, pin ? "Save" : "Add", pin?.note ?? "", true];
       box.hidden = false;
       raise();
       ready();
       layout();
+      if (!open) return;
+      if (!dress()) {
+        shut();
+        return leave("This page does not allow notes on it");
+      }
       field.focus({ preventScroll: true });
       field.setSelectionRange(field.value.length, field.value.length);
     };
@@ -349,9 +487,10 @@ async function (args) {
       clearTimeout(hushed);
       all.classList.remove("hush");
     };
-    const save = async () => {
-      const [note, now] = [good.trim(), open];
+    const save = async (seen = true) => {
+      const [note, now] = [field.value.trim(), open];
       if (!note || !now) return;
+      now.told = false;
       if (now.pin) {
         now.pin.note = note;
         now.pin.dot.setAttribute("aria-label", `Note ${now.pin.n}: ${note}`);
@@ -359,17 +498,17 @@ async function (args) {
         say("edit", { id: now.pin.id, note });
         return shut();
       }
-      const id = Array.from(crypto.getRandomValues(new Uint32Array(3)), (n) => n.toString(36)).join("");
+      const id = now.id;
       const alive = now.el.isConnected && !!now.el.ownerDocument.defaultView;
       const told = alive ? about(now.el) : now.about;
-      const pin = { id, el: now.el, note, n: 0, known: false, steps: told.steps, dot: make("button", "pin") };
+      const pin = { id, el: now.el, note, n: 0, known: false, css: told.steps.length === 1 && !told.steps[0].css.startsWith("…") ? told.steps[0].css : "", dot: make("button", "pin") };
       pin.dot.hidden = true;
       pin.dot.addEventListener("click", (e) => e.isTrusted && !busy() && show(pin.el, pin));
       pins.set(id, pin);
       elements.set(id, pin);
       spots.append(pin.dot);
       if (alive) watch(now.el);
-      const shot = alive ? area(now.el) : null;
+      const shot = alive && seen ? area(now.el) : null;
       shut();
       if (shot) {
         all.classList.add("hush");
@@ -377,15 +516,15 @@ async function (args) {
         pin.shot = place(now.el);
         await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
       }
-      say("add", { id, note, ...told, shot, view: innerWidth });
+      say("add", { id, note, ...told, shot: shot && { ...shot, x: shot.x - visualViewport.offsetLeft, y: shot.y - visualViewport.offsetTop }, view: innerWidth / visualViewport.scale });
     };
     const busy = () => {
-      if (!open || good.trim() === (open.pin?.note ?? "")) return false;
+      if (!open || field.value.trim() === (open.pin?.note ?? "")) return false;
       field.focus({ preventScroll: true });
       return true;
     };
-    const leave = () => {
-      say("off");
+    const leave = (why) => {
+      say("off", { why });
       turn(false);
     };
     const turn = (to) => {
@@ -398,6 +537,7 @@ async function (args) {
     function keys(e) {
       if (!e.isTrusted || e.composedPath().includes(host)) return;
       if (e.key === "Escape" && (on || open)) open ? shut() : leave();
+      else if (open) field.focus({ preventScroll: true });
       else if (!on || !["Enter", " "].includes(e.key)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -450,25 +590,30 @@ async function (args) {
     for (const k of ["mousedown", "contextmenu", "dblclick", "auxclick", "dragstart"]) shield.addEventListener(k, (e) => e.preventDefault());
     spots.addEventListener("mousedown", (e) => e.preventDefault());
 
-    field.addEventListener("beforeinput", (e) => (typing = e.isTrusted));
+    field.addEventListener("paste", (e) => {
+      const text = e.clipboardData?.getData("text/plain").replace(/\r\n?/g, "\n") ?? "";
+      const cut = field.value.length - (field.selectionEnd - field.selectionStart) + text.length > MOST;
+      full.textContent = cut ? "The paste was cut: a note holds 2,000 characters" : "";
+    });
     field.addEventListener("input", () => {
-      if (typing) good = field.value;
-      else field.value = good;
-      typing = false;
+      if (field.value.length < MOST) full.textContent = "";
+      else full.textContent ||= "A note holds 2,000 characters";
+      full.hidden = !full.textContent;
       ready();
+      half();
       layout();
     });
-    box.addEventListener("keydown", (e) => {
+    function pressed(e) {
       if (!e.isTrusted || e.isComposing) return;
       if (e.key === "Escape") shut();
       else if (e.key === "Enter" && !e.shiftKey && e.target === field) save();
       else if (e.key === "Tab") {
         const stops = [field, drop, cancel, go].filter((b) => !b.hidden && !b.disabled);
-        const next = stops.indexOf(root.activeElement) + (e.shiftKey ? -1 : 1);
+        const next = stops.indexOf(pad.ownerDocument.activeElement) + (e.shiftKey ? -1 : 1);
         stops[(next + stops.length) % stops.length].focus();
       } else return;
       e.preventDefault();
-    });
+    }
     go.addEventListener("click", (e) => e.isTrusted && save());
     cancel.addEventListener("click", (e) => e.isTrusted && shut());
     drop.addEventListener("click", (e) => {
@@ -488,9 +633,8 @@ async function (args) {
       return !!was && !!now && ["x", "y", "w", "h"].every((k) => Math.abs(was[k] - now[k]) < 1);
     };
     const update = (to) => {
-      all.classList.toggle("light", to.light);
-      all.style.setProperty("--ring", to.ring);
-      all.style.setProperty("--pin", to.pin);
+      look = to;
+      paint();
       const listed = new Map(to.pins.map((p) => [p.id, p]));
       for (const [id, pin] of pins) {
         if (listed.has(id) || !pin.known) continue;
@@ -515,11 +659,11 @@ async function (args) {
       rest();
       soon();
     };
-    return { update, same, on: () => on };
+    return { update, same, census, on: () => on };
   };
 
   nova.markup ??= start();
-  if (args.done) return { same: nova.markup.same(args.done) };
+  if (args.done) return { same: nova.markup.same(args.done), census: nova.markup.census() };
   nova.markup.update(args);
   return {};
 }
