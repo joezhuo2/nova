@@ -19,6 +19,7 @@ pub struct Nest {
     pub groups: Vec<(PathBuf, Vec<Old>)>,
     pub kin: Vec<Old>,
     pub under: HashMap<String, Seat>,
+    pub away: HashSet<String>,
     homes: HashMap<String, PathBuf>,
     hosts: HashSet<String>,
 }
@@ -93,7 +94,7 @@ fn roots(store: &Store) -> impl Iterator<Item = &Agent> {
 
 pub fn sign(store: &Store, olds: &[Old], config: &Config) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
-    (olds.as_ptr() as usize, olds.len(), &config.folder, &config.recent).hash(&mut h);
+    (olds.as_ptr() as usize, olds.len(), &config.folder, &config.recent, &config.archived_folders).hash(&mut h);
     config.projects.iter().for_each(|p| (&p.folder, &p.folders).hash(&mut h));
     roots(store).for_each(|a| (&a.id, a.home.as_os_str(), &a.made_by, a.scripted, a.source == Source::Spawned, store.called.get(&a.id)).hash(&mut h));
     h.finish()
@@ -186,6 +187,10 @@ pub fn nest(store: &Store, olds: &[Old], config: &Config, made: &HashMap<String,
             out.homes.insert(id.to_string(), to.clone());
         }
     }
+    let put = |(id, o): &(&&str, &One)| config.put_away(o.home) || out.homes.get(**id).is_some_and(|f| config.put_away(f));
+    out.away = all.iter().filter(put).map(|(id, _)| id.to_string()).collect();
+    let guests: Vec<String> = out.under.iter().filter(|(_, s)| out.away.contains(&s.parent)).map(|(id, _)| id.clone()).collect();
+    out.away.extend(guests);
     out
 }
 

@@ -94,8 +94,12 @@ rows stay, and so does the thinking orb.
   session started in a worktree is listed under the main repository's folder.
   Its tooltip shows the folder it works in now. Drag a folder's row up or down to
   reorder the folders (the order is saved), or right-click it for **New chat
-  here**, **Open the folder**, **Copy its path**, **Fold it**, **Move up** and
-  **Move down**. Each folder lists its 5 newest main
+  here**, **Open the folder**, **Copy its path**, **Fold it**, **Move up**,
+  **Move down** and **Archive**. **Archive**, also a button on a folder's row
+  while you rest on it, hides the folder, its subfolders and all their
+  sessions and strands. Only a session that failed or needs permission still
+  shows. The eye button shows archived folders, dimmed, with **Unarchive**, and
+  a new chat in the folder or below it brings the whole folder back. Each folder lists its 5 newest main
   chats, then **Show N more**. The list holds every saved session, not only
   the ones in the scene: **Finished strands fade after** and **Most strands in
   scene** do not apply to it. A session that is no longer in the scene shows
@@ -135,7 +139,7 @@ rows stay, and so does the thinking orb.
   replaces the chat there. Drag an open pane by its title to move it the same way;
   dropped on the middle of another pane, the two trade places. Drag the `+` of a
   folder row the same way for an empty new-chat pane beside the open chats: the
-  message box and the bar's folder, model, effort and mode apply to it while it is
+  bar's folder, model, effort and mode apply to it while it is
   the pane in use, and sending turns it into the chat in the same place. `Esc` or
   its cross removes it. There is one such pane at a time; a second drop moves it.
   While you drag, an empty outline of a card shows the
@@ -156,7 +160,9 @@ rows stay, and so does the thinking orb.
   its bottom edge. Click a pane to use it; with several open, it has a
   blue outline.
 - **New chat**: the prompt takes the whole main area, in the middle under
-  "What are we building?". Open panes are hidden while it is up and come back
+  a short greeting that changes from one new chat to the next. An empty
+  new-chat pane beside open chats has its own message box and microphone in
+  the pane, not in the bar. Open panes are hidden while it is up and come back
   when it closes or the chat starts. With no chat open it is always there.
 - **Bar**: one outlined pill, centred in the space between the session list
   and the right column.
@@ -443,7 +449,8 @@ rows stay, and so does the thinking orb.
 - `Alt+Shift+V` starts voice chat with the open chat: Nova sends what you say
   when you pause, reads the reply aloud without its code blocks, then listens
   again. What the microphone hears while the agent works or Nova speaks is
-  thrown away.
+  thrown away. Settings > General > **Voice** sets the microphone, the pause and
+  the voice that reads.
   `Esc`, `Alt+Shift+V` or `Alt+V` ends it.
 - `/cloud PROMPT`, the **Cloud session** tab of the **Manage** card or `Alt+K` sends a
   prompt to a new cloud session on claude.ai/code. It shows in the session
@@ -824,7 +831,7 @@ rows stay, and so does the thinking orb.
 - The bar's `☰` menu keeps most cards in three groups, each one card with its
   tabs on the left like Settings. **Library** has Artifacts, Skills, Plugins
   and Connectors. **Setup** has Permission rules, Claude Code settings,
-  Installation and Import previous sessions. **Manage** has Memory, Background
+  Installation, Import previous sessions and Devices. **Manage** has Memory, Background
   tasks, Scheduled prompts, Cloud session, Projects and Workflows. A row opens
   its group on the tab you used last; hotkeys, slash commands, `Ctrl+K` and
   pins open their tab directly. What you typed in a tab stays while you look at
@@ -1017,6 +1024,12 @@ rows stay, and so does the thinking orb.
   - **Keep the PC awake while agents work** stops the computer from going to
     sleep for as long as an agent is working; the screen can still turn off.
     macOS runs `caffeinate` for it and Linux `systemd-inhibit`.
+  - **Voice** (Windows only), for dictation and voice chat. **Microphone** is
+    the system default or one you pick; if that one is not connected, Nova says
+    so and listens to the default. **Pause that ends a phrase** (0.5 to 3
+    seconds, 0.8 at first) is also when voice chat sends what you said.
+    **Reading voice**, **Reading speed** and **Reading volume** set how replies
+    are read aloud, and **Try the voice** plays a sentence with them.
 - **Notifications**, the last section:
   - **Notifications** is the switch for every toast and taskbar flash, with one
     switch for each kind under it (see [Alerts](#alerts)). All are on by
@@ -1105,6 +1118,17 @@ rows stay, and so does the thinking orb.
   sign-in and sign-out wait for it. **Download** says whether it opened a
   console or a page; the row shows the new version by itself once the CLI is
   found. **Check again** looks all of them up again.
+- **Devices**, a tab of the **Setup** card, lists this computer, the SSH and WSL
+  machines you added under **Remotes**, your phones and tablets, and your
+  simulators and emulators, and says which are on. Click one for its details,
+  as far as it can tell: system, processor, memory, free disk, graphics,
+  battery, how long it has been up and its Claude version. Nova looks when you
+  open the tab and when you click the refresh button. It never asks for a
+  password there: a machine that needs one says so. A stopped WSL distro stays
+  stopped until you click **Check**. Android phones and emulators show through
+  `adb` when it is installed, with USB debugging on; without it Windows names
+  only the phones connected by USB. iPhones, iPads and iOS simulators show on a
+  Mac with Xcode.
 - **Memory**, a tab of the **Manage** card, also opened by `/memory`, lists every
   memory file the CLI loads, grouped by level with a line on when each loads:
   the organization's `CLAUDE.md` (read-only), your `~/.claude/CLAUDE.md` and

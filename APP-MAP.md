@@ -60,7 +60,7 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 | C | Session list as a card down the left edge, from the caption strip to the bottom of the window: folder groups with names in semibold and the chats indented under them (drag a folder row to reorder, right-click it for New chat here, Open the folder, Copy its path, Fold, Move up and Move down), 5 chats each then "Show N more", subagents folded into "Show N subagents", a `+` at the right end of each folder row for a new chat in that folder. Every saved session is listed: one that is not in the scene is a row with its age that opens on a click, chats that agents started in folders of their own sit under the session that started them in a folded "work · 3 chats" row, those with no known parent share a "Temporary folders" group at the end, and chats in a build folder or a removed `repo-name` worktree sit in the repo's group. The scan starts at launch in either layout and rows come in as each project folder is read, with a "Loading past sessions…" row until the first scan ends | `ui/sessions.rs`, `agents/import.rs` | `Sessions::build` (`docked`, `nested`, `Row::Group` with `add`, `Row::Old`, `Sessions::fresh`, `Sessions::import`; `folds` and `grow` shrink and grow the rows of a folding group, "Show N more" and "Show N subagents"), `fn grouped` (`rest`, `cap`, `order`), `fn reorder`, `Sessions::group_press`, `group_drag`, `group_menu`, `Config::folder_order`, `Row::Folder`, `Sessions::settle`, `ui/nest.rs` (`fn nest` decides which folders are real, which join their repo through `config::owner_of`, and who the parent is, `fn arrange`), `fn rows` (`fold`), `DOCK_ROWS`; `import::every` (`Growing`), `fn kept` |
 | K | Open chats as tiles in a grid of up to 3 columns by 2 rows | `ui/bar.rs` | `fn dock` (cells into `berths`), `fn settle` (which chat sits where), `fn place`, `Berth`, `Panel::dock_t` |
 | K drag | A chat dragged from the list, a folder row's `+`, or an open pane dragged by its title: chip under the cursor and a ghost card, an empty outlined tile, in the slot a dragged chat will take; the open panes slide aside for it | `ui/bar.rs`, `ui/sessions.rs` | `fn dock` (`lay`, `Shell::lift`, `Shell::aimed`, `ghost`, `shift`), `fn moved`, `fn split` (`ghost_at`), `fn zone_at`, `Panel::seat`; `Sessions::drag`, `dropped`, `plus` |
-| K new chat | The empty pane a dropped `+` makes: folder title, cross, greeting when it fits; it becomes the chat on send | `ui/bar.rs` | `FRESH`, `Panel::slotted`, `Panel::spot`; `fn split`, `fn settle`, `fn panel` |
+| K new chat | The empty pane a dropped `+` makes: folder title, cross, greeting when it fits, and its own message box with the microphone; it becomes the chat on send | `ui/bar.rs` | `FRESH`, `Panel::slotted`, `Panel::spot`; `fn split`, `fn settle`, `fn panel` (`own`) |
 | sashes | The gaps beside the session list, between panes and beside the side column drag to resize; a pale line shows in the gap under the cursor | `ui/bar.rs` | `fn dock` (`sashes`, `Shell::sash`, `widths`, `shares`) |
 | K outline | Blue outline on the pane the message box writes to, when more than one is open | `ui/bar.rs` | `fn panel` (`ui.outline`) |
 | K stats | Each pane's stats row, the last row inside the pane; rest on the tool count for a count per tool (`fn tool_table`) | `ui/bar.rs`, `ui/inspect.rs` | `fn panel` (`brow`), `fn stats` |
@@ -68,7 +68,7 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 | M | Right column for the cards that work beside a chat; it reaches the bottom of the window when the bar fits between it and the session list, and ends above the bar otherwise. One card fades into the next in a column that stays | `ui/bar.rs` | `Panel::side`, `fn dock` (`self.column`, `drop`, `swap`) |
 | I | The bar as one outlined pill, centred in the space between the session list and the right column | `ui/bar.rs` | `fn bar` (`ui.outline`, `Shell::span`, `bar_total`) |
 | dialogs | The other cards float over a dimmed window | `ui/bar.rs` | `Shell::build` (the fill before `self.panel`) |
-| greeting | "What are we building?" over the centred prompt, alone in the main area: open panes are hidden while the prompt is up | `ui/bar.rs` | `fn panel` (`greets`, `seen`), `Shell::veil` |
+| greeting | One of a few short greetings over the centred prompt, alone in the main area: open panes are hidden while the prompt is up | `ui/bar.rs` | `GREETINGS`, `Panel::greeting`; `fn panel` (`greets`, `seen`), `Shell::veil` |
 | reading column | Messages keep to 760 px in the middle of a wide pane | `ui/inspect.rs` | `fn history` (`READING`) |
 | layout choice | "Choose a layout" dialog on a new install: two drawn preview tiles and Continue, over everything | `ui/bar.rs`, `config.rs` | `fn welcome`, `Config::first_run` |
 
@@ -135,7 +135,7 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 
 ## 4. Chat card and the other cards (`Shell::panel`)
 
-One `Panel` per open card; `fn panel` draws the shell (header, body, input) and calls a body function per kind. Which body is picked by the flags `settings`, `tasks`, `schedules`, `claude`, `connectors`, `setup`, `remotes`, `memory`, `skills`, `plugins`, `artifacts`, `cloud`, `history`, `doctor`, `notes`, `projects`, `workflows`, `rules` on `struct Panel` (`fn card` tells whether one is set).
+One `Panel` per open card; `fn panel` draws the shell (header, body, input) and calls a body function per kind. Which body is picked by the flags `settings`, `tasks`, `schedules`, `claude`, `connectors`, `setup`, `remotes`, `memory`, `skills`, `plugins`, `artifacts`, `cloud`, `history`, `doctor`, `notes`, `projects`, `workflows`, `rules`, `devices` on `struct Panel` (`fn card` tells whether one is set).
 
 ### 4a. Chat card (aimed at one agent)
 
@@ -235,6 +235,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 | Settings search, full width at the top | Matching rows from every section | `ui/bar.rs` | `fn search_bar`, `fn settings`, `fn setting_words` |
 | Notifications tab (last section, Ctrl+7) | The switch for all notifications, then one per kind (dimmed while the first is off), subagents, agents you did not start, alert sound, full screen and quiet hours | `ui/bar.rs`, `toast.rs`, `config.rs` | `TOGGLES`, `fn alert_row`, `fn alert_kind`; `enum Kind`; `Config::tells` |
 | Terminal shell and Editor for file links (General tab dropdowns) | Shells and editors found on this machine; a file link opens at its line in the picked editor | `ui/bar.rs`, `term.rs`, `ui/editor.rs` | `fn settings`; `fn shells`, `fn chosen` in `term.rs`; `fn editors`, `fn args`, `fn open_at` in `ui/editor.rs` |
+| Voice (General tab) | Microphone, Pause that ends a phrase, Reading voice, Reading speed, Reading volume and Try the voice; Windows only | `ui/voice_rows.rs`, `voice.rs`, `config.rs` | `ROWS`, `Shell::voice_row`, `Shell::voice_menu`; `Setup`, `fn list`, `fn look`; `Config::voice` |
 | Accounts tab actions | Switch account, Change Claude plan (opens the browser) | `ui/bar.rs` | `fn refresh_accounts`, `fn use_account`, `fn plan_page` |
 | Providers tab | Provider on/off, download | `ui/bar.rs` | `fn refresh_providers`, `fn settings` |
 | Local models (Providers tab, after the providers) | One row per local model server (Ollama always, then added ones; ComfyUI and image servers too) with its model count or why it is not there; a click sets its key, × removes it; the last row takes an address | `ui/local_rows.rs`, `local.rs`, `main.rs` | `Shell::local_row`, `Shell::add_server`; `refresh`, `ready`; `fn servers_answered` |
@@ -252,7 +253,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 
 ### 4c. Other cards (More menu)
 
-Library (Artifacts, Skills, Plugins, Connectors), Setup (Permission rules, Claude Code settings, Installation, Import previous sessions) and Manage (Memory, Background tasks, Scheduled prompts, Cloud session, Projects, Workflows) are group cards: tabs with icons on the left like Settings, the tab's card on the right.
+Library (Artifacts, Skills, Plugins, Connectors), Setup (Permission rules, Claude Code settings, Installation, Import previous sessions, Devices) and Manage (Memory, Background tasks, Scheduled prompts, Cloud session, Projects, Workflows) are group cards: tabs with icons on the left like Settings, the tab's card on the right.
 
 | Card | What you see | File | fn/struct |
 |---|---|---|---|
@@ -266,6 +267,7 @@ Library (Artifacts, Skills, Plugins, Connectors), Setup (Permission rules, Claud
 | Scheduled prompts | Timers, soonest first | `ui/bar.rs`, `schedule.rs` | `fn schedules_card` |
 | Connectors (MCP) | Active and Browse pills: servers with their tools and logs; add by hand, known servers, registry search; with "Share MCP servers and skills with every CLI" on, a user server row gets a Share or Take back chip and "in N of M CLIs" | `ui/bar.rs`, `ui/share_row.rs`, `agents/share.rs` | `fn connectors_card`, `fn mcp_logs`, `fn tool_switch`, `Shell::share_mcp` |
 | Installation | CLI check, sign-in, paste token; Claude and Codex plan rows with Change plan; each provider CLI's version row with Update (several run at once; npm ones queue, "Waiting"), whose progress, result and failure show on that provider's own row; Update all row when two or more are out | `ui/bar.rs`, `setup.rs` | `fn setup_card`; logic in `setup.rs` |
+| Devices | This computer, the SSH and WSL remotes, phones, and simulators, each kind under a heading; a row unfolds to its details, a stopped WSL distro has a Check button, and Refresh at the top right looks again | `ui/devices_card.rs`, `devices.rs` | `fn devices_card`, `fn toggle_devices`; `fn start`, `fn wake`, `fn computer`, `fn handhelds`, `fn facts` |
 | Remotes (WSL, SSH) | Hosts, distros, path | `ui/bar.rs`, `remote.rs` | `fn remotes_card`, `fn load_distros` |
 | Memory | Memory files list and editor; with the NOVA.md switch on, each of User and Project starts with a NOVA.md row (Adopt or Create chip, delete), the CLI files it writes indented under it ("from NOVA.md", "changed outside Nova" with a Take and Overwrite line, "not created" with Create) | `ui/memory_card.rs`, `memory.rs`, `instructions.rs` | `Shell::memory_card` (`Line::Fix`, `fn nova_do`), `fn toggle_memory`; `fn scan`; `FILES`, `fn render`, `fn merge`, `fn regenerate`, `fn adopt`, `fn take` |
 | Skills, Plugins (two tabs of Library) | Skills: Skills and Browse (public skills from skills.sh and marketplace plugins, with Install); Plugins: Plugins, Marketplaces, Hooks; with sharing on, a user skill row gets a Share, Replace theirs or Take back chip | `ui/skills_card.rs`, `ui/share_row.rs` | `Shell::skills_card`, `fn browse_list`, `fn skill_search`, `fn toggle_skills`, `fn plugin_job`, `Shell::share_skill` |
@@ -285,7 +287,7 @@ Library (Artifacts, Skills, Plugins, Connectors), Setup (Permission rules, Claud
 | Sessions  N    [sort] [pin] [v]    |  header (drag to move)
 | [search ............] [group][eye] |  group by project, show archived
 |------------------------------------|
-| > folder or project          N     |  group header (when grouped, folds)
+| > folder or project          N     |  group header (folds; hovered, N is [a])
 |  [dot] session title  [*][a][r][x] |  rows (star, archive, rename, delete)
 |     subagent row                   |
 |     > work · 3 chats               |  folder its agents made (folds)
@@ -300,6 +302,7 @@ Library (Artifacts, Skills, Plugins, Connectors), Setup (Permission rules, Claud
 | Which rows show, order, subagent nesting | Filter, sort, urgency | `ui/sessions.rs` | `fn rows`, `fn listed`, `enum Row`, `fn urgency` |
 | Other providers' chats after a restart | Listed again from `chats.json` and `chats/<id>.json` in the app data dir; read-only ones hand off to a new chat | `agents/chats.rs`, `main.rs` | `chats::restore`, `chats::keep`, `chats::forget`, `fn take_restored`, `fn carry_on` |
 | Star, archive, group by project | Starred first, archived hidden (also from the scene), folder headers; saved in `config.toml` | `ui/sessions.rs`, `scene/live.rs` | `fn shelved`, `fn grouped`, `fn group_name`, `Sessions::hidden`; `set_hidden` |
+| Archive a folder | On a hovered folder row in place of its count, and in its right-click menu; takes everything under the folder, and a new chat there brings it back | `ui/sessions.rs`, `ui/nest.rs`, `config.rs` | `fn shelve_folder`, `Sessions::settle`, `Nest::away`; `Config::archived_folders`, `fn put_away`, `fn bring_back` |
 | Group and show-archived toggles | Two icon buttons right of the search field | `ui/sessions.rs` | `Sessions::build` (the `toggles` array) |
 | Multi-select and Delete N bar | Ctrl/Shift click, Ctrl+A, bottom bar that asks once more | `ui/sessions.rs` | `fn pick`, `Sessions::bulk_bar`, `fn confirm_bulk` |
 | Deleting sessions off the UI thread | Recycle Bin, then the notice | `main.rs` | `fn delete`, `fn recycle_session`, `nova_deleted` in `fn pump`; text in `sessions::deleted` |

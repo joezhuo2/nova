@@ -4,7 +4,7 @@ use super::nest::{self, Nest, TEMP, Tree};
 use super::{DIM, Font, HOVER, KEY, LINE, Menu, RED, Rect, SELECTED, Scroll, TEXT, Ui, ROUND, ROUND_CARD, ROW, ROW_HEAD, ROW_LIST, S12, S16, S24, S32, S4, S8};
 use crate::agents::import::{self, Old};
 use crate::agents::search::{self, Found, Hit};
-use crate::agents::{Agent, Status, Store, relay};
+use crate::agents::{Agent, Source, Status, Store, relay};
 use crate::config::Config;
 use accesskit::Role;
 use glam::Vec2;
@@ -13,7 +13,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use winit::keyboard::NamedKey;
 
 const SORTS: [&str; 4] = ["Recent", "Status", "Name", "Folder"];
@@ -86,6 +86,7 @@ pub struct Sessions {
     scanned: Option<f32>,
     loaded: bool,
     pub import: Option<Old>,
+    pub restage: bool,
 }
 
 pub const DOCK_ROWS: usize = 5;
@@ -363,6 +364,7 @@ impl Sessions {
             group_menu: None,
             menu: None,
             import: None,
+            restage: false,
             cards: json!({}),
         }
         .restored(load_cards())
@@ -461,14 +463,14 @@ impl Sessions {
     }
 
     pub fn hidden(&self, config: &Config) -> Vec<String> {
-        if self.show_archived { Vec::new() } else { config.archived.clone() }
+        if self.show_archived { Vec::new() } else { config.archived.iter().chain(&self.nest.1.away).cloned().collect() }
     }
 
     pub fn list<'a>(&self, store: &'a Store, config: &Config) -> Vec<&'a Agent> {
         shelved(listed(store, "", self.sort, SystemTime::now()), &config.starred, &self.hidden(config))
     }
 
-    fn settle(&mut self, store: &Store, config: &Config) {
+    fn settle(&mut self, store: &Store, config: &mut Config, roots: &[PathBuf]) {
         let sign = nest::sign(store, &self.olds, config);
         if self.nest.0 == sign {
             return;
@@ -490,7 +492,17 @@ impl Sessions {
             }
         }
         used.drain(..used.len().saturating_sub(MADE));
-        self.nest = (sign, Arc::new(nest::nest(store, &self.olds, config, &known, &used)));
+        let nest = nest::nest(store, &self.olds, config, &known, &used);
+        self.restage |= nest.away != self.nest.1.away;
+        let live = |a: &&Agent| a.source == Source::External && a.ended.is_none() && !a.scripted && a.made_by.is_none() && crate::agents::acp::provider(&a.model).is_none();
+        for a in store.agents.iter().filter(live).filter(|a| nest.away.contains(&a.id) && !self.nest.1.away.contains(&a.id) && !nest.under.contains_key(&a.id)) {
+            let Some(at) = config.archived_folders.iter().filter(|f| a.home.starts_with(&f.0)).map(|f| UNIX_EPOCH + Duration::from_secs(f.1)).max() else { continue };
+            let born = roots.iter().find_map(|r| crate::agents::export::find_in(r, &a.id)).and_then(|p| p.metadata().ok()?.created().ok());
+            if born.unwrap_or(a.started) > at + Duration::from_secs(1) && config.bring_back(&a.home) {
+                config.save();
+            }
+        }
+        self.nest = (sign, Arc::new(nest));
         if before != (made.clone(), used.clone()) && !crate::config::DEMO.load(std::sync::atomic::Ordering::Relaxed) {
             (self.cards["made"], self.cards["used"]) = (json!(made), json!(used));
             save_cards(&self.cards);
@@ -544,6 +556,9 @@ impl Sessions {
             }
         }
         self.shown = e;
+        if !config.archived_folders.is_empty() || !self.nest.1.away.is_empty() {
+            self.settle(store, config, roots);
+        }
         if e <= 0.0 {
             self.searching = false;
             return None;
@@ -558,7 +573,7 @@ impl Sessions {
         }
         let nested = docked || config.group_sessions;
         if nested {
-            self.settle(store, config);
+            self.settle(store, config, roots);
         }
         let olds = self.nest.1.clone();
         let known: HashSet<&str> = store.agents.iter().map(|a| a.id.as_str()).chain(hidden.iter().map(String::as_str)).collect();
@@ -707,7 +722,7 @@ impl Sessions {
         let group = Rect::new(field.x + field.w + ui.px(S4), field.y, tall, tall);
         let shelf = if docked { group } else { Rect { x: group.x + tall + ui.px(S4), ..group } };
         let put_away: HashSet<&str> = config.archived.iter().map(String::as_str).collect();
-        let archived = store.agents.iter().filter(|a| put_away.contains(a.id.as_str())).count();
+        let archived = store.agents.iter().filter(|a| put_away.contains(a.id.as_str()) && !olds.away.contains(&a.id)).count() + if docked { olds.away.len() } else { store.agents.iter().filter(|a| olds.away.contains(&a.id)).count() };
         let toggles = [
             (group, FOLDER, config.group_sessions || docked, "sessions-group", "Group by project".to_string(), "Group the sessions under their project folders".to_string()),
             (shelf, VIEW, self.show_archived, "sessions-archived", if self.show_archived { format!("Hide archived sessions ({archived})") } else { format!("Show archived sessions ({archived})") }, format!("{} the {} in the list and the scene", if self.show_archived { "Hide" } else { "Show" }, plural(archived, "archived session"))),
@@ -998,6 +1013,10 @@ impl Sessions {
                 }
                 Row::Group(f, n, shut) => {
                     let name = group_name(config, f);
+                    let (real, put) = (f != Path::new(TEMP) && !f.as_os_str().is_empty(), config.put_away(f));
+                    if put {
+                        ui.alpha *= 0.55;
+                    }
                     let w = ui.measure(CHEVRON_RIGHT, small, Font::Icon);
                     ui.text_in(if shut { CHEVRON_RIGHT } else { CHEVRON_DOWN }, Rect { w, ..line }, small, DIM, Font::Icon, Some(view));
                     let count = (ui.count(&format!("sessions:group:{}", f.display()), n as f64).round() as usize).to_string();
@@ -1005,14 +1024,26 @@ impl Sessions {
                     let adds = docked && f != Path::new(TEMP);
                     let add = Rect { x: r.x + r.w - side, w: if adds { side } else { 0.0 }, ..r };
                     let end = if adds { add.x - ui.px(4.0) } else { line.x + line.w };
-                    let title = Rect { x: line.x + ui.px(S24), w: end - line.x - ui.px(S32) - cw, ..line };
+                    let shelve = Rect { x: end - side, w: if hot && real { side } else { 0.0 }, ..r }.intersect(&view);
+                    let title = Rect { x: line.x + ui.px(S24), w: end - line.x - ui.px(S32) - cw.max(shelve.w), ..line };
                     let fitted = ui.fit(&name, small, Font::Strong, title.w);
                     ui.text_in(&fitted, title, small, TEXT, Font::Strong, Some(title.intersect(&view)));
-                    ui.text_in(&count, Rect { x: end - cw, w: cw, ..line }, small, DIM, Font::Text, Some(view));
+                    let shelving = shelve.w > 0.0 && ui.hovered(shelve);
+                    if shelve.w > 0.0 {
+                        let (icon, tip) = if put { (UNARCHIVE, "Unarchive this folder and everything under it") } else { (ARCHIVE, "Archive: hide this folder, everything under it and its strands. A new chat there brings it back") };
+                        let w = ui.measure(icon, small, Font::Icon);
+                        ui.text_in(icon, Rect { x: (shelve.x + (shelve.w - w) * 0.5).round(), ..shelve }, small, if shelving { TEXT } else { DIM }, Font::Icon, Some(view));
+                        ui.hint(shelve, tip);
+                    } else {
+                        ui.text_in(&count, Rect { x: end - cw, w: cw, ..line }, small, DIM, Font::Text, Some(view));
+                    }
                     let adding = adds && ui.hovered(add.intersect(&view));
                     let node = ui.access.len();
                     ui.describe(format!("group:{}", f.display()), Role::Button, format!("{name}, {}. Click to {} it", plural(n, "session"), if shut { "show" } else { "fold" }), shown);
                     ui.access[node].value = Some(if shut { "collapsed" } else { "expanded" }.into());
+                    if shelve.w > 0.0 {
+                        ui.describe(format!("group-archive:{}", f.display()), Role::Button, format!("{} {name}", if put { "Unarchive" } else { "Archive" }), shelve);
+                    }
                     if adds {
                         let w = ui.measure("+", ui.px(17.0), Font::Text);
                         ui.text_in("+", Rect { x: (add.x + (add.w - w) * 0.5).round(), ..add }, ui.px(17.0), if adding { TEXT } else { DIM }, Font::Text, Some(view));
@@ -1024,7 +1055,9 @@ impl Sessions {
                         let at = ui.input.cursor.unwrap_or(Vec2::new(shown.x, shown.y));
                         self.group_menu = Some((f.to_path_buf(), Rect::new(at.x, at.y, 1.0, 1.0), Menu::default()));
                     }
-                    if picked && adding {
+                    if picked && shelving {
+                        shelve_folder(config, f);
+                    } else if picked && adding {
                         (self.press, self.plus) = (ui.input.cursor.map(|c| (FRESH.to_string(), c)), Some(f.to_path_buf()));
                     } else if picked {
                         self.group_press = ui.input.cursor.map(|c| (f.to_path_buf(), c));
@@ -1077,7 +1110,7 @@ impl Sessions {
                 mark(ui, a.status, line, view);
             }
             let (starred, shelved) = (config.starred.contains(&a.id), config.archived.contains(&a.id));
-            if shelved {
+            if shelved || olds.away.contains(&a.id) {
                 ui.alpha *= 0.55;
             }
             let place = if starred { format!("{STAR} {}", folder(a)).trim_end().to_string() } else { folder(a) };
@@ -1227,6 +1260,9 @@ impl Sessions {
             if at.is_some_and(|i| i + 1 < folders.len()) {
                 items.push(("Move down", 5));
             }
+            if real && !f.as_os_str().is_empty() {
+                items.push((if config.put_away(&f) { "Unarchive" } else { "Archive" }, 6));
+            }
             let labels: Vec<String> = items.iter().map(|i| i.0.to_string()).collect();
             match ui.menu(&mut menu, anchor, false, ui.px(170.0), &labels) {
                 Some(i) => {
@@ -1236,6 +1272,7 @@ impl Sessions {
                         (1, _) if !crate::config::DEMO.load(std::sync::atomic::Ordering::Relaxed) => _ = crate::platform::open(&f),
                         (2, _) => Ui::copy(f.display().to_string()),
                         (3, _) => flip_path(&mut self.collapsed, &f),
+                        (6, _) => shelve_folder(config, &f),
                         (4, Some(k)) => config.folder_order = reorder(&folders, &f, Some(folders[k - 1])),
                         (5, Some(k)) => config.folder_order = reorder(&folders, &f, folders.get(k + 2).copied()),
                         _ => {}
@@ -1319,6 +1356,13 @@ fn reorder(folders: &[&Path], moved: &Path, before: Option<&Path>) -> Vec<PathBu
     out
 }
 
+fn shelve_folder(config: &mut Config, folder: &Path) {
+    if !config.bring_back(folder) {
+        config.archive_folder(folder);
+    }
+    config.save();
+}
+
 fn flip_path(list: &mut Vec<PathBuf>, path: &Path) {
     if let Some(i) = list.iter().position(|p| p == path) {
         list.remove(i);
@@ -1371,9 +1415,8 @@ impl BackToTop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::{AgentEvent, Source};
+    use crate::agents::AgentEvent;
     use crate::ui::Key;
-    use std::time::Duration;
 
     #[test]
     fn a_saved_layout_comes_back_and_still_fits_the_window() {
@@ -1853,6 +1896,41 @@ mod tests {
         assert_eq!(all.iter().map(|g| (g.0.as_path(), g.1.len())).collect::<Vec<_>>(), [(Path::new(nova), 2)]);
         let rest: Vec<(&Path, Vec<&Old>)> = all.iter().map(|g| (g.0.as_path(), g.1.iter().collect())).collect();
         assert_eq!(shape(&grouped(&subs(&store), &list, &rest, &Tree::default(), "", &[], &HashSet::new(), None, &[])).iter().filter(|r| r.starts_with('[')).collect::<Vec<_>>(), ["[work/nova] 5", "[work/tickr] 1"]);
+    }
+
+    #[test]
+    fn an_archived_folder_hides_its_chats_and_those_under_it_until_a_new_chat_starts_there() {
+        let store = folders(&[("a", "/work/api"), ("b", "/work/api/docs"), ("c", "/work/api2"), ("d", "/work/api")]);
+        let mut ui = Ui::new();
+        let mut s = Sessions::new(&mut ui);
+        s.open = true;
+        s.olds = Arc::new(vec![old("x", "/work/api"), old("y", "/work/web")]);
+        let mut config = Config { group_sessions: true, ..Config::default() };
+        let mut frame = |s: &mut Sessions, store: &Store, config: &mut Config, at: Option<&str>, pressed: bool| {
+            let centre = at.and_then(|key| ui.access.iter().find(|a| a.key == key)).map(|a| Vec2::new(a.rect.x + a.rect.w * 0.5, a.rect.y + a.rect.h * 0.5));
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.1);
+            (ui.input.cursor, ui.input.pressed) = (centre.or(ui.input.cursor), pressed);
+            s.build(&mut ui, store, &[], config, &[]);
+            ui.access.iter().filter_map(|a| a.key.strip_prefix("session:").map(String::from)).collect::<HashSet<_>>()
+        };
+        let set = |ids: &[&str]| ids.iter().map(|i| i.to_string()).collect::<HashSet<_>>();
+        assert_eq!(frame(&mut s, &store, &mut config, None, false), set(&["a", "b", "c", "d"]));
+        frame(&mut s, &store, &mut config, Some("group:/work/api"), false);
+        frame(&mut s, &store, &mut config, Some("group-archive:/work/api"), true);
+        assert_eq!(config.archived_folders.iter().map(|f| f.0.as_path()).collect::<Vec<_>>(), [Path::new("/work/api")]);
+        assert_eq!(frame(&mut s, &store, &mut config, None, false), set(&["c"]), "not the folder whose name only starts the same");
+        assert!(std::mem::take(&mut s.restage) && s.hidden(&config).into_iter().collect::<HashSet<_>>() == set(&["a", "b", "d", "x"]), "past sessions and strands go too");
+        frame(&mut s, &store, &mut config, Some("sessions-archived"), true);
+        assert_eq!(frame(&mut s, &store, &mut config, None, false).len(), 4, "the eye shows them");
+        frame(&mut s, &store, &mut config, Some("sessions-archived"), true);
+        let mut store = store;
+        store.apply("a", AgentEvent::Status(Status::NeedsPermission));
+        assert_eq!(frame(&mut s, &store, &mut config, None, false), set(&["a", "c"]), "a permission request still shows");
+        config.archived_folders[0].1 -= 60;
+        store.apply("e", AgentEvent::Init { source: Source::External, folder: "/work/api/docs".into(), model: String::new(), mode: "auto".into() });
+        frame(&mut s, &store, &mut config, None, false);
+        assert!(config.archived_folders.is_empty(), "a new chat in a folder under it brings the whole folder back");
+        assert_eq!(frame(&mut s, &store, &mut config, None, false).len(), 5);
     }
 
     #[test]

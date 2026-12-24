@@ -236,7 +236,7 @@ fn askpass_env(target: &str) -> Vec<(String, String)> {
     vec![("SSH_ASKPASS".into(), exe.to_string_lossy().into_owned()), ("SSH_ASKPASS_REQUIRE".into(), "force".into()), ("NOVA_ASKPASS".into(), format!("{port} {token} {target}"))]
 }
 
-fn hidden(cmd: &mut Command) {
+pub fn hidden(cmd: &mut Command) {
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(cmd, 0x0800_0000);
     #[cfg(unix)]
@@ -258,6 +258,16 @@ fn build(ssh: &str, host: &Host, folder: Option<&str>, argv: Option<&[&str]>, en
         }
     };
     hidden(&mut cmd);
+    cmd
+}
+
+pub fn quiet(host: &Host, argv: &[&str]) -> Command {
+    let Remote::Ssh { target, port } = &host.remote else { return build("ssh", host, None, Some(argv), &[]) };
+    if host.password && has_password(target) {
+        return build("ssh", host, None, Some(argv), &[]);
+    }
+    let mut cmd = Command::new("ssh");
+    cmd.args(["-o", "BatchMode=yes"]).args(ssh_args(target, *port, false, false, &format!("sh -lc {}", quote(&script(None, Some(argv), &[])))));
     cmd
 }
 
@@ -675,11 +685,15 @@ pub fn distros(raw: &[u8]) -> Vec<String> {
     String::from_utf16_lossy(&wide).lines().map(|l| l.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}' || c == '\0').to_string()).filter(|d| valid_distro(d)).collect()
 }
 
-pub fn list_distros() -> Vec<String> {
+pub fn wsl(args: &[&str]) -> Command {
     let mut cmd = Command::new("wsl.exe");
-    cmd.args(["-l", "-q"]);
+    cmd.args(args);
     hidden(&mut cmd);
-    cmd.output().map_or_else(|_| Vec::new(), |o| distros(&o.stdout))
+    cmd
+}
+
+pub fn list_distros() -> Vec<String> {
+    wsl(&["-l", "-q"]).output().map_or_else(|_| Vec::new(), |o| distros(&o.stdout))
 }
 
 fn detect(hub: &Hub, folder: &Path) {

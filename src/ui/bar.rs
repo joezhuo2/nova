@@ -36,6 +36,8 @@ mod skills;
 mod help;
 #[path = "import_card.rs"]
 mod import_card;
+#[path = "devices_card.rs"]
+mod devices_card;
 #[path = "projects_card.rs"]
 pub mod projects;
 #[path = "context_card.rs"]
@@ -54,6 +56,8 @@ mod share_row;
 mod local_rows;
 #[path = "remote_rows.rs"]
 mod remote_rows;
+#[path = "voice_rows.rs"]
+mod voice_rows;
 #[path = "handoff_ui.rs"]
 mod handoff_ui;
 #[path = "rules_card.rs"]
@@ -304,6 +308,7 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize
         Some(_) => None,
         None if i == fade_row => Some("Strands"),
         None if i == fade_row + 3 => Some("Terminal and editor"),
+        None if i == fade_row + 5 && !voice_rows::ROWS.is_empty() => Some("Voice"),
         None if i == colors && colors < launch => Some("Strand colours"),
         None if launch == 0 => None,
         None if i == launch => Some("Agents"),
@@ -407,7 +412,7 @@ const GROUPS: [Group; 3] = [
         id: "configure",
         icon: REPAIR,
         name: "Setup",
-        tabs: &[("rules", SHIELD, "Permission rules"), ("claude", CODE, "Claude Code settings"), ("setup", EXPORT, "Installation"), ("import", CHATS, "Import previous sessions")],
+        tabs: &[("rules", SHIELD, "Permission rules"), ("claude", CODE, "Claude Code settings"), ("setup", EXPORT, "Installation"), ("import", CHATS, "Import previous sessions"), ("devices", PHONE, "Devices")],
     },
     Group {
         id: "manage",
@@ -458,6 +463,7 @@ struct SettingRows {
     step_row: usize,
     shell_row: usize,
     editor_row: usize,
+    voice_row: usize,
     rate_row: usize,
     density_row: usize,
     quiet_row: usize,
@@ -670,6 +676,7 @@ pub struct Shell {
     bar_total: f32,
     veil: f32,
     compose: bool,
+    greeted: usize,
     field: Option<(Rect, Rect, f32)>,
     field_h: f32,
     bar_mark: usize,
@@ -704,6 +711,7 @@ pub struct Shell {
     pub replay: Option<String>,
     /// The list of older sessions to import, under the More button, with what the search found so far.
     import: Option<crate::agents::import::Found>,
+    devices: crate::devices::Hub,
     importing: (Vec<crate::agents::import::Old>, usize, bool),
     group_at: [usize; GROUPS.len()],
     turn_to: Option<&'static str>,
@@ -817,6 +825,7 @@ pub struct Shell {
     pub cli_jobs: crate::setup::Clis,
     removing: Option<(String, f32)>,
     config_dir: Option<PathBuf>,
+    sample: Option<crate::voice::Speech>,
     prompted: Arc<Mutex<Option<Result<Option<String>, String>>>>,
     connectors: Arc<Mutex<Connectors>>,
     pub setup: crate::setup::Hub,
@@ -926,6 +935,16 @@ const COLUMN: f32 = 480.0;
 const GRID: [usize; 2] = [3, 2];
 pub(super) const FRESH: &str = "new-chat";
 const SOWN: f32 = 30.0;
+const GREETINGS: [&str; 8] = [
+    "What are we building?",
+    "What's next?",
+    "Where should we start?",
+    "What needs fixing?",
+    "Got an idea?",
+    "What are we shipping today?",
+    "What's on your mind?",
+    "Ready when you are",
+];
 
 #[derive(Clone, Copy)]
 struct Berth {
@@ -988,6 +1007,7 @@ struct Group {
 struct Panel {
     aim: Option<String>,
     slotted: bool,
+    greeting: usize,
     dock_t: f32,
     berth: Option<Berth>,
     seat: Option<Rect>,
@@ -1070,6 +1090,7 @@ struct Panel {
     other: Option<usize>,
     reveal: bool,
     imports: bool,
+    devices: bool,
     workflows: bool,
     rule: Option<usize>,
     rules: bool,
@@ -1127,6 +1148,7 @@ impl Panel {
             (self.claude, "claude"),
             (self.setup, "setup"),
             (self.imports, "import"),
+            (self.devices, "devices"),
             (self.memory, "memory"),
             (self.tasks, "tasks"),
             (self.schedules, "schedules"),
@@ -1585,8 +1607,8 @@ fn item_key(i: usize, colors: usize) -> String {
         None if i == HOTKEYS.len() + 3 + TOGGLES.len() => "step".into(),
         None if i == HOTKEYS.len() + 4 + TOGGLES.len() => "shell".into(),
         None if i == HOTKEYS.len() + 5 + TOGGLES.len() => "file-editor".into(),
-        None if i > HOTKEYS.len() + 5 + TOGGLES.len() + colors => format!("launch:{}", i - HOTKEYS.len() - 6 - TOGGLES.len() - colors),
-        None if i > HOTKEYS.len() + 5 + TOGGLES.len() => format!("color:{}", i - HOTKEYS.len() - 6 - TOGGLES.len()),
+        None if i > HOTKEYS.len() + 5 + TOGGLES.len() + voice_rows::ROWS.len() + colors => format!("launch:{}", i - HOTKEYS.len() - 6 - TOGGLES.len() - voice_rows::ROWS.len() - colors),
+        None if i > HOTKEYS.len() + 5 + TOGGLES.len() + voice_rows::ROWS.len() => format!("color:{}", i - HOTKEYS.len() - 6 - TOGGLES.len() - voice_rows::ROWS.len()),
         None => format!("toggle:{}", i - HOTKEYS.len() - 1),
     }
 }
@@ -2045,6 +2067,7 @@ impl Shell {
             bar_total: 0.0,
             veil: 0.0,
             compose: false,
+            greeted: crate::context::now() as usize,
             field: None,
             field_h: 0.0,
             bar_mark: 0,
@@ -2080,6 +2103,7 @@ impl Shell {
             palette_recent: Vec::new(),
             replay: None,
             import: None,
+            devices: Default::default(),
             importing: (Vec::new(), 0, false),
             group_at: [0; GROUPS.len()],
             turn_to: None,
@@ -2175,6 +2199,7 @@ impl Shell {
             turned: Vec::new(),
             accounts: (false, accounts),
             account_slot: Arc::default(),
+            sample: None,
             clis: (f32::MIN, [false; PROVIDERS.len()]),
             signed: (f32::MIN, Arc::default()),
             versions: (false, Arc::default()),
@@ -2579,7 +2604,7 @@ impl Shell {
         }
         let open: Vec<&str> = self.panels.iter().filter(|p| !p.closing && !p.card()).filter_map(|p| p.spot()).chain((self.sown > 0.0).then_some(FRESH)).collect();
         let cols: Vec<Vec<String>> = self.grid.iter().map(|c| c.iter().filter(|id| open.contains(&id.as_str())).cloned().collect::<Vec<_>>()).filter(|c| !c.is_empty()).collect();
-        if cols.is_empty() || self.pane.is_none() {
+        if cols.is_empty() || self.pane.as_deref().is_none_or(|id| id == FRESH) {
             self.low_h = 0.0;
         }
         if self.shares.len() != cols.len() || self.shares.iter().zip(&cols).any(|(s, c)| s.1.len() != c.len()) {
@@ -2623,7 +2648,7 @@ impl Shell {
         let still = lay(Rect { w: rest, ..area }, &cols, &self.shares).0;
         sashes.extend(between);
         for ((id, cell), (_, goal)) in cells.into_iter().zip(still) {
-            let slot = (self.pane.as_deref() == Some(id.as_str())).then_some(slot);
+            let slot = (id != FRESH && self.pane.as_deref() == Some(id.as_str())).then_some(slot);
             self.berths.insert(id, Berth { cell, slot, rest: goal.w });
         }
         if let Some((id, c)) = held.zip(ui.input.cursor).filter(|_| console) {
@@ -2801,7 +2826,7 @@ impl Shell {
             }
             self.open_prompt(ui, "");
             self.panels.last_mut().expect("the prompt just opened").slotted = true;
-            (self.compose, self.veil) = (true, 0.0);
+            self.veil = 0.0;
         } else if !self.panels.iter().any(|p| !p.closing && p.aim.as_deref() == Some(id.as_str())) {
             self.open_aimed(ui, id);
         }
@@ -2965,7 +2990,8 @@ impl Shell {
     }
 
     pub fn open_prompt(&mut self, ui: &mut Ui, text: &str) {
-        self.focus_on(ui, "", Panel::default());
+        self.greeted += 1;
+        self.focus_on(ui, "", Panel { greeting: self.greeted, ..Panel::default() });
         let Some(p) = self.panels.last_mut().filter(|_| !text.is_empty()) else { return };
         let draft = Draft { text: ui.inputs[p.input].text(), pastes: p.pastes.clone(), images: p.images.clone() };
         if draft.is_empty() || !text.starts_with('/') {
@@ -3145,6 +3171,7 @@ impl Shell {
         } else {
             self.row = None;
             crate::local::refresh();
+            crate::voice::look();
             ui.set_input(self.search_input, "");
             self.focus_on(ui, "", Panel { settings: true, ..Panel::default() });
         }
@@ -4414,7 +4441,7 @@ impl Shell {
         } else {
             ui.motes.clear();
         }
-        action.or_else(|| self.import_chunk())
+        action.or_else(|| std::mem::take(&mut self.sessions.restage).then_some(Action::Hidden)).or_else(|| self.import_chunk())
     }
 
     fn show_file(&mut self, ui: &mut Ui, p: &mut Panel, folder: &Path, key: Option<String>) {
@@ -6431,7 +6458,7 @@ impl Shell {
         vec![
             (format!("{} Session list\tEvery chat Nova knows: search, group, star and archive them · {}", super::sessions::TOGGLE, self.config.key("sessions")), "sessions"),
             group(LIBRARY, "Skills and plugins, connectors, and the documents and pages your agents made"),
-            group(SETUP, &format!("Permission rules, Claude Code settings, installation and older sessions to import · {}", crate::setup::lock(&self.setup).hint())),
+            group(SETUP, &format!("Permission rules, Claude Code settings, installation, older sessions to import and your devices · {}", crate::setup::lock(&self.setup).hint())),
             group(MANAGE, &format!("Memory, background tasks, scheduled prompts, cloud sessions, projects and workflows{running}")),
             (format!("{CHART} Usage history\tTokens by day and by project, and Claude Code's insights report"), "history"),
             (super::RULE.to_string(), ""),
@@ -6451,6 +6478,7 @@ impl Shell {
             "claude" => "Permissions, environment variables and subagents in Claude Code's settings.json".into(),
             "setup" => format!("Setup: install, update and sign in to the Claude CLI · {}", crate::setup::lock(&self.setup).hint()),
             "import" => "Pick older sessions of every provider you have on to bring back into Nova, to read or continue them".into(),
+            "devices" => "Your other computers, phones and simulators: which are on, and what is in them".into(),
             "memory" => "The CLAUDE.md files and auto memory Claude reads at the start of every chat".into(),
             "tasks" => format!("The shells and agents your chats left running, with their output · {} · {}", if tasks > 0 { format!("{tasks} running") } else { "None running".into() }, self.config.key("tasks")),
             "schedules" => format!("Prompts that start a new agent on a timer; add one with /schedule · {}", if self.config.schedules.is_empty() { "None scheduled".into() } else { format!("{} scheduled", self.config.schedules.len()) }),
@@ -6490,6 +6518,7 @@ impl Shell {
             ("projects", _) => self.toggle_projects(ui),
             ("workflows", _) => self.toggle_workflows(ui),
             ("import", _) => self.importing.2 = true,
+            ("devices", _) => self.toggle_devices(ui),
             ("history", _) => self.toggle_history(ui),
             ("notes", _) => self.toggle_notes(ui),
             ("update", _) => return Some(Action::Tray(TrayEvent::Update)),
@@ -6512,6 +6541,7 @@ impl Shell {
     }
 
     fn open_setting(&mut self, ui: &mut Ui, row: usize, name: &str) {
+        crate::voice::look();
         self.focus_on(ui, "", Panel { settings: true, ..Panel::default() });
         ui.set_input(self.search_input, name);
         self.row = Some(row);
@@ -7018,7 +7048,7 @@ impl Shell {
         let marks: Vec<f32> = drawn.iter().map(|s| if sets.len() > 1 && s.0 != "claude" && self.config.usage_letters { ui.px(9.0) } else { 0.0 }).collect();
         let extras = (2 + drawn.len() + update.is_some() as usize + signed_out as usize) as f32 * (gear_w + gap) + marks.iter().sum::<f32>();
         let texts: Vec<f32> = segments.iter().map(|s| ui.measure(&s.1, size, Font::Label)).collect();
-        let seat = self.console() && self.pane.as_ref().is_some_and(|id| self.berths.contains_key(id));
+        let seat = self.console() && self.pane.as_ref().is_some_and(|id| id != FRESH && self.berths.contains_key(id));
         let pane = seat && self.veil < 0.5;
         self.compose &= pane;
         let tail = gear_w + if mute { gap } else { ui.px(38.0) };
@@ -7578,10 +7608,23 @@ impl Shell {
         let outer = Rect::new(rect.x - g, rect.y - g, rect.w + g * 2.0, rect.h - (lower * docked).round() + g * 2.0);
         p.rect = outer;
         let typed = height - above;
-        let (input_y, lx, lw) = match berth.filter(|_| docked > 0.0).map(|b| b.slot.map(|s| field.map_or(s, |f| f.0))) {
+        let (said, big) = (GREETINGS[p.greeting % GREETINGS.len()], ui.px(24.0));
+        let wide = if greets.is_some() || p.slotted { ui.measure(said, big, Font::Title) } else { 0.0 };
+        let own = (p.slotted && berth.is_some()).then(|| {
+            let (greeting, box_w) = ((big * LINE + ui.px(S24)).round(), (rect.w - pad * 2.0).min(ui.px(inspect::READING)));
+            let under = outer.y + head + g;
+            let room = outer.y + outer.h - pad - under - thumbs - typed;
+            let greeting = if room >= greeting && wide <= box_w { greeting } else { 0.0 };
+            let y = under + ((room - greeting) * 0.5).max(0.0).round();
+            (y, Rect::new((rect.x + (rect.w - box_w) * 0.5).round(), y + greeting, box_w, thumbs + typed))
+        });
+        let (input_y, lx, lw) = match own {
+            Some((_, b)) => (rect.y + above + (b.y + thumbs - rect.y - above) * docked, rect.x + pad + (b.x - rect.x) * docked, col + (b.w - pad * 2.0 - col) * docked),
+            None => match berth.filter(|_| docked > 0.0).map(|b| b.slot.map(|s| field.map_or(s, |f| f.0))) {
             Some(Some(s)) => (rect.y + above + (s.y + s.h - typed - rect.y - above) * docked, rect.x + pad + (s.x - rect.x) * docked, col + (s.w - pad * 2.0 - col) * docked),
             Some(None) => (rect.y + above + (ui.size.y + ui.px(80.0) - rect.y - above) * docked, rect.x + pad, col),
             None => (rect.y + above, rect.x + pad, col),
+            },
         };
         let (input_y, lx, lw) = (input_y.round(), lx.round(), lw.round());
         let brow = rect.y + above - thumbs - stats;
@@ -7596,7 +7639,7 @@ impl Shell {
                 (self.low_h, self.field_h) = ((f.h - ui.px(40.0)).max(0.0), thumbs + typed);
             }
         }
-        let in_use = berth.is_some_and(|b| b.slot.is_some()) && docked > 0.0;
+        let in_use = (berth.is_some_and(|b| b.slot.is_some()) || (own.is_some() && self.pane.as_deref() == Some(FRESH))) && docked > 0.0;
         let inset = (w * 0.02 * settle).round();
         let glass = Rect { x: outer.x + inset, w: outer.w - inset * 2.0, ..outer };
         ui.panel(glass, ui.px(ROUND_CARD), if (shared || (p.seated && !p.closing)) && docked > 0.0 { seen / p.open_t.max(1e-3) } else { seen });
@@ -7610,18 +7653,19 @@ impl Shell {
             ui.outline(glass, ui.px(ROUND_CARD), tone);
             ui.outline(Rect::new(glass.x + one, glass.y + one, glass.w - one * 2.0, glass.h - one * 2.0), ui.px(ROUND_CARD) - one, tone);
         }
-        let (said, big) = ("What are we building?", ui.px(24.0));
-        let wide = if greets.is_some() || p.slotted { ui.measure(said, big, Font::Title) } else { 0.0 };
         if greets.is_some() {
             let alpha = std::mem::replace(&mut ui.alpha, p.open_t * ui.flat);
             ui.text(said, Vec2::new((rect.x + (rect.w - wide) * 0.5).round(), rect.y - ui.px(72.0)), big, TEXT, Font::Title, None);
             ui.alpha = alpha;
-        } else if p.slotted && docked > 0.0 && wide <= rect.w - pad * 2.0 && outer.h > head * 4.0 {
-            ui.text(said, Vec2::new((rect.x + (rect.w - wide) * 0.5).round(), (outer.y + (outer.h - big * LINE) * 0.5).round()), big, TEXT, Font::Title, None);
+        } else if let Some((y, b)) = own.filter(|(y, b)| docked > 0.0 && b.y > *y) {
+            ui.text(said, Vec2::new((b.x + (b.w - wide) * 0.5).round(), y), big, TEXT, Font::Title, None);
         }
-        if in_use && field.is_none() {
+        if (in_use && field.is_none()) || (own.is_some() && docked > 0.0) {
             let [r, g, b] = super::RAISED;
-            ui.fill(Rect { y: input_y - thumbs, h: thumbs + typed, ..p.low }, ui.px(ROUND_CARD), [r, g, b, docked * seen]);
+            let low = if own.is_some() { Rect { x: lx - pad, w: lw + pad * 2.0, ..p.low } } else { p.low };
+            let low = Rect { y: input_y - thumbs, h: thumbs + typed, ..low };
+            ui.fill(low, ui.px(ROUND_CARD), [r, g, b, docked * seen]);
+            ui.outline(low, ui.px(ROUND_CARD), veil(super::PILL_EDGE, docked * seen));
         }
 
         let (x, inner_w) = (rect.x + pad, rect.w - pad * 2.0);
@@ -8269,6 +8313,8 @@ impl Shell {
                 self.notes_card(ui, p, area, focused);
             } else if history > 1.0 && p.imports {
                 action = self.imports_card(ui, v.store, p, area, focused).or(action);
+            } else if history > 1.0 && p.devices {
+                self.devices_card(ui, p, area, focused);
             } else if history > 1.0 && p.workflows {
                 self.workflows_card(ui, p, area, focused);
             } else if history > 1.0 && p.rules {
@@ -8799,7 +8845,7 @@ impl Shell {
                         Talk::Thinking(started) if a.busy() => *started = true,
                         Talk::Thinking(true) => {
                             d.hint(self::hint(agent, ""));
-                            *talk = Talk::Speaking(crate::voice::Speech::say(reply(a)));
+                            *talk = Talk::Speaking(crate::voice::Speech::say(reply(a), self.config.voice.clone()));
                         }
                         Talk::Speaking(s) if s.done() => *talk = Talk::Listening,
                         _ => {}
@@ -8831,7 +8877,7 @@ impl Shell {
         let same = self.dictation.as_ref().is_some_and(|d| d.0 == input);
         self.stop_dictation();
         if !same {
-            self.dictation = Some((input, crate::voice::Dictation::start(hint)));
+            self.dictation = Some((input, crate::voice::Dictation::start(hint, self.config.voice.clone())));
         }
     }
 
@@ -8848,7 +8894,7 @@ impl Shell {
         } else if cfg!(unix) {
             (self.notice_ok, self.notice) = (false, Some("Voice chat uses Windows speech, so it is not available on this system".into()));
         } else if let Some(a) = agent {
-            self.dictation = Some((input, crate::voice::Dictation::start(hint(agent, typed))));
+            self.dictation = Some((input, crate::voice::Dictation::start(hint(agent, typed), self.config.voice.clone())));
             self.talk = Some(if a.busy() { Talk::Thinking(true) } else { Talk::Listening });
         } else {
             (self.notice_ok, self.notice) = (false, Some("Voice chat talks with an open chat: send it a first message, then start voice chat".into()));
@@ -9090,7 +9136,8 @@ impl Shell {
         let editor_row = shell_row + 1;
         let toggle_at = |e: TrayEvent| HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == e).unwrap_or(0);
         let [rate_row, density_row, quiet_row, theme_row, zoom_row] = [TrayEvent::FrameRate, TrayEvent::StarDensity, TrayEvent::QuietHours, TrayEvent::Theme, TrayEvent::Zoom].map(toggle_at);
-        let colors = editor_row + 1;
+        let voice_row = editor_row + 1;
+        let colors = voice_row + voice_rows::ROWS.len();
         let color_rows = self.color_rows();
         let launch = colors + color_rows.len();
         let dirs = self.config.add_dirs.len();
@@ -9114,7 +9161,7 @@ impl Shell {
         let general = (HOTKEYS.len() + 1..launch).filter(|i| !bar_rows.contains(i) && !visual.contains(i) && !alerts.contains(i)).collect();
         let providers = (accounts_end..rings_row).chain(servers).chain([rings_row]).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
         let sections = [general, visual, (launch..items).collect(), (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers, alerts];
-        SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
+        SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
     }
 
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
@@ -9122,7 +9169,7 @@ impl Shell {
         let field = Rect { h: ui.px(ROW), ..view };
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
-        let SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
+        let SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
         let mut edited = false;
         if let Some(j) = p.adding.filter(|_| focused) {
             if ui.key(NamedKey::Escape) {
@@ -9415,6 +9462,8 @@ impl Shell {
                         _ => (p.menu, anchored) = (Some((i, anchor, Menu { sel: at, right: true, ..Menu::default() })), true),
                     }
                 }
+            } else if let Some(which) = i.checked_sub(voice_row).filter(|&w| w < voice_rows::ROWS.len()) {
+                self.voice_row(ui, p, which, remote_rows::At { i, label, r, shown, view, busy, picked, anchored: &mut anchored });
             } else if i == rings_row {
                 let at = RINGS.iter().position(|c| c.1 == self.config.usage_rings).unwrap_or(0);
                 if ui.hovered(shown) || busy {
@@ -9888,6 +9937,8 @@ impl Shell {
                     p.menu = Some((c, anchor, menu));
                 }
             }
+        } else if let Some(which) = p.menu.as_ref().and_then(|m| m.0.checked_sub(voice_row)).filter(|&w| w < voice_rows::ROWS.len()) {
+            self.voice_menu(ui, p, which, focused && anchored, view);
         } else if let Some((c, anchor, mut menu)) = p.menu.take() {
             let list: &Choices = if c == step_row { STEP_TEXTS } else if c == shell_row { crate::term::shells() } else if c == editor_row { editor::editors() } else if c == rate_row { &crate::config::FRAME_RATES } else if c == density_row { &crate::config::STAR_DENSITIES } else if c == theme_row { &crate::config::THEMES } else if c == rings_row { RINGS } else { &crate::pr::METHODS };
             let items: Vec<String> = list.iter().map(|c| c.0.to_string()).collect();
@@ -10015,22 +10066,24 @@ impl Shell {
         let dirs = self.config.add_dirs.len();
         let known = self.accounts.1.len();
         let adds = known + ACCOUNT_ADDS.len();
+        let voice = colors - voice_rows::ROWS.len();
         match HOTKEYS.get(i) {
             Some(h) => format!("{}\t{}", h.1, self.config.key(h.0)),
             None if i == HOTKEYS.len() => "Restore default hotkeys".into(),
-            None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::FrameRate => format!("{} {}", RATE_ROW.join("\t"), crate::config::FRAME_RATES.map(|c| c.0).join(" ")),
-            None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::QuietHours => NUMBERS[5].join("\t"),
-            None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::Zoom => format!("{} size scale bigger smaller", NUMBERS[7].join("\t")),
-            None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::Theme => format!("{} {} mode", THEME_ROW.join("\t"), crate::config::THEMES.map(|c| c.0).join(" ")),
-            None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::StarDensity => format!("{} {}", DENSITY_ROW.join("\t"), crate::config::STAR_DENSITIES.map(|c| c.0).join(" ")),
-            None if i < colors - 5 => match TOGGLES[i - HOTKEYS.len() - 1] {
+            None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::FrameRate => format!("{} {}", RATE_ROW.join("\t"), crate::config::FRAME_RATES.map(|c| c.0).join(" ")),
+            None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::QuietHours => NUMBERS[5].join("\t"),
+            None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::Zoom => format!("{} size scale bigger smaller", NUMBERS[7].join("\t")),
+            None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::Theme => format!("{} {} mode", THEME_ROW.join("\t"), crate::config::THEMES.map(|c| c.0).join(" ")),
+            None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::StarDensity => format!("{} {}", DENSITY_ROW.join("\t"), crate::config::STAR_DENSITIES.map(|c| c.0).join(" ")),
+            None if i < voice - 5 => match TOGGLES[i - HOTKEYS.len() - 1] {
                 (name, e) if alert_kind(e) && e != TrayEvent::UsageAlerts => format!("Notifications: {name}"),
                 (name, _) => name.into(),
             },
-            None if i < colors - 3 => NUMBERS[i + 5 - colors].join("\t"),
-            None if i < colors - 2 => format!("{} {}", STEP_ROW.join("\t"), STEP_TEXTS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
-            None if i < colors - 1 => format!("{} {}", SHELL_ROW.join("\t"), crate::term::shells().iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
-            None if i < colors => format!("{} {}", EDITOR_ROW.join("\t"), editor::editors().iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
+            None if i < voice - 3 => NUMBERS[i + 5 - voice].join("\t"),
+            None if i < voice - 2 => format!("{} {}", STEP_ROW.join("\t"), STEP_TEXTS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
+            None if i < voice - 1 => format!("{} {}", SHELL_ROW.join("\t"), crate::term::shells().iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
+            None if i < voice => format!("{} {}", EDITOR_ROW.join("\t"), editor::editors().iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
+            None if i < colors => format!("{} voice dictation", voice_rows::ROWS[i - voice].join("\t")),
             None if i < launch => format!("{} colour", color_rows[i - colors].1),
             None if i < items => match LAUNCH.get(k) {
                 Some(l) => format!("{}\t{}", l.0, l.1),
@@ -12192,7 +12245,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
-        let old = [("Artifacts", "artifacts"), ("Skills", "skills"), ("Plugins", "plugins"), ("Connectors", "connectors"), ("Permission rules", "rules"), ("Claude Code settings", "claude"), ("Installation", "setup"), ("Import previous sessions", "import"), ("Memory", "memory"), ("Background tasks", "tasks"), ("Scheduled prompts", "schedules"), ("Cloud session", "cloud"), ("Projects", "projects"), ("Workflows", "workflows")];
+        let old = [("Artifacts", "artifacts"), ("Skills", "skills"), ("Plugins", "plugins"), ("Connectors", "connectors"), ("Permission rules", "rules"), ("Claude Code settings", "claude"), ("Installation", "setup"), ("Import previous sessions", "import"), ("Devices", "devices"), ("Memory", "memory"), ("Background tasks", "tasks"), ("Scheduled prompts", "schedules"), ("Cloud session", "cloud"), ("Projects", "projects"), ("Workflows", "workflows")];
         for (name, kind) in old {
             frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+K".into())]);
             settle(&mut ui, &mut shell);
@@ -12203,6 +12256,27 @@ mod tests {
             settle(&mut ui, &mut shell);
             assert_eq!(shell.top().kind(), kind);
         }
+    }
+
+    #[test]
+    fn the_devices_tab_unfolds_one_device_and_offers_to_start_a_stopped_one() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        shell.more_run(&mut ui, "devices", None);
+        settle(&mut ui, &mut shell);
+        let has = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
+        assert!(shell.top().devices && has(&ui, "devices-head:0") && has(&ui, "device-check:wsl://Debian/~") && !has(&ui, "device-check:here"));
+        click(&mut ui, &mut shell, "device:here");
+        settle(&mut ui, &mut shell);
+        assert!(ui.access.iter().any(|a| a.key == "device-fact:here:2" && a.label.starts_with("Memory: ")));
+        click(&mut ui, &mut shell, "device:here");
+        settle(&mut ui, &mut shell);
+        assert!(!has(&ui, "device-fact:here:2"));
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        settle(&mut ui, &mut shell);
+        assert!(has(&ui, "device-fact:here:0"), "the keyboard opens it too");
     }
 
     #[test]
@@ -14777,11 +14851,16 @@ mod tests {
         drag(&mut ui, &mut shell, &store, 0.95);
         let empty = |shell: &Shell| shell.panels.iter().filter(|p| p.spot() == Some(FRESH) && !p.closing).count();
         assert_eq!((shell.grid.clone(), empty(&shell)), (vec![vec!["a".to_string()], vec![FRESH.to_string()]], 1));
-        assert!(shell.veil == 0.0 && shell.compose && shell.top().slotted && shell.config.folder.as_deref() == Some(Path::new("/work/api")));
+        assert!(shell.veil == 0.0 && !shell.compose && shell.top().slotted && shell.config.folder.as_deref() == Some(Path::new("/work/api")));
         assert!(ui.access.iter().any(|n| n.key == "new-chat-close") && shell.sessions.grid() == [["a"]], "an empty pane is not kept for the next start");
         drag(&mut ui, &mut shell, &store, 0.05);
         assert_eq!((shell.grid.clone(), empty(&shell)), (vec![vec![FRESH.to_string()], vec!["a".to_string()]], 1), "a second drop moves the one empty pane");
         let cell = shell.berths[FRESH].cell;
+        for key in ["prompt", "send", "dictate"] {
+            let at = ui.access.iter().find(|n| n.key == key).map(|n| n.rect).unwrap();
+            assert!(at.intersect(&cell) == at && at.y + at.h < cell.y + cell.h, "{key} is inside the new pane: {at:?} {cell:?}");
+        }
+        assert!(!ui.access.iter().any(|n| n.key == "compose"), "the bar offers no second box");
         step(&mut ui, &mut shell, &store, vec![Key::Text("build it".into())], None, false, false);
         let sent = step(&mut ui, &mut shell, &store, vec![Key::Named(NamedKey::Enter)], None, false, false);
         assert!(matches!(sent, Some(Action::Launch(p)) if p == "build it"));

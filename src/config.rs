@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use crate::remote::{Host, Remote};
 use crate::schedule::Schedule;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use toml::{Table, Value};
 
 const RECENT_MAX: usize = 8;
@@ -172,6 +173,7 @@ pub struct Config {
     pub provider_order: Vec<String>,
     pub step_text: String,
     pub terminal_shell: String,
+    pub voice: crate::voice::Setup,
     pub file_editor: String,
     pub catch_up: bool,
     pub schedules: Vec<Schedule>,
@@ -205,6 +207,7 @@ pub struct Config {
     pub continue_on_reset: bool,
     pub starred: Vec<String>,
     pub archived: Vec<String>,
+    pub archived_folders: Vec<(PathBuf, u64)>,
     pub group_sessions: bool,
     pub layout: String,
     pub theme: String,
@@ -324,6 +327,7 @@ impl Default for Config {
             provider_order: Vec::new(),
             step_text: "auto".into(),
             terminal_shell: String::new(),
+            voice: crate::voice::Setup::default(),
             file_editor: "system".into(),
             catch_up: false,
             schedules: Vec::new(),
@@ -357,6 +361,7 @@ impl Default for Config {
             continue_on_reset: false,
             starred: Vec::new(),
             archived: Vec::new(),
+            archived_folders: Vec::new(),
             group_sessions: false,
             layout: "orbit".into(),
             theme: "dark".into(),
@@ -455,6 +460,7 @@ fn parse(text: &str) -> Config {
     c.hidden_models = t.get("hidden_models").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.starred = t.get("starred").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.archived = t.get("archived").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    c.archived_folders = t.get("archived_folders").and_then(Value::as_array).into_iter().flatten().filter_map(|f| Some((f.get(0)?.as_str().filter(|f| !f.is_empty())?.into(), f.get(1)?.as_integer()?.try_into().ok()?))).collect();
     c.bar_pins = t.get("bar_pins").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.bar_pins.retain(|p| p != "dispatch");
     c.remote_default = flag("remote_default", false);
@@ -476,6 +482,8 @@ fn parse(text: &str) -> Config {
     }
     c.step_text = text_of("step_text").unwrap_or(c.step_text);
     c.terminal_shell = text_of("terminal_shell").unwrap_or_default();
+    let whole = |k: &str, unset: i64| t.get(k).and_then(Value::as_integer).unwrap_or(unset).clamp(-10, 100_000);
+    c.voice = crate::voice::Setup { mic: text_of("microphone").unwrap_or_default(), voice: text_of("reading_voice").unwrap_or_default(), rate: whole("reading_speed", 0) as i32, volume: whole("reading_volume", 100).max(0) as u32, pause: whole("speech_pause_ms", 800).max(0) as u32 }.clamped();
     c.file_editor = text_of("file_editor").unwrap_or(c.file_editor);
     (c.catch_up, c.suggestions, c.calls) = (flag("catch_up", false), flag("suggestions", false), flag("calls", false));
     c.compact_early = match t.get("compact_early") {
@@ -541,6 +549,7 @@ pub fn render(c: &Config) -> String {
     t.insert("hidden_models".into(), Value::Array(c.hidden_models.iter().cloned().map(Value::String).collect()));
     t.insert("starred".into(), Value::Array(c.starred.iter().cloned().map(Value::String).collect()));
     t.insert("archived".into(), Value::Array(c.archived.iter().cloned().map(Value::String).collect()));
+    t.insert("archived_folders".into(), Value::Array(c.archived_folders.iter().map(|(f, at)| Value::Array(vec![path(f), Value::Integer(*at as i64)])).collect()));
     t.insert("bar_pins".into(), Value::Array(c.bar_pins.iter().cloned().map(Value::String).collect()));
     t.insert("group_sessions".into(), Value::Boolean(c.group_sessions));
     t.insert("layout".into(), Value::String(c.layout.clone()));
@@ -626,6 +635,11 @@ pub fn render(c: &Config) -> String {
     t.insert("provider_order".into(), Value::Array(c.provider_order.iter().cloned().map(Value::String).collect()));
     t.insert("step_text".into(), Value::String(c.step_text.clone()));
     t.insert("terminal_shell".into(), Value::String(c.terminal_shell.clone()));
+    t.insert("microphone".into(), Value::String(c.voice.mic.clone()));
+    t.insert("reading_voice".into(), Value::String(c.voice.voice.clone()));
+    t.insert("reading_speed".into(), Value::Integer(c.voice.rate.into()));
+    t.insert("reading_volume".into(), Value::Integer(c.voice.volume.into()));
+    t.insert("speech_pause_ms".into(), Value::Integer(c.voice.pause.into()));
     t.insert("file_editor".into(), Value::String(c.file_editor.clone()));
     if !c.hotkeys.is_empty() {
         t.insert("hotkeys".into(), Value::Table(c.hotkeys.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()));
@@ -1014,6 +1028,21 @@ impl Config {
     pub fn toggle_compact(&mut self, own: bool) {
         let on = !self.compact_early.unwrap_or(own);
         self.compact_early = (on != own).then_some(on);
+    }
+
+    pub fn put_away(&self, folder: &Path) -> bool {
+        self.archived_folders.iter().any(|f| folder.starts_with(&f.0))
+    }
+
+    pub fn archive_folder(&mut self, folder: &Path) {
+        self.archived_folders.retain(|f| !f.0.starts_with(folder));
+        self.archived_folders.push((folder.into(), SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())));
+    }
+
+    pub fn bring_back(&mut self, folder: &Path) -> bool {
+        let before = self.archived_folders.len();
+        self.archived_folders.retain(|f| !folder.starts_with(&f.0));
+        before != self.archived_folders.len()
     }
 
     pub fn set_folder(&mut self, folder: Option<PathBuf>) {
@@ -1551,6 +1580,8 @@ bad line
         assert!(!Config::default().unified_instructions && !parse("").unified_instructions, "one instructions file is off until switched on");
         (c.switch_on_limit, c.provider_order) = (true, vec!["codex".into(), "claude/Work key".into(), "claude".into()]);
         (c.terminal_shell, c.file_editor) = ("cmd".into(), "zed".into());
+        c.voice = crate::voice::Setup { mic: "{0.0.1.00000000}.{a1}".into(), voice: "HKEY_LOCAL_MACHINE\\Voices\\DAVID".into(), rate: -3, volume: 50, pause: 2000 };
+        assert_eq!(parse("reading_speed = 99\nreading_volume = -5\nspeech_pause_ms = 9000000000").voice, crate::voice::Setup { rate: 10, volume: 10, pause: 3000, ..Default::default() });
         c.remotes = vec![
             Host { name: "Dev box".into(), remote: Remote::Ssh { target: "joe@dev.example.com".into(), port: Some(2222) }, folder: "/home/joe/it's here".into(), password: true },
             Host { name: "Ubuntu".into(), remote: Remote::Wsl { distro: "Ubuntu-24.04".into() }, folder: "~".into(), password: false },
@@ -1668,10 +1699,20 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
 
     #[test]
     fn starred_and_archived_sessions_and_grouping_round_trip() {
-        let c = Config { starred: vec!["a".into()], archived: vec!["b".into(), "c".into()], group_sessions: true, folder_order: vec!["/w/b".into(), "/w/a".into()], ..Config::default() };
+        let c = Config { starred: vec!["a".into()], archived: vec!["b".into(), "c".into()], archived_folders: vec![("/w/old".into(), 1_766_000_000)], group_sessions: true, folder_order: vec!["/w/b".into(), "/w/a".into()], ..Config::default() };
         assert_eq!(parse(&render(&c)), c);
         let d = parse("");
-        assert!(d.starred.is_empty() && d.archived.is_empty() && !d.group_sessions && d.folder_order.is_empty());
+        assert!(d.starred.is_empty() && d.archived.is_empty() && d.archived_folders.is_empty() && !d.group_sessions && d.folder_order.is_empty());
+    }
+
+    #[test]
+    fn an_archived_folder_takes_everything_under_it_and_comes_back_whole() {
+        let mut c = Config::default();
+        c.archive_folder(Path::new("/work/api/docs"));
+        c.archive_folder(Path::new("/work/api"));
+        assert_eq!(c.archived_folders.len(), 1, "the folder above takes in the one below");
+        assert_eq!(["/work/api", "/work/api/src", "/work/api2", "/work"].map(|f| c.put_away(Path::new(f))), [true, true, false, false]);
+        assert!(!c.bring_back(Path::new("/work/api2")) && c.bring_back(Path::new("/work/api/src")) && c.archived_folders.is_empty());
     }
 
     #[test]

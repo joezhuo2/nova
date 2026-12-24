@@ -8,12 +8,18 @@ use std::time::Duration;
 #[cfg(windows)]
 use windows::Win32::Media::{Audio::*, Speech::*};
 #[cfg(windows)]
-use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, STGM_READ};
 #[cfg(windows)]
-use windows::core::PCWSTR;
+use windows::core::{HSTRING, PCWSTR};
 
 #[cfg(windows)]
 const NO_MIC: &str = "Nova could not use a microphone: plug one in, and turn on Settings > Privacy & security > Microphone > Let desktop apps access your microphone";
+#[cfg(windows)]
+const LOST_MIC: &str = "The microphone picked in Settings > General is not connected, so Nova listens to the system default";
+#[cfg(windows)]
+const ONECORE: PCWSTR = windows::core::w!("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech_OneCore\\Voices");
+#[cfg(windows)]
+const DEVICE_NAME: windows::Win32::Foundation::PROPERTYKEY = windows::Win32::Foundation::PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 14 };
 #[cfg(windows)]
 const MODELS: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/";
 #[cfg(windows)]
@@ -31,6 +37,105 @@ const SETTLE: usize = 25;
 const LONGEST: usize = RATE * 25;
 #[cfg(windows)]
 const SLACK: usize = 256;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Setup {
+    pub mic: String,
+    pub voice: String,
+    pub rate: i32,
+    pub volume: u32,
+    pub pause: u32,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self { mic: String::new(), voice: String::new(), rate: 0, volume: 100, pause: 800 }
+    }
+}
+
+impl Setup {
+    pub fn clamped(self) -> Self {
+        Self { rate: self.rate.clamp(-10, 10), volume: self.volume.clamp(10, 100), pause: self.pause.clamp(500, 3000), ..self }
+    }
+}
+
+#[cfg_attr(unix, allow(dead_code))]
+#[derive(Clone, Debug, Default)]
+pub struct Found {
+    pub mics: Vec<(String, String)>,
+    pub voices: Vec<(String, String)>,
+}
+
+static FOUND: Mutex<Option<Found>> = Mutex::new(None);
+
+pub fn look() {
+    #[cfg(windows)]
+    if !cfg!(test) {
+        std::thread::spawn(|| {
+            let found = list();
+            *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
+        });
+    }
+}
+
+#[cfg_attr(unix, allow(dead_code))]
+pub fn found() -> Option<Found> {
+    FOUND.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+#[cfg(windows)]
+fn list() -> Found {
+    unsafe {
+        _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let found = Found { mics: mics().unwrap_or_default(), voices: [SPCAT_VOICES, ONECORE].into_iter().flat_map(|c| voices(c).unwrap_or_default()).fold(Vec::new(), |mut all, v| {
+            if !all.iter().any(|a: &(String, String)| a.0 == v.0) {
+                all.push(v);
+            }
+            all
+        }) };
+        CoUninitialize();
+        found
+    }
+}
+
+#[cfg(windows)]
+unsafe fn owned(text: windows::core::PWSTR) -> String {
+    unsafe {
+        let said = text.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(text.0 as *const _));
+        said
+    }
+}
+
+#[cfg(windows)]
+unsafe fn mics() -> windows::core::Result<Vec<(String, String)>> {
+    unsafe {
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let all = devices.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
+        let named = |i: u32| {
+            let d = all.Item(i)?;
+            windows::core::Result::Ok((d.OpenPropertyStore(STGM_READ)?.GetValue(&DEVICE_NAME)?.to_string(), owned(d.GetId()?)))
+        };
+        Ok((0..all.GetCount()?).filter_map(|i| named(i).ok()).collect())
+    }
+}
+
+#[cfg(windows)]
+unsafe fn voices(category: PCWSTR) -> windows::core::Result<Vec<(String, String)>> {
+    unsafe {
+        let group: ISpObjectTokenCategory = CoCreateInstance(&SpObjectTokenCategory, None, CLSCTX_ALL)?;
+        group.SetId(category, false)?;
+        let (tokens, mut all) = (group.EnumTokens(PCWSTR::null(), PCWSTR::null())?, Vec::new());
+        loop {
+            let mut token = None;
+            _ = tokens.Next(1, &mut token, None);
+            let Some(token) = token else { return Ok(all) };
+            if let (Ok(name), Ok(id)) = (token.GetStringValue(PCWSTR::null()), token.GetId()) {
+                all.push((owned(name).replace(" Desktop", ""), owned(id)));
+            }
+        }
+    }
+}
 
 pub enum Heard {
     #[cfg_attr(unix, allow(dead_code))]
@@ -71,11 +176,11 @@ impl Live {
 }
 
 impl Dictation {
-    pub fn start(hint: String) -> Self {
+    pub fn start(hint: String, setup: Setup) -> Self {
         let (stop, paused, hint, (tx, heard)) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(hint)), channel());
         let (quit, held, said) = (stop.clone(), paused.clone(), hint.clone());
         std::thread::spawn(move || {
-            if let Err(e) = run(&quit, &held, &said, &tx) {
+            if let Err(e) = run(&quit, &held, &said, &setup, &tx) {
                 _ = tx.send(Heard::Failed(e));
             }
         });
@@ -128,24 +233,25 @@ impl Drop for Dictation {
 }
 
 #[cfg(unix)]
-fn run(_: &AtomicBool, _: &AtomicBool, _: &Mutex<String>, _: &Sender<Heard>) -> Result<(), String> {
+fn run(_: &AtomicBool, _: &AtomicBool, _: &Mutex<String>, _: &Setup, _: &Sender<Heard>) -> Result<(), String> {
     Err("Dictation runs on Windows only, so it is not available on this system".into())
 }
 
 #[cfg(windows)]
-fn run(stop: &AtomicBool, paused: &AtomicBool, hint: &Mutex<String>, tx: &Sender<Heard>) -> Result<(), String> {
-    listen(&model(tx)?, mic, stop, paused, hint, tx)
+fn run(stop: &AtomicBool, paused: &AtomicBool, hint: &Mutex<String>, setup: &Setup, tx: &Sender<Heard>) -> Result<(), String> {
+    let (id, told) = (setup.mic.clone(), tx.clone());
+    listen(&model(tx)?, move |sound| mic(sound, &id, &told), stop, paused, hint, setup.pause, tx)
 }
 
 #[cfg(windows)]
-fn listen(model: &std::path::Path, mic: impl FnOnce(&Sender<Result<Vec<f32>, String>>) + Send + 'static, stop: &AtomicBool, paused: &AtomicBool, hint: &Mutex<String>, tx: &Sender<Heard>) -> Result<(), String> {
+fn listen(model: &std::path::Path, mic: impl FnOnce(&Sender<Result<Vec<f32>, String>>) + Send + 'static, stop: &AtomicBool, paused: &AtomicBool, hint: &Mutex<String>, pause: u32, tx: &Sender<Heard>) -> Result<(), String> {
     whisper_rs::install_logging_hooks();
     let (sound, heard) = channel();
     std::thread::spawn(move || mic(&sound));
     let broken = |_| format!("Nova could not load the speech model {}: delete it to download it again", model.display());
     let whisper = whisper_rs::WhisperContext::new_with_params(model, Default::default()).map_err(broken)?;
     let mut state = whisper.create_state().map_err(broken)?;
-    let (mut cut, mut shown) = (Cut::default(), 0);
+    let (mut cut, mut shown) = (Cut::new(pause), 0);
     loop {
         let quit = stop.load(Ordering::Relaxed);
         let mut samples = match quit {
@@ -160,7 +266,7 @@ fn listen(model: &std::path::Path, mic: impl FnOnce(&Sender<Result<Vec<f32>, Str
             samples.extend(more?);
         }
         if paused.load(Ordering::Relaxed) && !quit {
-            (cut, shown) = (Cut::default(), 0);
+            (cut, shown) = (Cut::new(pause), 0);
             continue;
         }
         let mut said = cut.push(&samples);
@@ -218,19 +324,23 @@ fn model(tx: &Sender<Heard>) -> Result<PathBuf, String> {
 }
 
 #[cfg(windows)]
-fn mic(sound: &Sender<Result<Vec<f32>, String>>) {
+fn mic(sound: &Sender<Result<Vec<f32>, String>>, id: &str, told: &Sender<Heard>) {
     unsafe { _ = CoInitializeEx(None, COINIT_MULTITHREADED) };
-    if let Err(e) = capture(sound) {
+    if let Err(e) = capture(sound, id, told) {
         _ = sound.send(Err(e.into()));
     }
     unsafe { CoUninitialize() };
 }
 
 #[cfg(windows)]
-fn capture(sound: &Sender<Result<Vec<f32>, String>>) -> Result<(), &'static str> {
+fn capture(sound: &Sender<Result<Vec<f32>, String>>, id: &str, told: &Sender<Heard>) -> Result<(), &'static str> {
     unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|_| NO_MIC)?;
-        let client: IAudioClient = devices.GetDefaultAudioEndpoint(eCapture, eConsole).and_then(|d| d.Activate(CLSCTX_ALL, None)).map_err(|_| NO_MIC)?;
+        let picked = devices.GetDevice(&HSTRING::from(id)).ok().filter(|d| !id.is_empty() && d.GetState().is_ok_and(|s| s == DEVICE_STATE_ACTIVE));
+        if picked.is_none() && !id.is_empty() {
+            _ = told.send(Heard::Note(LOST_MIC.into()));
+        }
+        let client: IAudioClient = picked.map_or_else(|| devices.GetDefaultAudioEndpoint(eCapture, eConsole), Ok).and_then(|d| d.Activate(CLSCTX_ALL, None)).map_err(|_| NO_MIC)?;
         let format = WAVEFORMATEX { wFormatTag: 3, nChannels: 1, nSamplesPerSec: RATE as u32, nAvgBytesPerSec: RATE as u32 * 4, nBlockAlign: 4, wBitsPerSample: 32, cbSize: 0 };
         client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 10_000_000, 0, &format, None).map_err(|_| NO_MIC)?;
         let capture: IAudioCaptureClient = client.GetService().map_err(|_| NO_MIC)?;
@@ -287,15 +397,15 @@ pub struct Speech {
 }
 
 impl Speech {
-    pub fn say(text: String) -> Self {
+    pub fn say(text: String, setup: Setup) -> Self {
         let (stop, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let (quit, over) = (stop.clone(), done.clone());
         std::thread::spawn(move || {
             #[cfg(windows)]
             if !cfg!(test) {
-                speak(&text, &quit);
+                speak(&text, &setup, &quit);
             }
-            _ = (&text, &quit);
+            _ = (&text, &setup, &quit);
             over.store(true, Ordering::Relaxed);
         });
         Self { stop, done }
@@ -313,10 +423,16 @@ impl Drop for Speech {
 }
 
 #[cfg(windows)]
-fn speak(text: &str, stop: &AtomicBool) {
+fn speak(text: &str, setup: &Setup, stop: &AtomicBool) -> bool {
+    let mut picked = setup.voice.is_empty();
     unsafe {
         _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         if let Ok(voice) = CoCreateInstance::<_, ISpVoice>(&SpVoice, None, CLSCTX_ALL) {
+            if !setup.voice.is_empty() && let Ok(token) = CoCreateInstance::<_, ISpObjectToken>(&SpObjectToken, None, CLSCTX_ALL) {
+                picked = token.SetId(PCWSTR::null(), &HSTRING::from(setup.voice.as_str()), false).and_then(|_| voice.SetVoice(&token)).is_ok();
+            }
+            _ = voice.SetRate(setup.rate);
+            _ = voice.SetVolume(setup.volume as u16);
             let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
             if voice.Speak(PCWSTR(wide.as_ptr()), (SPF_ASYNC.0 | SPF_IS_NOT_XML.0) as u32, None).is_ok() {
                 let mut status = SPVOICESTATUS::default();
@@ -328,6 +444,7 @@ fn speak(text: &str, stop: &AtomicBool) {
         }
         CoUninitialize();
     }
+    picked
 }
 
 pub fn prose(markdown: &str) -> String {
@@ -348,6 +465,7 @@ pub fn prose(markdown: &str) -> String {
 
 #[derive(Default)]
 struct Cut {
+    pause: usize,
     rest: Vec<f32>,
     speech: Vec<f32>,
     voiced: usize,
@@ -359,6 +477,15 @@ struct Cut {
 }
 
 impl Cut {
+    #[cfg_attr(unix, allow(dead_code))]
+    fn new(pause: u32) -> Self {
+        Self { pause: pause as usize * RATE / 1000 / FRAME, ..Self::default() }
+    }
+
+    fn spoken(&self) -> usize {
+        self.speech.len() - self.quiet.saturating_sub(PAUSE) * FRAME
+    }
+
     #[cfg_attr(unix, allow(dead_code))]
     fn push(&mut self, samples: &[f32]) -> Vec<Vec<f32>> {
         self.rest.extend_from_slice(samples);
@@ -381,7 +508,8 @@ impl Cut {
             if self.voiced == 0 {
                 let over = self.speech.len().saturating_sub(if self.cuts == 0 { FIRST_LEAD } else { LEAD } * FRAME);
                 self.speech.drain(..over);
-            } else if self.quiet >= PAUSE || self.speech.len() >= LONGEST {
+            } else if self.quiet >= self.pause || self.speech.len() >= LONGEST {
+                self.speech.truncate(self.spoken());
                 let said = std::mem::take(&mut self.speech);
                 self.cuts += 1;
                 if self.voiced >= SPOKEN {
@@ -395,12 +523,13 @@ impl Cut {
 
     #[cfg_attr(unix, allow(dead_code))]
     fn live(&self) -> Option<&[f32]> {
-        (self.voiced >= SPOKEN).then_some(&self.speech[..])
+        (self.voiced >= SPOKEN).then(|| &self.speech[..self.spoken()])
     }
 
     #[cfg_attr(unix, allow(dead_code))]
     fn flush(&mut self) -> Option<Vec<f32>> {
         let spoken = self.voiced >= SPOKEN;
+        self.speech.truncate(self.spoken());
         (self.voiced, self.quiet) = (0, 0);
         Some(std::mem::take(&mut self.speech)).filter(|_| spoken)
     }
@@ -479,7 +608,7 @@ mod tests {
         audio.extend(hiss(1.0));
         audio.extend(tone(0.6, 0.2));
         audio.extend(hiss(0.4));
-        let mut cut = Cut::default();
+        let mut cut = Cut::new(800);
         let said: Vec<Vec<f32>> = audio.chunks(480).flat_map(|c| cut.push(c)).collect();
         assert_eq!(said.len(), 1, "one sentence, the click is too short and the last one has not paused yet");
         let secs = said[0].len() as f32 / RATE as f32;
@@ -490,13 +619,13 @@ mod tests {
     #[test]
     fn speech_that_starts_with_the_microphone_is_heard_at_once_and_whole() {
         let tone = |secs: f32, amp: f32| (0..(secs * RATE as f32) as usize).map(|i| amp * (i as f32 * 0.07).sin()).collect::<Vec<f32>>();
-        let mut cut = Cut::default();
+        let mut cut = Cut::new(800);
         assert!(tone(0.2, 0.1).chunks(480).flat_map(|c| cut.push(c)).count() == 0 && cut.live().is_some());
         let mut rest = tone(1.0, 0.1);
         rest.extend(tone(1.0, 0.0004));
         let said: Vec<Vec<f32>> = rest.chunks(480).flat_map(|c| cut.push(c)).collect();
         assert!(said.len() == 1 && said[0].len() >= RATE * 19 / 10, "it ends at the pause and keeps its first words");
-        let mut cut = Cut::default();
+        let mut cut = Cut::new(800);
         tone(0.8, 0.01).chunks(480).for_each(|c| drop(cut.push(c)));
         let mut late = tone(0.3, 0.0004);
         late.extend(tone(0.4, 0.01));
@@ -511,7 +640,7 @@ mod tests {
         let mut audio = tone(1.0, 0.0004);
         audio.extend(tone(1.0, 0.002));
         audio.extend(tone(1.0, 0.0004));
-        let mut cut = Cut::default();
+        let mut cut = Cut::new(800);
         assert_eq!(audio.chunks(480).flat_map(|c| cut.push(c)).count(), 1, "speech at -57 dBFS over a -70 dBFS room");
     }
 
@@ -523,19 +652,55 @@ mod tests {
         audio.extend(tone(1.5, 0.002));
         audio.extend(tone(1.0, 0.01));
         audio.extend(tone(1.5, 0.002));
-        let mut cut = Cut::default();
+        let mut cut = Cut::new(800);
         assert_eq!(audio.chunks(480).flat_map(|c| cut.push(c)).count(), 1, "a near-silent first frame must not pin the floor under the room noise");
     }
 
     #[test]
     fn the_phrase_being_spoken_is_shown_and_kept_on_stop() {
         let tone = |secs: f32, amp: f32| (0..(secs * RATE as f32) as usize).map(|i| amp * (i as f32 * 0.07).sin()).collect::<Vec<f32>>();
-        let mut cut = Cut::default();
+        let mut cut = Cut::new(800);
         assert!(cut.push(&tone(1.0, 0.001)).is_empty() && cut.live().is_none());
         assert!(cut.push(&tone(0.5, 0.2)).is_empty());
         assert!(cut.live().is_some_and(|s| s.len() > RATE / 2), "the phrase so far");
         assert!(cut.flush().is_some_and(|s| s.len() > RATE / 2));
         assert!(cut.live().is_none() && cut.flush().is_none(), "nothing is left after a flush");
+    }
+
+    #[test]
+    fn a_longer_pause_keeps_a_phrase_open_and_leaves_its_silence_out() {
+        let tone = |secs: f32, amp: f32| (0..(secs * RATE as f32) as usize).map(|i| amp * (i as f32 * 0.07).sin()).collect::<Vec<f32>>();
+        let audio = [tone(1.0, 0.0004), tone(1.0, 0.1), tone(1.2, 0.0004), tone(1.0, 0.1), tone(2.2, 0.0004)].concat();
+        let said = |pause: u32| {
+            let mut cut = Cut::new(pause);
+            audio.chunks(480).flat_map(|c| cut.push(c)).map(|s| s.len() as f32 / RATE as f32).collect::<Vec<f32>>()
+        };
+        assert_eq!((said(500).len(), said(800).len(), said(2000).len(), said(3000).len()), (2, 2, 1, 0), "a phrase ends only after the chosen silence");
+        assert!((4.8..5.1).contains(&said(2000)[0]), "the two seconds of silence are not sent on: {:?}", said(2000));
+        let mut cut = Cut::new(3000);
+        audio.chunks(480).for_each(|c| drop(cut.push(c)));
+        assert!(cut.live().is_some_and(|s| s.len() < RATE * 51 / 10) && cut.flush().is_some_and(|s| s.len() < RATE * 51 / 10));
+    }
+
+    #[test]
+    fn settings_read_from_a_file_stay_within_what_windows_takes() {
+        let kept = Setup { rate: 40, volume: 900, pause: 0, ..Setup::default() }.clamped();
+        assert_eq!((kept.rate, kept.volume, kept.pause), (10, 100, 500));
+        assert_eq!(Setup::default().clamped(), Setup::default());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "asks Windows for its microphones and voices, and speaks at volume 0"]
+    fn windows_lists_its_microphones_and_each_voice_speaks() {
+        let found = list();
+        eprintln!("{found:#?}");
+        assert!(!found.voices.is_empty());
+        for (name, id) in found.voices {
+            let at = std::time::Instant::now();
+            assert!(speak("One two three.", &Setup { voice: id, volume: 0, ..Setup::default() }, &AtomicBool::new(false)), "{name}");
+            assert!(at.elapsed() > Duration::from_millis(500), "{name} said nothing");
+        }
     }
 
     #[test]
@@ -580,7 +745,7 @@ mod tests {
                     let text = transcribe(&mut state, &audio[..audio.len().min(half * RATE / 2)], "src/agents/watch.rs, WatchEvent, cargo", half < 10);
                     eprintln!("{} ms of speech | {} ms | {text}", half * 500, at.elapsed().as_millis());
                 }
-                let mut cut = Cut::default();
+                let mut cut = Cut::new(800);
                 let mut said: Vec<Vec<f32>> = audio.chunks(480).flat_map(|c| cut.push(c)).collect();
                 said.extend(cut.push(&vec![0.0; RATE]));
                 for (hint, label) in [("", "no hint"), ("src/agents/watch.rs, WatchEvent, cargo", "hint")] {
@@ -615,7 +780,7 @@ mod tests {
             let (tx, rx) = channel();
             let (at, name) = (std::time::Instant::now(), wav.file_name().unwrap().to_string_lossy().into_owned());
             let model = list("NOVA_WHISPER_MODELS", "bin").remove(0);
-            std::thread::spawn(move || listen(&model, play, &AtomicBool::new(false), &AtomicBool::new(false), &Mutex::new("src/agents/watch.rs, WatchEvent, cargo".into()), &tx));
+            std::thread::spawn(move || listen(&model, play, &AtomicBool::new(false), &AtomicBool::new(false), &Mutex::new("src/agents/watch.rs, WatchEvent, cargo".into()), 800, &tx));
             while let Ok(h) = rx.recv() {
                 match h {
                     Heard::Partial(t) => eprintln!("{name} | {} ms | {t}", at.elapsed().as_millis()),
@@ -635,11 +800,11 @@ mod tests {
     fn speech_is_heard_and_stops_at_once() {
         let stop = AtomicBool::new(false);
         let at = std::time::Instant::now();
-        speak("Nova reads the reply aloud.", &stop);
+        speak("Nova reads the reply aloud.", &Setup::default(), &stop);
         assert!(at.elapsed() > Duration::from_millis(800), "it waits for the voice to finish");
         let stop = Arc::new(AtomicBool::new(false));
         let quit = stop.clone();
-        let talking = std::thread::spawn(move || speak("This long sentence is cut off after half a second, so you hear only its first words and nothing more.", &quit));
+        let talking = std::thread::spawn(move || speak("This long sentence is cut off after half a second, so you hear only its first words and nothing more.", &Setup::default(), &quit));
         std::thread::sleep(Duration::from_millis(500));
         let at = std::time::Instant::now();
         stop.store(true, Ordering::Relaxed);
@@ -652,7 +817,7 @@ mod tests {
     #[ignore = "opens the microphone"]
     fn microphone_opens_and_stops() {
         let (sound, heard) = channel();
-        let mic = std::thread::spawn(move || mic(&sound));
+        let mic = std::thread::spawn(move || mic(&sound, "", &channel().0));
         let got: usize = (0..20).map(|_| heard.recv().unwrap().unwrap().len()).sum();
         drop(heard);
         mic.join().unwrap();

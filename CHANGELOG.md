@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.9] - 2026-12-23
+
+- An empty new-chat pane in Console has its message box and microphone in the pane instead of the bar, and the greeting over a new chat changes from one to the next (#373).
+- **Archive a folder.** Rest on a folder in the session list and click **Archive**, or right-click it: the folder, everything under it and its strands are hidden. The eye button shows them again with **Unarchive**, and a new chat there brings the whole folder back (#374).
+- **Voice settings** (Windows). Settings > General > **Voice** picks the microphone, the voice that reads replies aloud, its speed and volume, and how long a pause ends a phrase, with a button to try the voice (#375).
+- **Devices**, a new tab of the Setup card, lists this computer, your SSH and WSL machines, phones and tablets, and simulators and emulators, and says which are on. Click one for its system, processor, memory, free disk, graphics, battery and Claude version. Nova never asks for a password there, and a stopped WSL distro stays stopped until you click **Check** (#376).
+
 ## [0.6.8] - 2026-12-23
 
 - Fixed: **Make coordinator** froze the app on a chat with a long history. Nova now reads the chat in the background, says so, and makes it the coordinator when that is done (#370).
