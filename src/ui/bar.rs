@@ -7285,8 +7285,10 @@ impl Shell {
             let iw = if loading { ui.px(22.0) } else { ui.measure(icon, size, Font::Icon) + ui.px(8.0) };
             let undo = self.undo.as_ref().is_some_and(|u| u.0 == notice);
             let uw = if undo { ui.measure("Undo", size, Font::Label) + ui.px(16.0) } else { 0.0 };
-            let w = ui.measure(&notice, size, Font::Text) + iw;
-            let at = Rect::new(((self.span - w - uw) * 0.5).round(), lift - ui.px(28.0), w, (size * LINE).round());
+            let (line, room) = ((size * LINE).round(), (self.span - uw - iw - ui.px(S32) * 2.0).max(1.0));
+            let wide = ui.measure(&notice, size, Font::Text);
+            let (w, h) = if wide > room { (room + iw, ui.wrapped_height(&notice, size, room).max(line)) } else { (wide + iw, line) };
+            let at = Rect::new(((self.span - w - uw) * 0.5).round(), lift - ui.px(28.0) - (h - line), w, h);
             let a = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * fade) as u8];
             if ui.flat > 0.0 {
                 let pill = Rect::new(at.x - ui.px(S12), at.y - ui.px(4.0), w + uw + ui.px(S24), at.h + ui.px(8.0));
@@ -7301,7 +7303,12 @@ impl Shell {
             } else {
                 ui.text(icon, Vec2::new(at.x, at.y + ui.px(2.0)), size, a(tone), Font::Icon, None);
             }
-            ui.text(&notice, Vec2::new(at.x + iw, at.y), size, a(if self.notice_ok { TEXT } else { RED }), Font::Text, None);
+            let (from, color) = (Vec2::new(at.x + iw, at.y), a(if self.notice_ok { TEXT } else { RED }));
+            if wide > room {
+                ui.wrapped(&notice, from, size, color, Font::Text, room, None);
+            } else {
+                ui.text(&notice, from, size, color, Font::Text, None);
+            }
             ui.describe("notice", Role::Alert, notice.clone(), at);
             if undo {
                 let r = Rect::new(at.x + w + ui.px(4.0), at.y - ui.px(2.0), uw, at.h + ui.px(4.0));
@@ -11415,6 +11422,10 @@ mod tests {
         };
         let (busy, done) = (dots("Signing in to linear in your browser…"), dots("Signed in to linear"));
         assert!(busy > done + 50, "a notice still under way shows the orb: {busy} {done}");
+        (shell.notice_ok, shell.notice) = (false, Some("A long reason that needs room ".repeat(12)));
+        drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
+        let at = ui.access.iter().find(|n| n.key == "notice").unwrap().rect;
+        assert!(at.x >= 16.0 && at.x + at.w <= ui.size.x - 16.0 && at.h > 30.0, "a long one wraps inside the window");
     }
 
     #[test]
