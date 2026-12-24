@@ -587,8 +587,8 @@ fn from_hsv([h, s, v]: [f32; 3]) -> u32 {
     part(5.0) << 16 | part(3.0) << 8 | part(1.0)
 }
 
-fn nudge([h, s, v]: [f32; 3], hue: bool, x: f32, y: f32) -> [f32; 3] {
-    if hue { [(h + x + y).clamp(0.0, 0.999), s, v] } else { [h, (s + x).clamp(0.0, 1.0), (v + y).clamp(0.05, 1.0)] }
+fn nudge([h, s, v]: [f32; 3], hue: bool, x: f32, y: f32, floor: f32) -> [f32; 3] {
+    if hue { [(h + x + y).clamp(0.0, 0.999), s, v] } else { [h, (s + x).clamp(0.0, 1.0), (v + y).clamp(floor, 1.0)] }
 }
 const CODE: &str = "\u{E943}";
 const JSON_MODES: &Choices = &[("Auto", "auto"), ("Manual", "default"), ("Accept edits", "acceptEdits"), ("Plan", "plan")];
@@ -10407,8 +10407,10 @@ impl Shell {
         let sv = Rect::new(rect.x + pad, rect.y + pad, w - pad * 2.0, field);
         let bar = Rect::new(sv.x, sv.y + field + gap, sv.w, bar_h);
         if !k.closing {
+        let (opened, slot) = (k.t <= 0.0, design_rows::slot_of(&k.key));
+        let floor = if slot.is_some() { 0.0 } else { 0.05 };
             match (k.drag, ui.input.cursor) {
-                (None, Some(c)) if ui.input.pressed && (sv.contains(c) || bar.contains(c)) => k.drag = Some(bar.contains(c)),
+                (None, Some(c)) if ui.input.pressed && !opened && (sv.contains(c) || bar.contains(c)) => k.drag = Some(bar.contains(c)),
                 (Some(_), _) if !ui.input.down => {
                     k.drag = None;
                     self.config.save();
@@ -10416,18 +10418,21 @@ impl Shell {
                 _ => {}
             }
             if let (Some(on_bar), Some(c)) = (k.drag, ui.input.cursor) {
+        let (right, left) = (k.anchor.x + k.anchor.w + ui.px(2.0), k.anchor.x - ui.px(2.0) - w);
+        let x = if y >= below || y + h <= k.anchor.y { x } else if right + w <= view.x + view.w || left < view.x { right } else { left };
                 let across = ((c.x - sv.x) / sv.w).clamp(0.0, 1.0);
-                // never black: 0 is how the config says "the default colour"
-                let hsv = if on_bar { [across.min(0.999), k.hsv[1], k.hsv[2]] } else { [k.hsv[0], across, (1.0 - (c.y - sv.y) / sv.h).clamp(0.05, 1.0)] };
+                // a strand is never black: 0 is how the config says "the default colour"
+                let hsv = if on_bar { [across.min(0.999), k.hsv[1], k.hsv[2]] } else { [k.hsv[0], across, (1.0 - (c.y - sv.y) / sv.h).clamp(floor, 1.0)] };
                 if hsv != k.hsv {
                     k.hsv = hsv;
+            ui.hint = None;
                     self.paint(&k, Some(from_hsv(hsv)));
                 }
             }
             if focused {
                 let step = if ui.input.mods.shift_key() { 0.1 } else { 0.02 };
                 let (x, y) = ((ui.key(NamedKey::ArrowRight) as i32 - ui.key(NamedKey::ArrowLeft) as i32) as f32 * step, (ui.key(NamedKey::ArrowUp) as i32 - ui.key(NamedKey::ArrowDown) as i32) as f32 * step);
-                let hsv = nudge(k.hsv, ui.ring.as_deref() == Some("color-hue"), x, y);
+                let hsv = nudge(k.hsv, ui.ring.as_deref() == Some("color-hue"), x, y, floor);
                 if hsv != k.hsv {
                     k.hsv = hsv;
                     self.paint(&k, Some(from_hsv(hsv)));
@@ -10452,6 +10457,12 @@ impl Shell {
         ui.spectrum(bar, bar_h, None);
         ui.knob(Vec2::new(sv.x + k.hsv[1] * sv.w, sv.y + (1.0 - k.hsv[2]) * sv.h));
         ui.knob(Vec2::new(bar.x + k.hsv[0] * bar.w, bar.y + bar_h * 0.5));
+            if let (true, Some((who, field))) = (accept, slot) {
+                let now = self.design_slot(who, field).and_then(|s| crate::design::colours(field, s).first()?.1);
+                if now.map(|c| from_hsv(to_hsv(c))) != Some(from_hsv(k.hsv)) {
+                    self.paint(&k, Some(from_hsv(k.hsv)));
+                }
+            }
         let (rgb, dot) = (from_hsv(k.hsv), ui.px(10.0));
         let row = Rect::new(sv.x, bar.y + bar_h + gap, sv.w, foot);
         ui.swatch(Rect::new(row.x, row.y + ((foot - dot) * 0.5).round(), dot, dot), crate::scene::srgb(rgb).extend(1.0).to_array());
@@ -10462,8 +10473,8 @@ impl Shell {
         ui.text_in(&name, Rect { x: row.x + row.w - nw, ..row }, ui.px(12.0), DIM, Font::Text, None);
         ui.alpha = alpha;
         let n = ui.access.len();
-        ui.describe("color-picker", Role::ColorWell, format!("{name}, any colour: drag the field or use the arrows, Shift for bigger steps, Tab for the hue bar, Enter keeps it, Esc cancels"), sv);
-        ui.describe("color-hue", Role::Slider, format!("{name} hue: drag or use the arrows"), bar);
+        ui.describe("color-picker", Role::ColorWell, format!("{}, any colour: drag the field or use the arrows, Shift for bigger steps, Tab for the hue bar, Enter keeps it, Esc cancels", k.name), sv);
+        ui.describe("color-hue", Role::Slider, format!("{} hue: drag or use the arrows", k.name), bar);
         ui.access[n].value = Some(hex);
         if focused && !k.closing {
             ui.scope(n, true);
@@ -11668,10 +11679,11 @@ mod tests {
 
     #[test]
     fn picker_arrows_move_saturation_and_value_or_the_hue_and_stop_at_the_edges() {
-        assert_eq!(nudge([0.5, 0.5, 0.5], false, 0.25, -0.25), [0.5, 0.75, 0.25], "right adds saturation, down takes value");
-        assert_eq!(nudge([0.5, 0.5, 0.5], true, 0.25, 0.0), [0.75, 0.5, 0.5], "on the hue bar the arrows move the hue");
-        assert_eq!(nudge([0.9, 1.0, 0.1], false, 0.5, -0.5), [0.9, 1.0, 0.05], "never past full or down to black");
-        assert_eq!(nudge([0.9, 1.0, 0.1], true, 0.5, 0.0)[0], 0.999);
+        assert_eq!(nudge([0.5, 0.5, 0.5], false, 0.25, -0.25, 0.05), [0.5, 0.75, 0.25], "right adds saturation, down takes value");
+        assert_eq!(nudge([0.5, 0.5, 0.5], true, 0.25, 0.0, 0.05), [0.75, 0.5, 0.5], "on the hue bar the arrows move the hue");
+        assert_eq!(nudge([0.9, 1.0, 0.1], false, 0.5, -0.5, 0.05), [0.9, 1.0, 0.05], "never past full or down to black");
+        assert_eq!(from_hsv(nudge([0.9, 1.0, 0.1], false, 0.5, -0.5, 0.0)), 0, "a design colour can be black");
+        assert_eq!(nudge([0.9, 1.0, 0.1], true, 0.5, 0.0, 0.05)[0], 0.999);
     }
 
     #[test]
@@ -14781,6 +14793,36 @@ mod tests {
         ui.set_input(shell.search_input, "design system");
         settle(&mut ui, &mut shell);
         assert!(has(&ui, "design") && !has(&ui, "design-field:body_font"), "off shows only the switch");
+    #[test]
+    fn a_design_colour_is_kept_with_enter_and_never_by_the_click_that_opens_the_picker() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let (view, anchor) = (Rect::new(0.0, 0.0, 640.0, 380.0), Rect::new(300.0, 190.0, 28.0, 24.0));
+        let draw = |ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>, pressed: bool| {
+            ui.begin(Vec2::new(view.w, view.h), 1.0, 0.016);
+            (ui.input.keys, ui.input.pressed, ui.input.down) = (keys, pressed, pressed);
+            ui.input.cursor = Some(Vec2::new(314.0, 202.0));
+            shell.picker.iter_mut().for_each(|p| p.seen = true);
+            shell.color_picker(ui, view, true);
+        };
+        let open = |shell: &mut Shell| shell.picker = Some(Picker { key: "design::4".into(), hsv: to_hsv(0xFF7A1A), start: 0xFF7A1A, anchor, seen: true, ..Picker::default() });
+        open(&mut shell);
+        draw(&mut ui, &mut shell, Vec::new(), true);
+        let rect = shell.picker.as_ref().unwrap().rect;
+        assert!(shell.config.design[4].is_empty() && (rect.x >= 328.0 || rect.x + rect.w <= 300.0), "{rect:?}");
+        draw(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], false);
+        assert_eq!(shell.config.design[4], "#FF7A1A");
+        open(&mut shell);
+        for _ in 0..60 {
+            draw(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)], false);
+        }
+        assert_eq!(shell.config.design[4], "#000000");
+        shell.config.design[4] = "hsl(24 100% 55%)".into();
+        shell.picker.as_mut().unwrap().hsv = to_hsv(crate::design::rgb("hsl(24 100% 55%)").unwrap());
+        draw(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], false);
+        assert_eq!(shell.config.design[4], "hsl(24 100% 55%)", "Enter keeps the text when the colour is the same");
+    }
+
         click(&mut ui, &mut shell, "design");
         settle(&mut ui, &mut shell);
         shell.config.design[4] = "sunset".into();
