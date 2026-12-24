@@ -310,7 +310,18 @@ impl Ui {
         let mut hasher = DefaultHasher::new();
         text.hash(&mut hasher);
         let find = || {
-            let (kept, found) = super::bar::take_images(text);
+            let (mut kept, mut found, mut own) = (String::new(), Vec::new(), String::new());
+            for line in text.split_inclusive('\n').chain([">"]) {
+                if !line.trim_start().starts_with('>') {
+                    own.push_str(line);
+                    continue;
+                }
+                let (rest, images) = super::bar::take_images(&std::mem::take(&mut own));
+                kept.push_str(&rest);
+                kept.push_str(line);
+                found.extend(images);
+            }
+            kept.pop();
             (!found.is_empty()).then(|| std::rc::Rc::new((kept.trim_end().to_string(), found)))
         };
         self.media.attached.entry(hasher.finish()).or_insert_with(find).clone()

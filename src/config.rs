@@ -1252,7 +1252,9 @@ impl Config {
         if prompt.is_empty() || prompt.starts_with('/') {
             return prompt.into();
         }
-        format!("{}{prompt}", self.pins_said(folder))
+        let pins = self.pins_said(folder);
+        let gap = if !pins.is_empty() && prompt.starts_with('>') { "\n\n" } else { "" };
+        format!("{pins}{gap}{prompt}")
     }
 
     /// The `@` mentions `with_pins` puts before a prompt in `folder`, so a sent message can be shown without them.

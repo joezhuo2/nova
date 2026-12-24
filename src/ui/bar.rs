@@ -1541,7 +1541,11 @@ pub(super) fn take_images(text: &str) -> (String, Vec<PathBuf>) {
 
 fn attach(text: &str, images: &[PathBuf], folder: &Path) -> String {
     let paths: String = images.iter().filter_map(|p| crate::remote::seen(folder, p)).map(|p| super::input::path_text(&p)).collect();
-    format!("{text} {paths}").trim().to_string()
+    format!("{text}{}{paths}", below(text)).trim().to_string()
+}
+
+fn below(text: &str) -> &'static str {
+    if text.lines().last().is_some_and(|l| l.trim_start().starts_with('>')) { "\n\n" } else { " " }
 }
 
 fn update_offer() -> Option<(String, bool)> {
@@ -4053,7 +4057,7 @@ impl Shell {
     pub fn drop_text(&self, ui: &Ui, path: &Path) -> String {
         let typed = self.panels.last().map_or(String::new(), |p| ui.inputs[p.input].text());
         let glued = !typed.is_empty() && !typed.ends_with(char::is_whitespace);
-        format!("{}{}", if glued { " " } else { "" }, super::input::path_text(path))
+        format!("{}{}", if glued { below(&typed) } else { "" }, super::input::path_text(path))
     }
 
     pub fn load_drafts(&mut self, file: Option<PathBuf>) {
@@ -12095,6 +12099,25 @@ mod tests {
         }
         assert_eq!(attach("fix it", &found, Path::new("C:\\dev")), format!("fix it \"{}\"", shot.display()), "paths go back into the prompt when it is sent");
         let wsl = crate::remote::Remote::Wsl { distro: "Ubuntu".into() }.path("/home/u");
+        let ui_images = |text: &str| Ui::new().attached(text).map_or(Vec::new(), |a| a.1.clone());
+        image::RgbaImage::new(4, 4).save(&shot).unwrap();
+        let other = dir.join("quoted.png");
+        image::RgbaImage::new(5, 5).save(&other).unwrap();
+        let blocks = |quotes: &[String], typed: &str, images: &[PathBuf]| {
+            let text = quote::lead(quotes, &attach(typed, images, Path::new("C:\\dev")));
+            let sent = crate::agents::attach::content(&text);
+            (sent.as_array().map_or(0, |b| b.len() - 1), text)
+        };
+        let said = vec![format!("look at \"{}\"", other.display()), "second\n\nquote".to_string()];
+        let typed = format!("and \"{}\" too", shot.display());
+        for (quotes, typed, images) in [(&[][..], "> my own quote", &found[..]), (&[], "fix\n  > this", &found), (&said, "", &found), (&said, "> mine", &found), (&said, "why?", &found), (&said, typed.as_str(), &[])] {
+            let (n, text) = blocks(quotes, typed, images);
+            assert_eq!(n, 1, "what was attached or typed is sent, what a quote names is not: {text}");
+            let shown = ui_images(&text);
+            assert_eq!(shown, [shot.clone()], "the bubble shows what was sent: {text}");
+            assert_eq!(quote::parts(&text).0.iter().filter(|q| q.0).count(), quotes.len() + typed.starts_with('>') as usize);
+        }
+        assert_eq!(blocks(&said, "no picture", &[]).0, 0);
         assert_eq!(attach("see", &[PathBuf::from("C:\\Users\\Me\\a b.png")], &wsl), "see \"/mnt/c/Users/Me/a b.png\"", "a WSL agent reads the image through /mnt");
         assert_eq!(crate::remote::seen(&crate::remote::Remote::Ssh { target: "u@h".into(), port: None }.path("/srv"), &shot), None, "an SSH machine cannot see it");
         _ = std::fs::remove_dir_all(dir);
