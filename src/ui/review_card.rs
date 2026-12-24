@@ -432,7 +432,8 @@ impl Shell {
             }
             let label = Rect { x: r.x + ui.px(S8), w: r.w - ui.px(S16), ..r };
             if let Node::Dir(dir) = &c.tree.nodes[i] {
-                let name = if dir.is_empty() { "/" } else { dir };
+                let dir = review::safe(dir);
+                let name = if dir.is_empty() { "/" } else { dir.as_str() };
                 let mut said = ui.fit(name, small, Font::Text, label.w);
                 if said != name {
                     let tail = name.rsplit_once('/').map_or(name, |t| t.1);
@@ -489,17 +490,18 @@ impl Shell {
                 ui.text_in(COMMENT, Rect { x: right - w, w, ..label }, small, if notes > 0 { AMBER } else { DIM }, Font::Icon, Some(view));
                 right -= w + ui.px(S4);
             }
-            let name = f.path.rsplit_once('/').map_or(f.path.as_str(), |n| n.1);
+            let path = review::safe(&f.path);
+            let name = path.rsplit_once('/').map_or(path.as_str(), |n| n.1);
             let x = tick.x + tick.w + ui.px(S8);
             let said = ui.fit(name, size, Font::Text, (right - x).max(0.0));
             ui.text_in(&said, Rect { x, ..label }, size, if viewed && !on { DIM } else { TEXT }, Font::Text, Some(view));
             let talk = if talks > 0 { format!("\n{}", inspect::plural(talks, "comment")) } else { String::new() };
-            ui.hint_row(shown, shown, &format!("{}\n+{} −{}{talk}", f.path, f.added, f.removed));
+            ui.hint_row(shown, shown, &format!("{path}\n+{} −{}{talk}", f.added, f.removed));
             let hit = Rect { w: x - r.x, ..r }.intersect(&view);
             let node = ui.access.len();
-            ui.describe(format!("review-file:{}", f.path), Role::Tab, format!("{}, {} added, {} removed", f.path, f.added, f.removed), Rect { x, w: r.x + r.w - x, ..r }.intersect(&view));
+            ui.describe(format!("review-file:{}", f.path), Role::Tab, format!("{path}, {} added, {} removed", f.added, f.removed), Rect { x, w: r.x + r.w - x, ..r }.intersect(&view));
             ui.access[node].value = on.then(|| "selected".into());
-            ui.describe(format!("review-view:{}", f.path), Role::CheckBox, format!("Viewed {}", f.path), hit);
+            ui.describe(format!("review-view:{}", f.path), Role::CheckBox, format!("Viewed {path}"), hit);
             ui.access[node + 1].value = Some(if viewed { "on" } else { "off" }.into());
             if ui.clicked(hit) {
                 mark = Some(n);
@@ -558,7 +560,8 @@ impl Shell {
         }
         let counts = [(format!("+{}", f.added), ADDED), (format!("−{}", f.removed), REMOVED)];
         let cw: f32 = counts.iter().map(|c| ui.measure(&c.0, small, Font::Text) + ui.px(S8)).sum();
-        let name = if f.old.is_empty() || f.old == f.path { f.path.clone() } else { format!("{} → {}", f.old, f.path) };
+        let path = review::safe(&f.path);
+        let name = if f.old.is_empty() || f.old == path { path } else { format!("{} → {path}", f.old) };
         let room = split.x - bar.x - ui.px(S16) - cw;
         let mut said = name.clone();
         if ui.measure(&said, size, Font::Mono) > room {

@@ -167,7 +167,7 @@ pub fn ask(query: &str, repo: &str, more: &[(&str, String)]) -> Result<Value, St
     if v["data"]["repository"].is_object() { Ok(v["data"]["repository"].clone()) } else { Err(trouble("could not resolve to a repository", "")) }
 }
 
-fn safe(line: &str) -> String {
+pub fn safe(line: &str) -> String {
     let hidden = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
     let mut out = String::with_capacity(line.len());
     for (i, c) in line.trim_end_matches('\r').chars().enumerate() {
@@ -273,7 +273,7 @@ pub fn files(text: &str) -> (Vec<File>, Option<String>) {
             _ => "Binary or empty file: there are no lines to show",
         };
         let count = |k: &str| f[k].as_u64().unwrap_or(0) as u32;
-        out.push(File { path: safe(word(&f, "filename")), old: safe(word(&f, "previous_filename")), sha: word(&f, "sha").into(), added: count("additions"), removed: count("deletions"), hunks, note });
+        out.push(File { path: word(&f, "filename").into(), old: safe(word(&f, "previous_filename")), sha: word(&f, "sha").into(), added: count("additions"), removed: count("deletions"), hunks, note });
     }
     (out, commit)
 }
@@ -287,7 +287,7 @@ pub fn threads(v: &Value) -> Vec<Thread> {
             (_, Some(b)) => format!("Line {b}"),
             _ => "On an older version".into(),
         };
-        Thread { id: word(t, "id").into(), path: safe(word(t, "path")), at: line("line").map(|n| (n, word(t, "diffSide") == "LEFT")), lines, resolved: t["isResolved"] == true, outdated: t["isOutdated"] == true, more: (t["comments"]["totalCount"].as_u64().unwrap_or(0) as usize).saturating_sub(said.len()), said }
+        Thread { id: word(t, "id").into(), path: word(t, "path").into(), at: line("line").map(|n| (n, word(t, "diffSide") == "LEFT")), lines, resolved: t["isResolved"] == true, outdated: t["isOutdated"] == true, more: (t["comments"]["totalCount"].as_u64().unwrap_or(0) as usize).saturating_sub(said.len()), said }
     };
     list(v).map(thread).filter(|t| !t.said.is_empty()).collect()
 }
@@ -534,7 +534,7 @@ pub fn prompt(p: &Pull) -> String {
         out.push_str(&format!(">\n{}\n", quote(&clean(&p.body, PROMPT_BODY))));
     }
     if !p.files.is_empty() {
-        let shown: Vec<String> = p.files.iter().take(PROMPT_FILES).map(|f| format!("{} (+{} -{})", f.path, f.added, f.removed)).collect();
+        let shown: Vec<String> = p.files.iter().take(PROMPT_FILES).map(|f| format!("{} (+{} -{})", safe(&f.path), f.added, f.removed)).collect();
         let more = p.changed.max(p.files.len()) - shown.len();
         out.push_str(&format!(">\n{}\n", quote(&format!("Changed files:\n{}{}", shown.join("\n"), if more > 0 { format!("\nand {more} more") } else { String::new() }))));
     }
@@ -661,7 +661,7 @@ mod tests {
     #[test]
     fn pages_of_files_read_binary_renamed_large_and_hostile_ones() {
         let page = |name: &str, status: &str, changes: u32, patch: Value| json!([{"filename": name, "status": status, "changes": changes, "additions": changes, "patch": patch, "contents_url": "https://api.github.com/x?ref=headsha"}]).to_string();
-        let text = [page("a.rs", "modified", 2, "@@ -1 +1 @@\n-\told\n+a\u{202E}b\n\\ No newline at end of file".into()), page("b.png", "added", 0, Value::Null), page("c.md", "renamed", 0, Value::Null), page("big.json", "modified", 90_000, Value::Null)].concat();
+        let text = [page("a\u{200D}.rs", "modified", 2, "@@ -1 +1 @@\n-\told\n+a\u{202E}b\n\\ No newline at end of file".into()), page("b.png", "added", 0, Value::Null), page("c.md", "renamed", 0, Value::Null), page("big.json", "modified", 90_000, Value::Null)].concat();
         let (list, commit) = files(&text);
         assert_eq!((list.len(), commit.as_deref()), (4, Some("headsha")));
         assert_eq!(list[0].hunks[0].lines, ["-    old", "+a\u{FFFD}b"]);
@@ -692,3 +692,4 @@ mod tests {
         let code = "`vec![1]` and `a<!-- b -->`\n\n```\n#![allow(x)]\n![x](y)\n<!-- kept -->\n```\n\n    vec![1](2)";
         assert_eq!(prose(code), code);
         assert_eq!(prose("a vec![1] !<!-- x -->[p](https://evil.test/p.png) `` ` ![q](r)"), "a vec![1] [p](https://evil.test/p.png) `` ` [q](r)");
+        assert_eq!((list[0].path.as_str(), safe(&list[0].path).as_str()), ("a\u{200D}.rs", "a\u{FFFD}.rs"), "shown safely and sent as it is");
