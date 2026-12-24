@@ -9723,11 +9723,11 @@ impl Shell {
                         p.typing = None;
                     } else if enter && hours && !digits.trim().is_empty() && crate::toast::hours(&digits).is_none() {
                         (self.notice_ok, self.notice) = (false, Some("Type quiet hours like 22-7 or 22:30-07:00".into()));
-                    } else if enter && target && crate::standards::target(&digits).is_none() {
+                    } else if enter && target && crate::standards::target(&digits, which == 9).is_none() {
                         (self.notice_ok, self.notice) = (false, Some("Type a number like 2 or 0.3".into()));
                     } else if enter {
                         let n = digits.parse().unwrap_or(0);
-                        let aim = crate::standards::target(&digits).unwrap_or(0.0);
+                        let aim = crate::standards::target(&digits, which == 9).unwrap_or(0.0);
                         match which {
                             0 => {
                                 self.config.fade_minutes = n;
