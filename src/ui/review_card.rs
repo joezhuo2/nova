@@ -119,6 +119,10 @@ pub(super) fn text_box(ui: &mut Ui, input: usize, at: Rect, view: Rect, typing: 
             ui.field(input, area, size, false);
             (ui.input.keys, ui.input.scroll) = (keys, wheel);
         }
+    } else if typing {
+        let solid = std::mem::replace(&mut ui.alpha, 0.0);
+        ui.input_field(input, Rect { y: view.y, ..inner }, size);
+        ui.alpha = solid;
     }
     ui.clicked(shown)
 }
@@ -619,11 +623,13 @@ impl Shell {
         let mut act = None;
         for (k, r) in slots.out.take() {
             if matches!(beds[k].0, Bed::Write) && std::mem::take(&mut self.code.review.reveal) {
-                let over = (r.y + r.h - view.y - view.h).max(0.0).min((r.y - view.y - ui.px(ROW)).max(0.0));
-                let under = (r.y - ui.px(ROW) - view.y).min(0.0);
+                let lead = if r.h + ui.px(ROW) <= view.h { ui.px(ROW) } else { 0.0 };
+                let over = (r.y + r.h - view.y - view.h).max(0.0).min((r.y - view.y - lead).max(0.0));
+                let under = (r.y - lead - view.y).min(0.0);
                 self.code.review.diff.target += over + under;
             }
-            if !r.overlaps(&view) {
+            let writing = matches!(beds[k].0, Bed::Write) && self.code.review.typing == Some(Typing::Comment);
+            if !writing && !r.overlaps(&view) {
                 continue;
             }
             let h = self.bed_height(ui, p, &kept, &beds[k].0, r.w).min(r.h);
@@ -1104,6 +1110,16 @@ mod tests {
         shell.bed_do(&mut ui, Some(Do::Move(0)));
         let message = shell.code.review.inputs.unwrap()[1];
         assert!(shell.code.review.mine().drafts.is_empty() && ui.inputs[message].text().contains("lines 3 to 4: Because?"));
+    }
+
+    #[test]
+    fn typing_in_a_box_that_is_scrolled_away_is_not_lost() {
+        let mut ui = Ui::new();
+        let input = ui.new_input();
+        ui.begin(Vec2::new(640.0, 420.0), 1.0, 0.016);
+        ui.input.keys = vec![Key::Text("Why?".into())];
+        text_box(&mut ui, input, Rect::new(0.0, 500.0, 300.0, 60.0), Rect::new(0.0, 0.0, 300.0, 90.0), true, "", "review-comment");
+        assert_eq!(ui.inputs[input].text(), "Why?");
     }
 
     #[test]
