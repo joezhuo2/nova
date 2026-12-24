@@ -398,6 +398,7 @@ const TAB_KEYS: [&str; 7] = ["messages", "tools", "files", "diff", "terminal", "
 const TERMINAL: &str = "\u{E756}";
 const TERMINAL_TAB: usize = 4;
 const PREVIEW_TAB: usize = 5;
+const NOT_IN_CARD_MENU: [&str; 4] = ["preview", "review", "security", "coordinator"];
 const SIDE_LEAST: f32 = 260.0;
 const SIDE_GAP: f32 = 40.0;
 const SIDE_ROOM: [f32; 2] = [560.0, 160.0];
@@ -5918,7 +5919,11 @@ impl Shell {
     fn card_menu(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
         let (id, anchor, mut menu) = self.card_menu.take()?;
         let a = v.store.get(&id)?;
-        let items = self.card_items(v, a, v.store.orchestrated(&a.id).is_some() && self.config.shared_memory);
+        let mut items = self.card_items(v, a, v.store.orchestrated(&a.id).is_some() && self.config.shared_memory);
+        if !menu.free {
+            items.retain(|i| !NOT_IN_CARD_MENU.contains(&i.1));
+            items.dedup_by(|a, b| a.1.is_empty() && b.1.is_empty());
+        }
         let labels: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
         let mut action = None;
         match ui.menu(&mut menu, anchor, false, ui.px(160.0), &labels) {
@@ -7704,7 +7709,7 @@ impl Shell {
             }
             let w = ui.measure(MORE, small, Font::Icon);
             ui.text_in(MORE, Rect { x: (more.x + (more.w - w) * 0.5).round(), ..more }, small, if open { TEXT } else { DIM }, Font::Icon, None);
-            let tip = if self.transcripts.get(&a.id).is_some_and(|t| t.0) { "Files, diff, terminal, preview, git and export" } else { "Files, diff, terminal, preview and git" };
+            let tip = if self.transcripts.get(&a.id).is_some_and(|t| t.0) { "Files, diff, terminal, git and export" } else { "Files, diff, terminal and git" };
             if !open {
                 ui.hint(more, tip);
             }
@@ -13897,8 +13902,11 @@ mod tests {
         (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
         press(&mut ui, &mut shell, "card-more");
         let seen = scroll(&mut ui, &mut shell);
-        for shown in ["Auto-fix CI: off", "Auto-merge when green: on", "Auto-send review comments: off", "Address review comments", "Security review"] {
+        for shown in ["Auto-fix CI: off", "Auto-merge when green: on", "Auto-send review comments: off", "Address review comments"] {
             assert!(seen.iter().any(|k| k.contains(shown)), "{shown} is in the menu, each switch starting from its Settings default");
+        }
+        for gone in [" Review", "Security review", "Make coordinator", "Preview"] {
+            assert!(!seen.iter().any(|k| k.starts_with("menu:") && k.contains(gone)), "{gone} is not in the \u{22EF} menu");
         }
         frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
         (0..20).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
@@ -13915,7 +13923,7 @@ mod tests {
         assert!(ui.access.iter().any(|a| a.key.contains("Auto-fix CI: stopped after 3 tries")), "the card marks a stopped auto-fix");
         ui.input.scroll = -100.0;
         (0..40).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
-        assert!(matches!(press(&mut ui, &mut shell, "Security review"), Some(Action::Work(id, text, _)) if id == "a" && text == "/security-review"));
+        assert!(matches!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+Shift+S".into())], &store, true), Some(Action::Work(id, text, _)) if id == "a" && text == "/security-review"));
         assert!(matches!(frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+Shift+R".into())], &store, true), Some(Action::Work(_, text, _)) if text == "/review"));
         shell.pilot.demo = true;
         frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+C".into())], &store, true);
