@@ -9,7 +9,7 @@ const RECENT_MAX: usize = 8;
 const QUIET: &str = "22:00-07:00";
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 60] = [
+pub const HOTKEYS: [(&str, &str, &str); 61] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -70,6 +70,7 @@ pub const HOTKEYS: [(&str, &str, &str); 60] = [
     ("security", "Security review (/security-review)", "Alt+Shift+S"),
     ("editor", "Write the message in your editor", "Ctrl+G"),
     ("stash", "Put the draft aside or bring it back", "Ctrl+Shift+S"),
+    ("quote", "Reply to the selected text of a message", "Alt+Q"),
 ];
 
 pub const CLAUDE_MODELS: [(&str, &str); 4] = [("Fable 5.2", "claude-fable-5-2"), ("Opus 5.5", "claude-opus-5-5"), ("Sonnet 5.5", "claude-sonnet-5-5"), ("Haiku 5.5", "claude-haiku-5-5")];

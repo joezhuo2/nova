@@ -2,6 +2,7 @@ use super::anim::{bezier, covered, stretched, Glide, Rubber, BASE, EASE, FAST, S
 use super::ask::{self, Asked, Step};
 use super::chrome_view;
 use super::draft::{self, Draft, Outside};
+use super::quote;
 use super::editor::{self, FileView};
 use super::inspect::{self, Tip};
 use super::{run_box, term_view};
@@ -865,6 +866,7 @@ pub struct Shell {
     search_input: usize,
     other_input: usize,
     claude_for: Option<PathBuf>,
+    quote_menu: Option<(String, Rect, Menu, String, String)>,
     rewind_menu: Option<(String, String, Rect, Menu, Option<String>, Option<crate::agents::undo::Plan>)>,
     turned: Vec<(String, String, PathBuf, Vec<String>, crate::agents::undo::Saved, Vec<PathBuf>)>,
     accounts: (bool, Vec<crate::accounts::Account>),
@@ -1103,6 +1105,8 @@ struct Panel {
     copied: Option<(u64, f32)>,
     images: Vec<PathBuf>,
     strip: Scroll,
+    quotes: Vec<String>,
+    quote_strip: Scroll,
     comment_on: Option<(String, u32, char)>,
     tasks: bool,
     schedules: bool,
@@ -1197,6 +1201,14 @@ impl Panel {
         let open = !(self.expanded && previews.shows(id));
         previews.page(id).open = open;
         self.expanded |= open;
+    }
+
+    fn draft(&self, ui: &Ui) -> Draft {
+        Draft { text: ui.inputs[self.input].text(), pastes: self.pastes.clone(), images: self.images.clone(), quotes: self.quotes.clone() }
+    }
+
+    fn bare(&self) -> bool {
+        self.images.is_empty() && self.quotes.is_empty()
     }
 
     fn draft_key(&self) -> Option<String> {
@@ -1808,7 +1820,9 @@ fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect) -> 
     for (i, m) in a.messages.iter().enumerate().rev().filter(|m| !query.is_empty() && !m.1.marker) {
         let text = inspect::shown_text(m, &pins);
         let sent = if m.user { ui.attached(text) } else { None };
-        let n = ui.occurrences(sent.as_ref().map_or(text, |s| &s.0), !m.user && !m.thinking);
+        let text = sent.as_ref().map_or(text, |s| &s.0);
+        let (quotes, text) = if m.user && !m.thinking { quote::split(text) } else { (Vec::new(), text) };
+        let n = quotes.iter().map(|q| ui.occurrences(q, true)).sum::<usize>() + ui.occurrences(text, !m.user && !m.thinking);
         found.extend((0..n).rev().map(|k| (false, i, k)));
     }
     earlier(p, a, &query);
@@ -2309,6 +2323,7 @@ impl Shell {
             search_input: ui.new_input(),
             other_input: ui.new_input(),
             claude_for: None,
+            quote_menu: None,
             rewind_menu: None,
             turned: Vec::new(),
             accounts: (false, accounts),
@@ -3143,6 +3158,7 @@ impl Shell {
         all.extend(self.git_menu.as_mut().map(|m| (m.0.as_str(), &mut m.2)));
         all.extend(self.handoff_menu.as_mut().map(|m| (m.0.as_str(), &mut m.2)));
         all.extend(self.rewind_menu.as_mut().map(|m| (m.0.as_str(), &mut m.3)));
+        all.extend(self.quote_menu.as_mut().map(|m| (m.0.as_str(), &mut m.2)));
         all.extend(self.diff_menu.as_mut().map(|m| (m.aim.as_str(), &mut m.menu)));
         all.extend(self.context_card.as_mut().map(|c| (c.id.as_str(), &mut c.menu)));
         all.extend(self.files_card.as_mut().map(|c| (c.id.as_str(), &mut c.menu)));
@@ -3155,7 +3171,7 @@ impl Shell {
         self.ending.retain(|d| d.0 != input);
         let draft = new.draft_key().and_then(|id| self.drafts.remove(&id)).filter(|_| text.is_empty()).unwrap_or_default();
         ui.set_input(input, if text.is_empty() { &draft.text } else { text });
-        Panel { input, pastes: draft.pastes, images: draft.images, ..new }
+        Panel { input, pastes: draft.pastes, images: draft.images, quotes: draft.quotes, ..new }
     }
 
     fn focus_on(&mut self, ui: &mut Ui, text: &str, new: Panel) {
@@ -3213,11 +3229,11 @@ impl Shell {
         self.focus_on(ui, "", Panel { greeting: self.greeted, ..Panel::default() });
         self.panels.iter_mut().for_each(|p| p.lead = None);
         let Some(p) = self.panels.last_mut().filter(|_| !text.is_empty()) else { return };
-        let draft = Draft { text: ui.inputs[p.input].text(), pastes: p.pastes.clone(), images: p.images.clone() };
+        let draft = p.draft(ui);
         if draft.is_empty() || !text.starts_with('/') {
             ui.set_input(p.input, &format!("{}{text}", draft.text));
         } else if !self.stashes.contains_key("") {
-            (p.pastes, p.images) = (Vec::new(), Vec::new());
+            (p.pastes, p.images, p.quotes) = (Vec::new(), Vec::new(), Vec::new());
             ui.set_input(p.input, text);
             self.stashes.insert(String::new(), draft);
         }
@@ -3989,8 +4005,8 @@ impl Shell {
     }
 
     fn drafts_now(&self, ui: &Ui) -> Vec<(String, Draft)> {
-        let closed = self.drafts.iter().filter_map(|(id, d)| draft::kept(id, d.text.clone(), d.pastes.clone()));
-        let open = self.panels.iter().flat_map(Panel::all).filter_map(|p| p.draft_key().and_then(|id| draft::kept(&id, ui.inputs[p.input].text(), p.pastes.clone())));
+        let closed = self.drafts.iter().filter_map(|(id, d)| draft::kept(id, d.clone()));
+        let open = self.panels.iter().flat_map(Panel::all).filter_map(|p| p.draft_key().and_then(|id| draft::kept(&id, p.draft(ui))));
         closed.chain(open).collect()
     }
 
@@ -4170,7 +4186,7 @@ impl Shell {
                 (self.notice_ok, self.notice) = (false, Some(format!("Closed without saving {}", f.name())));
             }
             if let Some(id) = p.draft_key() {
-                let kept = Draft { text: ui.inputs[p.input].text(), pastes: p.pastes.clone(), images: p.images.clone() };
+                let kept = p.draft(ui);
                 if kept.is_empty() || (p.fresh() && kept.text.trim() == "/") {
                     self.drafts.remove(&id);
                 } else {
@@ -4608,6 +4624,7 @@ impl Shell {
         ui.input.keys.extend(menu_keys);
         action = self.handoff_menu(ui, &v).or(action);
         action = self.rewind_menu(ui, &v).or(action);
+        self.quote_menu(ui);
         if action.is_none() {
             action = self.undo_done();
         }
@@ -6426,6 +6443,27 @@ impl Shell {
         action
     }
 
+    fn quote_menu(&mut self, ui: &mut Ui) {
+        let Some((id, anchor, mut menu, quote, copy)) = self.quote_menu.take() else { return };
+        let items = [format!("Reply\t{}", self.config.key("quote")), "Copy".to_string()];
+        match ui.menu(&mut menu, anchor, false, ui.px(160.0), &items) {
+            Some(i) => {
+                menu.closing = true;
+                if let Some(p) = self.panels.iter_mut().find(|p| i == 0 && p.aim.as_ref() == Some(&id)) {
+                    p.quotes.push(quote.clone());
+                    (p.finding, self.compose, ui.selection) = (false, true, None);
+                } else if i == 1 {
+                    Ui::copy(copy.clone());
+                }
+            }
+            None if !menu.closing && (ui.key(NamedKey::Escape) || strayed(ui, &menu, anchor)) => menu.closing = true,
+            None => {}
+        }
+        if !menu.done() {
+            self.quote_menu = Some((id, anchor, menu, quote, copy));
+        }
+    }
+
     fn rewind_menu(&mut self, ui: &mut Ui, v: &View) -> Option<Action> {
         let (id, at, anchor, mut menu, resend, mut plan) = self.rewind_menu.take()?;
         if let Some((_, _, rx)) = self.planning.as_ref().filter(|p| p.0 == id && p.1 == at) {
@@ -6481,6 +6519,7 @@ impl Shell {
                     if let Some((_, draft, _)) = p.editing.take() {
                         ui.set_input(p.input, &draft);
                         p.images.clear();
+                        p.quotes.clear();
                     }
                 }
             }
@@ -7433,7 +7472,7 @@ impl Shell {
             let spot = Rect::new(bar.x + bar.w - tail, bar.y + gap, gear_w, h - gap * 2.0);
             let faded = ui.alpha;
             ui.alpha *= tail_t;
-            let draft = self.panels.iter().any(|p| p.spot().is_some() && p.spot() == self.pane.as_deref() && !(ui.inputs[p.input].text().is_empty() && p.images.is_empty()));
+            let draft = self.panels.iter().any(|p| p.spot().is_some() && p.spot() == self.pane.as_deref() && !(ui.inputs[p.input].text().is_empty() && p.bare()));
             if ui.round_button(spot, spot.h * 0.5) && pane {
                 self.compose = true;
                 if let Some(i) = self.panels.iter().position(|p| p.spot().is_some() && p.spot() == self.pane.as_deref()) {
@@ -7849,7 +7888,8 @@ impl Shell {
         let here = p.aim.clone().unwrap_or_default();
         let chips = if p.card() { Vec::new() } else { draft::chips(&ui.inputs[p.input].text(), &p.pastes) };
         let strip = if p.card() || (chips.is_empty() && p.outside.is_none() && !self.stashes.contains_key(&here) && !self.queued.contains_key(&here)) { 0.0 } else { ui.px(ROW) };
-        let thumbs = if p.images.is_empty() { 0.0 } else { ui.px(72.0) } + strip;
+        let quoted = if p.card() || p.quotes.is_empty() { 0.0 } else { ui.px(ROW + S4) };
+        let thumbs = if p.images.is_empty() { 0.0 } else { ui.px(72.0) } + quoted + strip;
         let above = head + now + track + stats + body + thumbs;
         let height = above + if p.card() { ui.px(16.0) } else { lines as f32 * line + pad * 2.0 - dip * 2.0 };
         let home = Vec2::new(((ui.size.x - w) * 0.5).round(), (base_y - above).min(floor - height).max(if p.card() { top } else { f32::MIN }));
@@ -8337,8 +8377,22 @@ impl Shell {
                         ui.laid = ui.lay_budget;
                     }
                     ui.drafts.live = focused && !p.finding;
+                    ui.quoting.on = p.tab == 0 && blocked.is_none();
+                    ui.quoting.now = ui.quoting.on && focused && shortcut(ui, self.config.key("quote"));
+                    ui.quoting.key = self.config.key("quote").to_string();
                     p.scroll.target += ui.px(-self.apps.wheels.remove(&a.id).unwrap_or(0.0));
                     let picked = inspect::history(ui, a, &touched, p.tab, merged, v.now, &mut p.scroll, &mut p.thoughts, &mut p.copied, view, slide * ui.px(28.0), mark);
+                    if std::mem::take(&mut ui.quoting.now) {
+                        (self.notice_ok, self.notice) = (false, Some("Select text in one of the agent's messages first".into()));
+                    }
+                    if let Some(quote) = ui.quoting.picked.take() {
+                        p.quotes.push(quote);
+                        (p.finding, self.compose) = (false, true);
+                    }
+                    if let Some((at, quote, copy)) = ui.quoting.menu.take() {
+                        self.quote_menu = Some((a.id.clone(), Rect::new(at.x, at.y, 1.0, 1.0), Menu::default(), quote, copy));
+                    }
+                    ui.quoting.on = false;
                     ui.text_room = f32::INFINITY;
                     ui.find.clear();
                     ui.folder = None;
@@ -8728,14 +8782,8 @@ impl Shell {
             let side = ui.px(56.0);
             let view = Rect::new(x, input_y - thumbs + ui.px(S8), inner_w, side);
             let all = p.images.len() as f32 * (side + ui.px(8.0)) - ui.px(8.0);
-            let over = (all - view.w).max(0.0);
-            let wheel = if over > 0.0 && ui.hovered(view) { std::mem::take(&mut ui.input.scroll) + std::mem::take(&mut ui.input.pan) } else { 0.0 };
-            let s = &mut p.strip;
-            self.compose |= field.is_some() && all > s.content;
-            s.target = if all > s.content { over } else { super::wheeled(s.pos, s.target, -wheel * ui.px(60.0)).clamp(0.0, over) };
-            s.content = all;
-            ease(&mut s.pos, s.target, super::SCROLL_RATE, ui.dt);
-            let mut tx = x - s.pos.min(over).round();
+            self.compose |= field.is_some() && all > p.strip.content;
+            let mut tx = x - ui.sideways(&mut p.strip, view, all);
             let mut removed = None;
             for (k, path) in p.images.iter().enumerate() {
                 let whole = Rect::new(tx, view.y, side, side);
@@ -8765,6 +8813,9 @@ impl Shell {
             if let Some(k) = removed {
                 p.images.remove(k);
             }
+        }
+        if quoted > 0.0 {
+            quote::chips(ui, &mut p.quotes, &mut p.quote_strip, Rect::new(x, input_y - strip - quoted + ui.px(S8), inner_w, ui.px(24.0)));
         }
         if let Some(back) = p.outside.as_mut().and_then(|o| o.saved(ui.time)) {
             ui.edit_input(p.input, &back);
@@ -8803,13 +8854,13 @@ impl Shell {
                 self.talk(p.input, agent, &text);
             }
             if blocked.is_none() && shortcut(ui, self.config.key("stash")) {
-                let now = Draft { text: text.clone(), pastes: std::mem::take(&mut p.pastes), images: std::mem::take(&mut p.images) };
+                let now = Draft { text: text.clone(), pastes: std::mem::take(&mut p.pastes), images: std::mem::take(&mut p.images), quotes: std::mem::take(&mut p.quotes) };
                 let back = self.stashes.remove(&here).unwrap_or_default();
                 if !now.is_empty() {
                     self.stashes.insert(here.clone(), now);
                 }
                 ui.edit_input(p.input, &back.text);
-                (p.pastes, p.images) = (back.pastes, back.images);
+                (p.pastes, p.images, p.quotes) = (back.pastes, back.images, back.quotes);
             }
             if blocked.is_none() && p.outside.is_none() && shortcut(ui, self.config.key("editor")) {
                 match Outside::open(&text, p.input, self.repos.demo.is_some(), ui.time) {
@@ -8896,7 +8947,7 @@ impl Shell {
                 }
             }
             let comment = p.comment_on.clone().filter(|_| !text.trim().is_empty() && !ui.input.mods.shift_key());
-            let resend = p.editing.as_ref().filter(|_| blocked.is_none() && sub.is_none() && !ui.input.mods.shift_key() && !(text.trim().is_empty() && p.images.is_empty())).map(|e| (e.0.clone(), e.2));
+            let resend = p.editing.as_ref().filter(|_| blocked.is_none() && sub.is_none() && !ui.input.mods.shift_key() && !(text.trim().is_empty() && p.bare())).map(|e| (e.0.clone(), e.2));
             let mut sent = false;
             if asking {
             } else if ui.vim_escape(p.input, self.config.vim && blocked.is_none()) {
@@ -8904,7 +8955,7 @@ impl Shell {
                 let draft = p.editing.take().map(|e| e.1).unwrap_or_default();
                 ui.set_input(p.input, &draft);
             } else if let Some(((at, anchor), a)) = resend.zip(agent).filter(|_| ui.key(NamedKey::Enter)) {
-                self.rewind_menu = Some((a.id.clone(), at, anchor, Menu { right: true, ..Menu::default() }, Some(attach(draft::unfold(text.trim(), &p.pastes).trim(), &p.images, &folder)), None));
+                self.rewind_menu = Some((a.id.clone(), at, anchor, Menu { right: true, ..Menu::default() }, Some(quote::lead(&p.quotes, &attach(draft::unfold(text.trim(), &p.pastes).trim(), &p.images, &folder))), None));
             } else if p.comment_on.is_some() && ui.key(NamedKey::Escape) {
                 p.comment_on = None;
             } else if let Some((path, line, sign)) = comment.filter(|_| ui.key(NamedKey::Enter)) {
@@ -8915,14 +8966,17 @@ impl Shell {
                 p.comment_on = None;
             } else if zoom > 0.0 && self.zoom.as_ref().is_some_and(|z| !z.leaving) && ui.key(NamedKey::Escape) {
                 self.toggle_zoom();
-            } else if field.is_some() && self.compose && !(p.slotted && text.is_empty() && p.images.is_empty()) && ui.key(NamedKey::Escape) {
+            } else if field.is_some() && self.compose && !(p.slotted && text.is_empty() && p.bare()) && ui.key(NamedKey::Escape) {
                 self.compose = false;
             } else if (dock < 1.0 || p.slotted) && ui.key(NamedKey::Escape) {
                 (p.closing, self.open) = (true, false);
             } else if blocked.is_none() && !ui.input.mods.shift_key() && p.images.iter().any(|f| crate::remote::seen(&folder, f).is_none()) && ui.key(NamedKey::Enter) {
                 (self.notice_ok, self.notice) = (false, Some("Images on this PC cannot reach an SSH machine: remove them, or copy them there and give the path".into()));
-            } else if blocked.is_none() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter) && !(text.trim().is_empty() && p.images.is_empty()) {
+            } else if blocked.is_none() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter) && !(text.trim().is_empty() && p.bare()) {
                 let prompt = attach(draft::unfold(text.trim(), &std::mem::take(&mut p.pastes)).trim(), &std::mem::take(&mut p.images), &folder);
+                let quotes = std::mem::take(&mut p.quotes);
+                let to = prompt.split_once(char::is_whitespace).filter(|_| !quotes.is_empty() && agent.is_some_and(|a| crate::agents::relay::to(v.store, a, &prompt).is_some()));
+                let prompt = to.map_or_else(|| quote::lead(&quotes, &prompt), |(name, said)| format!("{name} {}", quote::lead(&quotes, said.trim())));
                 (p.outside, sent) = (None, true);
                 self.prompts.retain(|old| *old != prompt);
                 self.prompts.push(prompt.clone());
@@ -9009,7 +9063,7 @@ impl Shell {
             }
             if let Some(back) = (sent && !p.closing && ui.inputs[p.input].text().is_empty()).then(|| self.stashes.remove(&here)).flatten() {
                 ui.set_input(p.input, &back.text);
-                (p.pastes, p.images) = (back.pastes, back.images);
+                (p.pastes, p.images, p.quotes) = (back.pastes, back.images, back.quotes);
             }
         }
         let text = ui.inputs[p.input].text();
@@ -9019,7 +9073,7 @@ impl Shell {
         let dictate_key = self.config.key("dictate").to_string();
         if blocked.is_none() && !hidden {
             let b = Rect::new(x + inner_w - ui.px(24.0), inner.y + ((line - ui.px(24.0)) * 0.5).round(), ui.px(24.0), ui.px(24.0));
-            let ready = !text.trim().is_empty() || (!p.images.is_empty() && p.comment_on.is_none());
+            let ready = !text.trim().is_empty() || (!p.bare() && p.comment_on.is_none());
             ui.fill(b, ui.px(ROUND), if ready { ACTION_FILL } else { super::KEY });
             if ready {
                 ui.button(b);
@@ -9240,7 +9294,7 @@ impl Shell {
         let mut tx = row.x;
         let mut action = None;
         if let Some(q) = self.queued.get(here).cloned() {
-            let said = crate::agents::relay::queued(&q, crate::agents::relay::shown, " ").replace('\n', " ");
+            let said = crate::agents::relay::queued(&q, crate::agents::relay::shown, " ").lines().map(|l| l.strip_prefix('>').map_or(l, str::trim_start)).collect::<Vec<_>>().join(" ");
             let buttons = [("Edit", "Edit: put the held message back in the box; Enter holds it again"), ("Send now", "Send now: the agent reads it at its next step")];
             let room = buttons.iter().map(|b| ui.measure(b.0, small, Font::Label) + ui.px(S16 + 2.0)).sum::<f32>();
             let label = ui.fit(&format!("Held until this turn ends: {said}"), small, Font::Text, (row.w * 0.7 - room).max(ui.px(60.0)));
@@ -13091,6 +13145,96 @@ mod tests {
         assert!(matches!(sent, Some(Action::Send(id, text)) if id == "a" && text == format!("fix {}", log.trim_end())), "the full paste goes in place of its chip");
         assert_eq!(ui.inputs[shell.top().input].text(), "keep this", "the stashed draft comes back after the send");
         assert!(shell.stashes.is_empty() && shell.top().pastes.is_empty());
+    }
+
+    #[test]
+    fn a_selection_in_the_messages_is_quoted_into_its_own_chats_box_and_sent_before_the_text() {
+        let file = std::env::temp_dir().join(format!("nova-quotes-shell-{}", std::process::id())).join("drafts.json");
+        _ = std::fs::remove_dir_all(file.parent().unwrap());
+        let mut store = Store::default();
+        for id in ["a", "b"] {
+            store.apply(id, AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "m".into(), mode: "auto".into() });
+        }
+        for (user, text) in [(false, "First answer"), (true, "my question"), (false, "Second **bold** answer")] {
+            store.apply("a", AgentEvent::Text(Message { user, text: text.into(), ..Default::default() }));
+        }
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.load_drafts(Some(file.clone()));
+        shell.open_aimed(&mut ui, "a".into());
+        shell.panels.last_mut().unwrap().expanded = true;
+        let step = |ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>| frame_with(ui, shell, keys, &store, true);
+        let rest = |ui: &mut Ui, shell: &mut Shell| (0..60).for_each(|_| drop(step(ui, shell, Vec::new())));
+        let mouse = |ui: &mut Ui, shell: &mut Shell, at: Vec2, pressed: bool, down: bool| {
+            (ui.input.cursor, ui.input.pressed, ui.input.down) = (Some(at), pressed, down);
+            step(ui, shell, Vec::new());
+            ui.input.pressed = false;
+        };
+        let spot = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.rect);
+        let middle = |r: Rect| Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5);
+        rest(&mut ui, &mut shell);
+        ui.set_input(shell.top().input, "why?");
+        let (first, last) = (spot(&ui, "row:0").unwrap(), spot(&ui, "row:2").unwrap());
+        mouse(&mut ui, &mut shell, Vec2::new(first.x + 1.0, first.y + 6.0), true, true);
+        mouse(&mut ui, &mut shell, Vec2::new(last.x + last.w - 60.0, last.y + 6.0), false, true);
+        assert!(spot(&ui, "reply").is_none(), "nothing pops up under a drag");
+        mouse(&mut ui, &mut shell, Vec2::new(last.x + last.w - 60.0, last.y + 6.0), false, false);
+        rest(&mut ui, &mut shell);
+        let reply = spot(&ui, "reply").expect("the selection has a Reply button");
+        let marked: Vec<Rect> = ui.quads.iter().filter(|q| q.color == crate::ui::MARKED).map(|q| Rect::new(q.rect[0], q.rect[1], q.rect[2], q.rect[3])).collect();
+        assert!(marked.len() > 1 && !marked.iter().any(|m| m.overlaps(&reply)), "it does not cover the selection");
+        mouse(&mut ui, &mut shell, middle(reply), true, true);
+        mouse(&mut ui, &mut shell, middle(reply), false, false);
+        rest(&mut ui, &mut shell);
+        assert_eq!(shell.top().quotes, ["First answer\n\nSecond **bold** answer"], "the user's own text stays out");
+        assert_eq!(ui.inputs[shell.top().input].text(), "why?");
+        assert!(spot(&ui, "reply").is_none() && ui.selection.is_none() && spot(&ui, "quote:0").is_some());
+
+        step(&mut ui, &mut shell, vec![Key::Shortcut("Alt+Q".into())]);
+        assert!(shell.notice.as_deref().is_some_and(|n| n.starts_with("Select text")));
+        let row = spot(&ui, "row:0").unwrap();
+        (ui.input.cursor, ui.input.pressed, ui.input.double, ui.input.down) = (Some(Vec2::new(row.x + 5.0, row.y + 6.0)), true, true, true);
+        step(&mut ui, &mut shell, Vec::new());
+        (ui.input.pressed, ui.input.double, ui.input.down) = (false, false, false);
+        step(&mut ui, &mut shell, Vec::new());
+        step(&mut ui, &mut shell, vec![Key::Shortcut("Alt+Q".into())]);
+        assert_eq!(shell.top().quotes[1..], ["First"], "the hotkey adds the next quote after the first");
+
+        let row = spot(&ui, "row:2").unwrap();
+        (ui.input.cursor, ui.input.secondary) = (Some(Vec2::new(row.x + 5.0, row.y + 6.0)), true);
+        step(&mut ui, &mut shell, Vec::new());
+        ui.input.secondary = false;
+        rest(&mut ui, &mut shell);
+        let item = ui.access.iter().find(|a| a.key.starts_with("menu:") && a.label.starts_with("Reply")).map(|a| a.rect).expect("a right click offers Reply");
+        assert!(item.h > 0.0);
+        step(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        rest(&mut ui, &mut shell);
+        assert_eq!(shell.top().quotes[2..], ["Second **bold** answer"], "with nothing selected it quotes the message under the cursor");
+        let cross = spot(&ui, "quote:2:remove").unwrap();
+        mouse(&mut ui, &mut shell, middle(cross), true, true);
+        mouse(&mut ui, &mut shell, middle(cross), false, false);
+        assert_eq!(shell.top().quotes.len(), 2);
+
+        ui.set_input(shell.top().input, "");
+        shell.open_aimed(&mut ui, "b".into());
+        shell.panels.last_mut().unwrap().expanded = true;
+        rest(&mut ui, &mut shell);
+        assert!(shell.top().quotes.is_empty(), "another chat gets no quote");
+        shell.save_drafts(&ui);
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.load_drafts(Some(file.clone()));
+        shell.open_aimed(&mut ui, "a".into());
+        shell.panels.last_mut().unwrap().expanded = true;
+        rest(&mut ui, &mut shell);
+        assert_eq!(shell.top().quotes.len(), 2, "quotes come back after a restart, with no text typed");
+        ui.set_input(shell.top().input, "why?");
+        let sent = step(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        assert!(matches!(sent, Some(Action::Send(id, text)) if id == "a" && text == "> First answer\n>\n> Second **bold** answer\n\n> First\n\nwhy?"));
+        assert!(shell.top().quotes.is_empty());
+        shell.save_drafts(&ui);
+        assert!(draft::read(&file).is_empty(), "sent quotes are gone from the drafts");
+        _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 
     #[test]

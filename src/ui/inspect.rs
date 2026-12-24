@@ -1,6 +1,7 @@
 use super::bar::{effort_label, model_label, remaining, CLOCK, REPAIR};
 use super::markdown;
 use super::anim::{bezier, EASE, FAST};
+use super::quote;
 use super::{ADD_BG, ADD_ON, ADDED, AMBER, DEL_BG, DEL_ON, DIM, FAINT, FLOAT, Font, HAIR, HOVER, KEY, LINE, MINE, NOTE, RED, REMOVED, Rect, Scroll, TEXT, Ui, veil, ROUND, ROUND_CARD, ROW_LIST, S12, S16, S24, S32, S4, S8};
 use crate::agents::diff::Hunk;
 use crate::agents::{Agent, Permission, Status, Step, Touched};
@@ -1369,11 +1370,20 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     };
     let pins = ui.pins.clone();
     let sent: Vec<_> = a.messages.iter().map(|m| if tab == 0 && m.user { ui.attached(shown_text(m, &pins)) } else { None }).collect();
-    let rows: Vec<(Cow<str>, [u8; 4])> = match tab {
+    let mut rows: Vec<(Cow<str>, [u8; 4])> = match tab {
         0 => a.messages.iter().zip(&sent).map(|(m, s)| if let Some(s) = s { (Cow::from(s.0.as_str()), TEXT) } else if m.thinking { (thought(m), DIM) } else { (Cow::from(shown_text(m, &pins)), if m.marker { DIM } else { TEXT }) }).collect(),
         1 => a.steps.iter().map(|s| (step_text(s), DIM)).collect(),
         _ => t.files.keys().map(|path| (shown(path).into(), DIM)).collect(),
     };
+    let said_by = |i: usize| a.messages.get(i).filter(|m| tab == 0 && !m.thinking && !m.marker && !m.note && !m.draft).map(|m| !m.user);
+    let quotes: Vec<Vec<String>> = rows.iter_mut().enumerate().map(|(i, r)| {
+        let (quotes, rest) = if r.0.starts_with('>') && said_by(i) == Some(false) { quote::split(&r.0) } else { return Vec::new() };
+        if !quotes.is_empty() {
+            r.0 = rest.to_string().into();
+        }
+        quotes
+    }).collect();
+    let quoted = |i: usize| quotes.get(i).filter(|q| !q.is_empty());
     let cards = if tab == 0 || tab == 2 { ui.cards(a) } else { Vec::new() };
     let card_h = super::artifacts::height(ui);
     let attach: Vec<usize> = cards.iter().map(|c| a.messages.iter().rposition(|m| m.at <= c.at).unwrap_or(0)).collect();
@@ -1450,9 +1460,13 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 None if rich(i, *color) => ui.tall(text, size, wrap, true, near),
                 None => match tiles(ui, i, text, near, cuts[i]) {
                     Some(h) => h,
+                    None if text.is_empty() && quoted(i).is_some() => -gap,
                     None => said_h(ui, i, text, near, cuts[i]) + detail(i).map_or(0.0, |d| gap + ui.tall(d, size, wrap, true, near)),
                 },
             };
+            if let Some(q) = quoted(i) {
+                own[i] += quote::sent_height(ui, q, prompt_id(i), size, wrap, open, near);
+            }
             if tab > 0 || !a.messages[i].thinking && !a.messages[i].note {
                 room -= own[i];
             }
@@ -1557,10 +1571,11 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         let view = if a.messages.get(i).is_some_and(|m| tab == 0 && (m.thinking || m.note)) { clip(i) } else { whole };
         if y + h > view.y && y < view.y + view.h {
             ui.place = place(i);
+            ui.spot = said_by(i).map(|_| quote::Spot { chat: list, msg: past + i, piece: 0, part: 0, cell: false });
             let said = match counts.get(i) {
                 Some((added, removed)) => format!("{added} {removed} {text}{}", files.get(i).and_then(|f| t.whose(a, f)).map_or(String::new(), |by| format!(", {by}"))),
                 None if unread(i) => format!("You, not read yet: {text}"),
-                None if mine(i) => format!("You: {text}"),
+                None if mine(i) => format!("You: {}{text}", quoted(i).map_or(String::new(), |q| format!("quoting {}: ", q.join(", ")))),
                 None if tab == 1 => format!("{} {text}", a.steps[i].tool),
                 None => text.to_string(),
             };
@@ -1636,33 +1651,23 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 ui.markdown(text, Vec2::new(x + indent, y), size, *color, wrap, view);
             } else {
                 let tone = if unread(i) { DIM } else { *color };
+                let (top, id) = (y, prompt_id(i));
+                let y = y + quoted(i).map_or(0.0, |q| quote::sent_height(ui, q, id, size, wrap, open, true));
                 let body = cuts[i].map_or(view, |c| Rect::new(view.x, y, view.w, c).intersect(&view));
                 let said = ui.selectable(text, Vec2::new(x + indent, y), size, tone, Font::Text, wrap, Some(body));
                 let line = said.y;
                 if mine(i) {
                     let (side, lift) = (ui.px(8.0), ui.px(4.0));
                     let tiled = sent.get(i).and_then(|s| s.as_ref()).map_or(0.0, |s| s.1.len().min(across(i)) as f32 * (tile + tile_gap) - tile_gap);
+                    let tiled = quoted(i).map_or(tiled, |q| tiled.max(quote::sent_width(ui, q, size, wrap)));
                     let room = Rect { x: view.x - side, w: view.w + side * 2.0, ..view };
-                    ui.fill(Rect::new(x - side, y - lift, said.x.max(tiled) + side * 2.0, h - gap + lift * 2.0).intersect(&room), ui.px(ROUND), MINE);
+                    ui.fill(Rect::new(x - side, top - lift, said.x.max(tiled) + side * 2.0, h - gap + lift * 2.0).intersect(&room), ui.px(ROUND), MINE);
+                }
+                if let Some(q) = quoted(i) {
+                    quote::sent(ui, q, id, Vec2::new(x + indent, top), size, wrap, view, open);
                 }
                 if let Some(c) = cuts[i] {
-                    let id = prompt_id(i);
-                    let shown = open.contains(&id);
-                    let head = if shown { "Show less" } else { "Show more" };
-                    let chevron = Rect::new(x + indent + ui.measure(head, size, Font::Text) + ui.px(4.0), y + c, ui.px(14.0), row_h);
-                    let button = ui.reach(Rect::new(x + indent, y + c, chevron.x + chevron.w - x - indent, row_h)).intersect(&view);
-                    let tone = if ui.hovered(button) { TEXT } else { DIM };
-                    ui.text(head, Vec2::new(x + indent, y + c), size, tone, Font::Text, Some(view));
-                    if chevron.within(&view) {
-                        ui.morph(&format!("prompt-icon:{id}"), (CHEVRON_DOWN, tone), (CHEVRON_UP, tone), shown, chevron, ui.px(10.0));
-                    }
-                    if button.h > 0.0 {
-                        let said = if shown { "Show less of this message" } else { "Show the whole message" };
-                        ui.describe(format!("prompt:{i}"), accesskit::Role::Button, said, button);
-                        if ui.clicked(button) && !open.remove(&id) {
-                            open.insert(id);
-                        }
-                    }
+                    show_more(ui, id, &format!("prompt:{i}"), "message", Vec2::new(x + indent, y + c), size, view, open);
                 }
                 if let Some(s) = sent.get(i).and_then(|s| s.as_ref()) {
                     let (top, n) = (y + words(ui, i, text, true, cuts[i]), across(i));
@@ -1732,6 +1737,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
             if let Some(s) = a.steps.get(i).filter(|_| tab == 1) {
                 ui.text(&s.tool, Vec2::new(x, y), size, TEXT, Font::Text, Some(Rect::new(x, y, tools, h).intersect(&view)));
             }
+            ui.spot = None;
         }
         if let Some(s) = begins(i + 1) {
             stretch_head(ui, s, i + 1, open, Rect::new(x, base + s.top, whole.w - ui_pad, line), whole);
@@ -1790,7 +1796,30 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         _ => {}
     }
     ui.soften(view, total - view.h - scroll.pos, scroll.pos);
+    if tab == 0 {
+        let under = ui.input.cursor.filter(|_| ui.input.secondary).and_then(|p| (0..rows.len()).find(|&i| p.y >= y + tops[i] && p.y < y + tops[i] + own[i]));
+        quote::Messages { chat: list, past, rows: &rows, theirs: &said_by, under, size, view }.finish(ui);
+    }
     rewind
+}
+
+pub(super) fn show_more(ui: &mut Ui, id: u64, key: &str, noun: &str, at: Vec2, size: f32, view: Rect, open: &mut HashSet<u64>) {
+    let (shown, row_h) = (open.contains(&id), (size * LINE).round());
+    let head = if shown { "Show less" } else { "Show more" };
+    let chevron = Rect::new(at.x + ui.measure(head, size, Font::Text) + ui.px(4.0), at.y, ui.px(14.0), row_h);
+    let button = ui.reach(Rect::new(at.x, at.y, chevron.x + chevron.w - at.x, row_h)).intersect(&view);
+    let tone = if ui.hovered(button) { TEXT } else { DIM };
+    ui.text(head, at, size, tone, Font::Text, Some(view));
+    if chevron.within(&view) {
+        ui.morph(&format!("{noun}-icon:{id}"), (CHEVRON_DOWN, tone), (CHEVRON_UP, tone), shown, chevron, ui.px(10.0));
+    }
+    if button.h > 0.0 {
+        let said = if shown { format!("Show less of this {noun}") } else { format!("Show the whole {noun}") };
+        ui.describe(key, accesskit::Role::Button, said, button);
+        if ui.clicked(button) && !open.remove(&id) {
+            open.insert(id);
+        }
+    }
 }
 
 pub fn activity(a: &Agent) -> String {
