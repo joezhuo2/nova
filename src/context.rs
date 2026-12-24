@@ -450,6 +450,8 @@ pub fn find(folder: &Path, id: &str) -> Option<PathBuf> {
 }
 
 pub fn join(dir: &Path, id: &str, projects: &[crate::config::Project]) -> std::io::Result<()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     if !dir.exists() {
         fs::create_dir_all(dir)?;
         if let Some(folder) = dir.ancestors().nth(3) {
