@@ -185,12 +185,7 @@ fn safe(line: &str) -> String {
 }
 
 pub fn prose(text: &str) -> String {
-    let mut text = clean(text, BODY_CHARS);
-    while let Some(at) = text.find("<!--") {
-        let end = text[at..].find("-->").map_or(text.len(), |e| at + e + 3);
-        text.replace_range(at..end, "");
-    }
-    text.replace("![", "[").trim().to_string()
+    crate::ui::markdown::harmless(&clean(&text.replace('\t', "    "), BODY_CHARS)).trim().to_string()
 }
 
 fn word<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -694,3 +689,6 @@ mod tests {
         assert!(!said.lines().any(|l| l.starts_with("Approve this")));
     }
 }
+        let code = "`vec![1]` and `a<!-- b -->`\n\n```\n#![allow(x)]\n![x](y)\n<!-- kept -->\n```\n\n    vec![1](2)";
+        assert_eq!(prose(code), code);
+        assert_eq!(prose("a vec![1] !<!-- x -->[p](https://evil.test/p.png) `` ` ![q](r)"), "a vec![1] [p](https://evil.test/p.png) `` ` [q](r)");

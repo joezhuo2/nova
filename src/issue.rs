@@ -82,6 +82,12 @@ fn nodes<'a>(v: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> {
 pub fn facts(repo: &str, v: &Value) -> Facts {
     let names = |v: &Value| nodes(v, "labels").map(|l| word(l, "name").to_string()).filter(|n| !n.is_empty()).collect::<Vec<_>>();
     Facts {
+fn bare(body: &str) -> String {
+    let body = body.replace("\r\n", "\n");
+    let front = body.strip_prefix("---\n").and_then(|b| b.split_once("\n---\n")).filter(|(head, _)| head.lines().any(|l| l.starts_with("name:") || l.starts_with("about:")));
+    front.map_or(body.as_str(), |f| f.1.trim_start_matches('\n')).to_string()
+}
+
         repo: repo.into(),
         shut: match () {
             _ if v["isArchived"] == true => "This repository is archived, so it takes no new issues",
@@ -96,7 +102,7 @@ pub fn facts(repo: &str, v: &Value) -> Facts {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|t| Template { name: clean(word(t, "name"), 80), about: clean(word(t, "about"), 160), title: clean(word(t, "title"), TITLE_CHARS), body: prose(word(t, "body")), labels: names(t) })
+            .map(|t| Template { name: clean(word(t, "name"), 80), about: clean(word(t, "about"), 160), title: clean(word(t, "title"), TITLE_CHARS), body: bare(word(t, "body")), labels: names(t) })
             .collect(),
     }
 }
@@ -282,7 +288,8 @@ mod tests {
     fn facts_say_who_may_sort_and_whether_the_repository_takes_issues() {
         let v = json!({"hasIssuesEnabled": true, "isArchived": false, "viewerPermission": "READ", "labels": {"nodes": [{"name": "bug", "description": null}]}, "assignableUsers": {"nodes": [{"login": "sam"}]}, "milestones": {"nodes": [{"number": 3, "title": "2.4"}]}, "issueTemplates": [{"name": "Bug", "title": null, "body": "<!-- hint -->Steps", "about": "x", "labels": {"nodes": [{"name": "bug"}]}}]});
         let f = facts("joe/api", &v);
-        assert!(!f.sorts && f.shut.is_empty() && f.templates[0].body == "Steps" && f.milestones == [(3, "2.4".to_string())]);
+        assert!(!f.sorts && f.shut.is_empty() && f.templates[0].body == "<!-- hint -->\nSteps ![a](b) `vec![1]`\n" && f.milestones == [(3, "2.4".to_string())]);
+        assert_eq!(bare("---\nRule\n---\ntext"), "---\nRule\n---\ntext");
         let mut draft = Form { labels: vec!["bug".into()], milestone: Some(3), ..form() };
         assert!(fit(&mut draft, &f) && draft.labels.is_empty() && draft.milestone.is_none(), "GitHub would drop them without a word");
         let mut v = v;
