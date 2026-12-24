@@ -211,7 +211,7 @@ impl Shell {
         None
     }
 
-    fn remote_menu(p: &mut Panel, i: usize, anchor: Rect, sel: usize, open: bool, anchored: &mut bool) {
+    pub(super) fn remote_menu(p: &mut Panel, i: usize, anchor: Rect, sel: usize, open: bool, anchored: &mut bool) {
         if let Some(m) = p.menu.as_mut().filter(|m| m.0 == i) {
             (m.1, *anchored) = (anchor, true);
         }

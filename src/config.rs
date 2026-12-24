@@ -173,6 +173,7 @@ pub struct Config {
     pub provider_order: Vec<String>,
     pub step_text: String,
     pub terminal_shell: String,
+    pub voice: crate::voice::Setup,
     pub file_editor: String,
     pub catch_up: bool,
     pub schedules: Vec<Schedule>,
@@ -326,6 +327,7 @@ impl Default for Config {
             provider_order: Vec::new(),
             step_text: "auto".into(),
             terminal_shell: String::new(),
+            voice: crate::voice::Setup::default(),
             file_editor: "system".into(),
             catch_up: false,
             schedules: Vec::new(),
@@ -480,6 +482,8 @@ fn parse(text: &str) -> Config {
     }
     c.step_text = text_of("step_text").unwrap_or(c.step_text);
     c.terminal_shell = text_of("terminal_shell").unwrap_or_default();
+    let whole = |k: &str, unset: i64| t.get(k).and_then(Value::as_integer).unwrap_or(unset).clamp(-10, 100_000);
+    c.voice = crate::voice::Setup { mic: text_of("microphone").unwrap_or_default(), voice: text_of("reading_voice").unwrap_or_default(), rate: whole("reading_speed", 0) as i32, volume: whole("reading_volume", 100).max(0) as u32, pause: whole("speech_pause_ms", 800).max(0) as u32 }.clamped();
     c.file_editor = text_of("file_editor").unwrap_or(c.file_editor);
     (c.catch_up, c.suggestions, c.calls) = (flag("catch_up", false), flag("suggestions", false), flag("calls", false));
     c.compact_early = match t.get("compact_early") {
@@ -631,6 +635,11 @@ pub fn render(c: &Config) -> String {
     t.insert("provider_order".into(), Value::Array(c.provider_order.iter().cloned().map(Value::String).collect()));
     t.insert("step_text".into(), Value::String(c.step_text.clone()));
     t.insert("terminal_shell".into(), Value::String(c.terminal_shell.clone()));
+    t.insert("microphone".into(), Value::String(c.voice.mic.clone()));
+    t.insert("reading_voice".into(), Value::String(c.voice.voice.clone()));
+    t.insert("reading_speed".into(), Value::Integer(c.voice.rate.into()));
+    t.insert("reading_volume".into(), Value::Integer(c.voice.volume.into()));
+    t.insert("speech_pause_ms".into(), Value::Integer(c.voice.pause.into()));
     t.insert("file_editor".into(), Value::String(c.file_editor.clone()));
     if !c.hotkeys.is_empty() {
         t.insert("hotkeys".into(), Value::Table(c.hotkeys.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()));
@@ -1571,6 +1580,8 @@ bad line
         assert!(!Config::default().unified_instructions && !parse("").unified_instructions, "one instructions file is off until switched on");
         (c.switch_on_limit, c.provider_order) = (true, vec!["codex".into(), "claude/Work key".into(), "claude".into()]);
         (c.terminal_shell, c.file_editor) = ("cmd".into(), "zed".into());
+        c.voice = crate::voice::Setup { mic: "{0.0.1.00000000}.{a1}".into(), voice: "HKEY_LOCAL_MACHINE\\Voices\\DAVID".into(), rate: -3, volume: 50, pause: 2000 };
+        assert_eq!(parse("reading_speed = 99\nreading_volume = -5\nspeech_pause_ms = 9000000000").voice, crate::voice::Setup { rate: 10, volume: 10, pause: 3000, ..Default::default() });
         c.remotes = vec![
             Host { name: "Dev box".into(), remote: Remote::Ssh { target: "joe@dev.example.com".into(), port: Some(2222) }, folder: "/home/joe/it's here".into(), password: true },
             Host { name: "Ubuntu".into(), remote: Remote::Wsl { distro: "Ubuntu-24.04".into() }, folder: "~".into(), password: false },

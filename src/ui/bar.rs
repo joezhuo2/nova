@@ -54,6 +54,8 @@ mod share_row;
 mod local_rows;
 #[path = "remote_rows.rs"]
 mod remote_rows;
+#[path = "voice_rows.rs"]
+mod voice_rows;
 #[path = "handoff_ui.rs"]
 mod handoff_ui;
 #[path = "rules_card.rs"]
@@ -304,6 +306,7 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits]: [usize
         Some(_) => None,
         None if i == fade_row => Some("Strands"),
         None if i == fade_row + 3 => Some("Terminal and editor"),
+        None if i == fade_row + 5 && !voice_rows::ROWS.is_empty() => Some("Voice"),
         None if i == colors && colors < launch => Some("Strand colours"),
         None if launch == 0 => None,
         None if i == launch => Some("Agents"),
@@ -458,6 +461,7 @@ struct SettingRows {
     step_row: usize,
     shell_row: usize,
     editor_row: usize,
+    voice_row: usize,
     rate_row: usize,
     density_row: usize,
     quiet_row: usize,
@@ -818,6 +822,7 @@ pub struct Shell {
     pub cli_jobs: crate::setup::Clis,
     removing: Option<(String, f32)>,
     config_dir: Option<PathBuf>,
+    sample: Option<crate::voice::Speech>,
     prompted: Arc<Mutex<Option<Result<Option<String>, String>>>>,
     connectors: Arc<Mutex<Connectors>>,
     pub setup: crate::setup::Hub,
@@ -1597,8 +1602,8 @@ fn item_key(i: usize, colors: usize) -> String {
         None if i == HOTKEYS.len() + 3 + TOGGLES.len() => "step".into(),
         None if i == HOTKEYS.len() + 4 + TOGGLES.len() => "shell".into(),
         None if i == HOTKEYS.len() + 5 + TOGGLES.len() => "file-editor".into(),
-        None if i > HOTKEYS.len() + 5 + TOGGLES.len() + colors => format!("launch:{}", i - HOTKEYS.len() - 6 - TOGGLES.len() - colors),
-        None if i > HOTKEYS.len() + 5 + TOGGLES.len() => format!("color:{}", i - HOTKEYS.len() - 6 - TOGGLES.len()),
+        None if i > HOTKEYS.len() + 5 + TOGGLES.len() + voice_rows::ROWS.len() + colors => format!("launch:{}", i - HOTKEYS.len() - 6 - TOGGLES.len() - voice_rows::ROWS.len() - colors),
+        None if i > HOTKEYS.len() + 5 + TOGGLES.len() + voice_rows::ROWS.len() => format!("color:{}", i - HOTKEYS.len() - 6 - TOGGLES.len() - voice_rows::ROWS.len()),
         None => format!("toggle:{}", i - HOTKEYS.len() - 1),
     }
 }
@@ -2188,6 +2193,7 @@ impl Shell {
             turned: Vec::new(),
             accounts: (false, accounts),
             account_slot: Arc::default(),
+            sample: None,
             clis: (f32::MIN, [false; PROVIDERS.len()]),
             signed: (f32::MIN, Arc::default()),
             versions: (false, Arc::default()),
@@ -3159,6 +3165,7 @@ impl Shell {
         } else {
             self.row = None;
             crate::local::refresh();
+            crate::voice::look();
             ui.set_input(self.search_input, "");
             self.focus_on(ui, "", Panel { settings: true, ..Panel::default() });
         }
@@ -6526,6 +6533,7 @@ impl Shell {
     }
 
     fn open_setting(&mut self, ui: &mut Ui, row: usize, name: &str) {
+        crate::voice::look();
         self.focus_on(ui, "", Panel { settings: true, ..Panel::default() });
         ui.set_input(self.search_input, name);
         self.row = Some(row);
@@ -8827,7 +8835,7 @@ impl Shell {
                         Talk::Thinking(started) if a.busy() => *started = true,
                         Talk::Thinking(true) => {
                             d.hint(self::hint(agent, ""));
-                            *talk = Talk::Speaking(crate::voice::Speech::say(reply(a)));
+                            *talk = Talk::Speaking(crate::voice::Speech::say(reply(a), self.config.voice.clone()));
                         }
                         Talk::Speaking(s) if s.done() => *talk = Talk::Listening,
                         _ => {}
@@ -8859,7 +8867,7 @@ impl Shell {
         let same = self.dictation.as_ref().is_some_and(|d| d.0 == input);
         self.stop_dictation();
         if !same {
-            self.dictation = Some((input, crate::voice::Dictation::start(hint)));
+            self.dictation = Some((input, crate::voice::Dictation::start(hint, self.config.voice.clone())));
         }
     }
 
@@ -8876,7 +8884,7 @@ impl Shell {
         } else if cfg!(unix) {
             (self.notice_ok, self.notice) = (false, Some("Voice chat uses Windows speech, so it is not available on this system".into()));
         } else if let Some(a) = agent {
-            self.dictation = Some((input, crate::voice::Dictation::start(hint(agent, typed))));
+            self.dictation = Some((input, crate::voice::Dictation::start(hint(agent, typed), self.config.voice.clone())));
             self.talk = Some(if a.busy() { Talk::Thinking(true) } else { Talk::Listening });
         } else {
             (self.notice_ok, self.notice) = (false, Some("Voice chat talks with an open chat: send it a first message, then start voice chat".into()));
@@ -9118,7 +9126,8 @@ impl Shell {
         let editor_row = shell_row + 1;
         let toggle_at = |e: TrayEvent| HOTKEYS.len() + 1 + TOGGLES.iter().position(|t| t.1 == e).unwrap_or(0);
         let [rate_row, density_row, quiet_row, theme_row, zoom_row] = [TrayEvent::FrameRate, TrayEvent::StarDensity, TrayEvent::QuietHours, TrayEvent::Theme, TrayEvent::Zoom].map(toggle_at);
-        let colors = editor_row + 1;
+        let voice_row = editor_row + 1;
+        let colors = voice_row + voice_rows::ROWS.len();
         let color_rows = self.color_rows();
         let launch = colors + color_rows.len();
         let dirs = self.config.add_dirs.len();
@@ -9142,7 +9151,7 @@ impl Shell {
         let general = (HOTKEYS.len() + 1..launch).filter(|i| !bar_rows.contains(i) && !visual.contains(i) && !alerts.contains(i)).collect();
         let providers = (accounts_end..rings_row).chain(servers).chain([rings_row]).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
         let sections = [general, visual, (launch..items).collect(), (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers, alerts];
-        SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
+        SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
     }
 
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
@@ -9150,7 +9159,7 @@ impl Shell {
         let field = Rect { h: ui.px(ROW), ..view };
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
-        let SettingRows { fade_row, step_row, shell_row, editor_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
+        let SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, colors, color_rows, launch, dirs, limits, away, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
         let mut edited = false;
         if let Some(j) = p.adding.filter(|_| focused) {
             if ui.key(NamedKey::Escape) {
@@ -9443,6 +9452,8 @@ impl Shell {
                         _ => (p.menu, anchored) = (Some((i, anchor, Menu { sel: at, right: true, ..Menu::default() })), true),
                     }
                 }
+            } else if let Some(which) = i.checked_sub(voice_row).filter(|&w| w < voice_rows::ROWS.len()) {
+                self.voice_row(ui, p, which, remote_rows::At { i, label, r, shown, view, busy, picked, anchored: &mut anchored });
             } else if i == rings_row {
                 let at = RINGS.iter().position(|c| c.1 == self.config.usage_rings).unwrap_or(0);
                 if ui.hovered(shown) || busy {
@@ -9916,6 +9927,8 @@ impl Shell {
                     p.menu = Some((c, anchor, menu));
                 }
             }
+        } else if let Some(which) = p.menu.as_ref().and_then(|m| m.0.checked_sub(voice_row)).filter(|&w| w < voice_rows::ROWS.len()) {
+            self.voice_menu(ui, p, which, focused && anchored, view);
         } else if let Some((c, anchor, mut menu)) = p.menu.take() {
             let list: &Choices = if c == step_row { STEP_TEXTS } else if c == shell_row { crate::term::shells() } else if c == editor_row { editor::editors() } else if c == rate_row { &crate::config::FRAME_RATES } else if c == density_row { &crate::config::STAR_DENSITIES } else if c == theme_row { &crate::config::THEMES } else if c == rings_row { RINGS } else { &crate::pr::METHODS };
             let items: Vec<String> = list.iter().map(|c| c.0.to_string()).collect();
@@ -10043,22 +10056,24 @@ impl Shell {
         let dirs = self.config.add_dirs.len();
         let known = self.accounts.1.len();
         let adds = known + ACCOUNT_ADDS.len();
+        let voice = colors - voice_rows::ROWS.len();
         match HOTKEYS.get(i) {
             Some(h) => format!("{}\t{}", h.1, self.config.key(h.0)),
             None if i == HOTKEYS.len() => "Restore default hotkeys".into(),
-            None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::FrameRate => format!("{} {}", RATE_ROW.join("\t"), crate::config::FRAME_RATES.map(|c| c.0).join(" ")),
-            None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::QuietHours => NUMBERS[5].join("\t"),
-            None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::Zoom => format!("{} size scale bigger smaller", NUMBERS[7].join("\t")),
-            None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::Theme => format!("{} {} mode", THEME_ROW.join("\t"), crate::config::THEMES.map(|c| c.0).join(" ")),
-            None if i < colors - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::StarDensity => format!("{} {}", DENSITY_ROW.join("\t"), crate::config::STAR_DENSITIES.map(|c| c.0).join(" ")),
-            None if i < colors - 5 => match TOGGLES[i - HOTKEYS.len() - 1] {
+            None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::FrameRate => format!("{} {}", RATE_ROW.join("\t"), crate::config::FRAME_RATES.map(|c| c.0).join(" ")),
+            None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::QuietHours => NUMBERS[5].join("\t"),
+            None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::Zoom => format!("{} size scale bigger smaller", NUMBERS[7].join("\t")),
+            None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::Theme => format!("{} {} mode", THEME_ROW.join("\t"), crate::config::THEMES.map(|c| c.0).join(" ")),
+            None if i < voice - 5 && TOGGLES[i - HOTKEYS.len() - 1].1 == TrayEvent::StarDensity => format!("{} {}", DENSITY_ROW.join("\t"), crate::config::STAR_DENSITIES.map(|c| c.0).join(" ")),
+            None if i < voice - 5 => match TOGGLES[i - HOTKEYS.len() - 1] {
                 (name, e) if alert_kind(e) && e != TrayEvent::UsageAlerts => format!("Notifications: {name}"),
                 (name, _) => name.into(),
             },
-            None if i < colors - 3 => NUMBERS[i + 5 - colors].join("\t"),
-            None if i < colors - 2 => format!("{} {}", STEP_ROW.join("\t"), STEP_TEXTS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
-            None if i < colors - 1 => format!("{} {}", SHELL_ROW.join("\t"), crate::term::shells().iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
-            None if i < colors => format!("{} {}", EDITOR_ROW.join("\t"), editor::editors().iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
+            None if i < voice - 3 => NUMBERS[i + 5 - voice].join("\t"),
+            None if i < voice - 2 => format!("{} {}", STEP_ROW.join("\t"), STEP_TEXTS.iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
+            None if i < voice - 1 => format!("{} {}", SHELL_ROW.join("\t"), crate::term::shells().iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
+            None if i < voice => format!("{} {}", EDITOR_ROW.join("\t"), editor::editors().iter().map(|c| c.0).collect::<Vec<_>>().join(" ")),
+            None if i < colors => format!("{} voice dictation", voice_rows::ROWS[i - voice].join("\t")),
             None if i < launch => format!("{} colour", color_rows[i - colors].1),
             None if i < items => match LAUNCH.get(k) {
                 Some(l) => format!("{}\t{}", l.0, l.1),

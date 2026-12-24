@@ -449,7 +449,8 @@ rows stay, and so does the thinking orb.
 - `Alt+Shift+V` starts voice chat with the open chat: Nova sends what you say
   when you pause, reads the reply aloud without its code blocks, then listens
   again. What the microphone hears while the agent works or Nova speaks is
-  thrown away.
+  thrown away. Settings > General > **Voice** sets the microphone, the pause and
+  the voice that reads.
   `Esc`, `Alt+Shift+V` or `Alt+V` ends it.
 - `/cloud PROMPT`, the **Cloud session** tab of the **Manage** card or `Alt+K` sends a
   prompt to a new cloud session on claude.ai/code. It shows in the session
@@ -1023,6 +1024,12 @@ rows stay, and so does the thinking orb.
   - **Keep the PC awake while agents work** stops the computer from going to
     sleep for as long as an agent is working; the screen can still turn off.
     macOS runs `caffeinate` for it and Linux `systemd-inhibit`.
+  - **Voice** (Windows only), for dictation and voice chat. **Microphone** is
+    the system default or one you pick; if that one is not connected, Nova says
+    so and listens to the default. **Pause that ends a phrase** (0.5 to 3
+    seconds, 0.8 at first) is also when voice chat sends what you said.
+    **Reading voice**, **Reading speed** and **Reading volume** set how replies
+    are read aloud, and **Try the voice** plays a sentence with them.
 - **Notifications**, the last section:
   - **Notifications** is the switch for every toast and taskbar flash, with one
     switch for each kind under it (see [Alerts](#alerts)). All are on by
