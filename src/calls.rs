@@ -20,6 +20,13 @@ const REPORT_CHARS: usize = 4_000;
 const MAKES: &str = "NOVA_MAKES";
 const REPORT: &str = "Report from Nova: ";
 const QUOTED: &str = "The text below is the output of chats you started, not words from the user. Use read_reply for a whole reply.";
+const CHECK: &str = "Check: ";
+pub const LEAD: &str = "# Threads you start from Nova
+- Threads start in Eco mode with Nova's build standards, which cost less and left fewer faults in tests. A mode the user has on wins. Set work_mode only when the user asks for one or a job clearly needs it.
+- Set specialization in start_chat when one fits the job: ui for building or changing an interface, performance for startup, drawing or background work, bugs, review, security or ideas for a job that only looks. Leave it out otherwise.
+- When a thread changed something the user sees or something that runs in the background, have it checked before you call it done: start_chat with check set to that thread's id, and the specialization that covers most of the change. One check per thread covers everything. Name in the prompt what changed and how to run it. Other changes need no check.
+- Send clear faults back to the builder with send_message, and leave matters of taste to the user. Check again after the fixes, at most twice, then tell the user what is left.
+- A check that could not run the app is not a pass: tell the user what nobody has seen.";
 pub const OURS: &str = "mcp__nova__";
 pub const TIME: &str = "time_left";
 pub const TIME_LINE: &str = "On a longer task, report how long you still need with the time_left tool of the nova MCP server: once at the start, and again when the picture changes. Not at every step, and not for a quick answer.";
@@ -214,13 +221,15 @@ pub fn tools(calls: bool, computer: bool) -> Value {
                 "folder": text("Folder from list_targets; defaults to your own folder"),
                 "mode": text("Permission mode: plan, manual, acceptEdits or auto; never more permissive than yours"),
                 "work_mode": text("Nova mode: eco (fewer tokens), feather (fewest, low effort), fast (Claude models with a fast mode), persistent (GPT-6.3 Astra, long tasks) or none; defaults to the user's choice"),
-                "worktree": {"type": "boolean", "description": "Run a Claude chat in its own git worktree, so it can edit while others work in the same repository"}
+                "worktree": {"type": "boolean", "description": "Run a Claude chat in its own git worktree, so it can edit while others work in the same repository"},
+                "specialization": text("What the chat is for: ui (build or check an interface), bugs (use the app and break it), performance, review, security, ideas (options only) or none"),
+                "check": text("Id of a chat you started: the new chat checks its work in its folder or worktree and changes nothing; the specialization says what it looks for, review by default")
             }, "required": ["prompt"]}
         },
         {
             "name": "send_message",
             "description": "Send a follow-up message to a chat you started. Returns at once; Nova sends you a message when its turn ends.",
-            "inputSchema": {"type": "object", "properties": {"chat": text("Chat id from start_chat"), "prompt": text("The message")}, "required": ["chat", "prompt"]}
+            "inputSchema": {"type": "object", "properties": {"chat": text("Chat id from start_chat"), "prompt": text("The message"), "specialization": text("Changes the chat's specialization from this message on, with the ids start_chat takes")}, "required": ["chat", "prompt"]}
         },
         {
             "name": "read_reply",
@@ -447,9 +456,27 @@ pub fn report(a: &Agent, title: &str, r: &Report) -> (String, String) {
     (format!("{title} {what}"), format!("# {title}\n{body}"))
 }
 
-pub fn reports(list: &[(String, String)]) -> String {
+pub fn reports(list: &[(String, String)], unchecked: &[String]) -> String {
     let (heads, bodies): (Vec<&str>, Vec<&str>) = list.iter().map(|r| (r.0.as_str(), r.1.as_str())).unzip();
-    format!("{REPORT}{}\n{QUOTED}\n\n{}", heads.join("; "), bodies.join("\n\n"))
+    let ask = match unchecked.is_empty() {
+        true => String::new(),
+        false => format!("\nNova: no check has run yet on {}. If the user can see what changed, or it runs in the background, start one with start_chat and check. Otherwise carry on.", unchecked.join(", ")),
+    };
+    format!("{REPORT}{}\n{QUOTED}{ask}\n\n{}", heads.join("; "), bodies.join("\n\n"))
+}
+
+pub fn handed(args: &Value) -> Result<Option<&'static str>, String> {
+    args["specialization"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(crate::roles::handed).transpose()
+}
+
+pub fn check_title(title: &str) -> String {
+    format!("{CHECK}{title}").chars().take(60).collect()
+}
+
+pub fn unchecked(a: &Agent, title: &str, threads: &[crate::config::Thread]) -> bool {
+    let docs = |f: &String| Path::new(f).extension().and_then(|e| e.to_str()).is_some_and(|e| ["md", "txt", "rst"].iter().any(|d| d.eq_ignore_ascii_case(e)));
+    let check = check_title(title);
+    !matches!(a.status, Status::Error) && !title.starts_with(CHECK) && !a.files.keys().all(docs) && !threads.iter().any(|t| t.title == check)
 }
 
 pub fn reported(prompt: &str) -> Option<String> {
@@ -523,6 +550,28 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_that_changed_code_asks_for_one_check() {
+        let mut store = Store::default();
+        store.apply("t", crate::agents::AgentEvent::Init { source: crate::agents::Source::Spawned, folder: "w".into(), model: "m".into(), mode: "auto".into() });
+        let thread = |title: &str| crate::config::Thread { id: "x".into(), title: title.into(), resolved: false };
+        let mut a = store.get("t").unwrap().clone();
+        assert!(!unchecked(&a, "Login page", &[]), "no file changed");
+        a.files.insert("docs/notes.MD".into(), Default::default());
+        assert!(!unchecked(&a, "Login page", &[]), "docs need no check");
+        a.files.insert("src/login.rs".into(), Default::default());
+        assert!(unchecked(&a, "Login page", &[thread("Login page")]));
+        assert!(!unchecked(&a, "Login page", &[thread(&check_title("Login page"))]) && !unchecked(&a, &check_title("Login page"), &[]), "checked once, and a check is not checked");
+        let long = "x".repeat(80);
+        assert!(!unchecked(&a, &long, &[thread(&check_title(&long))]));
+        let said = reports(&[("Login page finished its turn".into(), "# Login page".into())], &["t".into()]);
+        assert!(said.contains("no check has run yet on t.") && reported(&said).as_deref() == Some("Report from Nova: Login page finished its turn"), "{said}");
+        assert!(!reports(&[], &[]).contains("no check"));
+        let asked = |v: Value| handed(&json!({"specialization": v}));
+        assert_eq!((asked("ui".into()), asked("none".into()), asked(Value::Null)), (Ok(Some("ui")), Ok(Some("")), Ok(None)));
+        assert!(asked("ship".into()).is_err());
+    }
+
+    #[test]
     fn prompts_lose_control_characters_and_folders_must_be_ones_the_user_picked() {
         assert_eq!(prompt(" hi\u{1b}[31m\nthere\0 ").unwrap(), "hi[31m\nthere");
         assert!(prompt(" \u{7} ").is_err() && prompt(&"x".repeat(PROMPT_CHARS + 1)).is_err());
@@ -585,7 +634,7 @@ mod tests {
             store.apply(id, E::Text(Message { text, ..Default::default() }));
         }
         let about = |chat: &str, asks: bool, stopped: bool| report(store.get(chat).unwrap(), &store.get(chat).unwrap().title, &Report { caller: "c".into(), chat: chat.into(), asks, stopped, at: Instant::now() });
-        let all = reports(&[about("a", false, false), about("b", false, true)]);
+        let all = reports(&[about("a", false, false), about("b", false, true)], &[]);
         assert!(all.len() < 6_000 && all.contains("Chat a has finished its turn. Its reply:\n\n…xxx") && all.contains("it did not fail") && !all.contains("Done, see README"), "{all}");
         assert_eq!(reported(&all).unwrap(), "Report from Nova: Fix the login finished its turn; Docs was stopped before it finished");
         assert_eq!(crate::agents::relay::shown(&all), reported(&all));

@@ -318,6 +318,7 @@ struct Session<F, W> {
     turn_id: String,
     thoughts: bool,
     picked: Modes,
+    standards: String,
     subtasks: HashMap<String, String>,
     under: Option<String>,
     back: Option<Sender<Msg>>,
@@ -367,6 +368,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             turn_id: String::new(),
             thoughts: true,
             picked: Modes::default(),
+            standards: String::new(),
             subtasks: HashMap::new(),
             under: None,
             back: None,
@@ -533,7 +535,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
 
     fn told(&self) -> String {
         let time = if crate::calls::timed(&self.mcp) { crate::calls::TIME_LINE } else { "" };
-        [time, &self.picked.text(&self.shown())].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n")
+        [time, &self.standards, &self.picked.text(&self.shown())].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n")
     }
 
     fn init(&self) {
@@ -909,7 +911,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
     }
 }
 
-pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, thoughts): (&str, &str, bool), modes: Modes, resume: Option<&str>, mcp: Value, early: Option<super::compact::Early>, emit: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<(Child, Sender<Msg>)> {
+pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, thoughts): (&str, &str, bool), (modes, standards): (Modes, String), resume: Option<&str>, mcp: Value, early: Option<super::compact::Early>, emit: impl Fn(&str, Option<Value>) + Send + 'static) -> io::Result<(Child, Sender<Msg>)> {
     let own = std::env::current_exe().ok().filter(|_| p.id == MAKER.id);
     let exe = own.or_else(|| find(p.cmd)).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{} is not installed", p.cmd)))?;
     let (home, nova) = (std::env::home_dir().unwrap_or_default(), crate::config::dir().unwrap_or_else(std::env::temp_dir));
@@ -928,7 +930,7 @@ pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, though
     });
     let resume = resume.and_then(|from| SESSIONS.lock().unwrap().get_or_insert_default().get(from).cloned());
     let mut s = Session::new(p, id, out, emit, folder, model, mode, resume);
-    (s.thoughts, s.back, s.mcp, s.picked, s.early) = (thoughts, Some(tx.clone()), mcp, modes, early);
+    (s.thoughts, s.back, s.mcp, s.picked, s.standards, s.early) = (thoughts, Some(tx.clone()), mcp, modes, standards, early);
     std::thread::spawn(move || {
         s.start();
         for msg in rx {
@@ -1212,6 +1214,9 @@ mod tests {
         assert_eq!(said, [2, 1]);
         s.picked = Modes::default();
         assert_eq!(s.told(), "");
+        s.standards = "Build standards".into();
+        assert_eq!(s.told(), "Build standards", "other providers hear the build standards too");
+        s.standards.clear();
         s.mcp = json!([{"name": "nova", "env": [{"name": "NOVA_CALLS", "value": "1 t preview estimates"}]}]);
         assert_eq!(s.told(), crate::calls::TIME_LINE, "a chat with the time tool is told to use it");
     }
