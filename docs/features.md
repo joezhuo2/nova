@@ -831,7 +831,7 @@ rows stay, and so does the thinking orb.
 - The bar's `☰` menu keeps most cards in three groups, each one card with its
   tabs on the left like Settings. **Library** has Artifacts, Skills, Plugins
   and Connectors. **Setup** has Permission rules, Claude Code settings,
-  Installation and Import previous sessions. **Manage** has Memory, Background
+  Installation, Import previous sessions and Devices. **Manage** has Memory, Background
   tasks, Scheduled prompts, Cloud session, Projects and Workflows. A row opens
   its group on the tab you used last; hotkeys, slash commands, `Ctrl+K` and
   pins open their tab directly. What you typed in a tab stays while you look at
@@ -1118,6 +1118,17 @@ rows stay, and so does the thinking orb.
   sign-in and sign-out wait for it. **Download** says whether it opened a
   console or a page; the row shows the new version by itself once the CLI is
   found. **Check again** looks all of them up again.
+- **Devices**, a tab of the **Setup** card, lists this computer, the SSH and WSL
+  machines you added under **Remotes**, your phones and tablets, and your
+  simulators and emulators, and says which are on. Click one for its details,
+  as far as it can tell: system, processor, memory, free disk, graphics,
+  battery, how long it has been up and its Claude version. Nova looks when you
+  open the tab and when you click the refresh button. It never asks for a
+  password there: a machine that needs one says so. A stopped WSL distro stays
+  stopped until you click **Check**. Android phones and emulators show through
+  `adb` when it is installed, with USB debugging on; without it Windows names
+  only the phones connected by USB. iPhones, iPads and iOS simulators show on a
+  Mac with Xcode.
 - **Memory**, a tab of the **Manage** card, also opened by `/memory`, lists every
   memory file the CLI loads, grouped by level with a line on when each loads:
   the organization's `CLAUDE.md` (read-only), your `~/.claude/CLAUDE.md` and

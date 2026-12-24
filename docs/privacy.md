@@ -23,6 +23,12 @@
   makes one, Nova refuses everything it asks to do except use its image and
   video tools.
 - Settings live in `%APPDATA%/nova/config.toml`.
+- The Devices tab of the Setup card reads the system, processor, memory, disk,
+  graphics, uptime and Claude version of this computer and of the remotes you
+  added, over the same `ssh` and `wsl.exe` your chats use, and the same kind of
+  details from phones through `adb` or Apple's `devicectl`. `adb` leaves its own
+  small server running on this computer. Nova looks only when you open the tab
+  or refresh it, keeps what it finds in memory and sends it nowhere.
 - An SSH password you type stays in Nova's memory until Nova quits or the
   server refuses it. It is never written to `config.toml`, logs or notices and
   never put on a command line; `ssh` gets it from Nova over a local

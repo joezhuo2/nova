@@ -171,7 +171,7 @@ fn simctl(list: &[&str], within: Duration) -> Result<String, String> {
     exec(XCRUN, &[args(&["simctl"]), args(list)].concat(), None, within)
 }
 
-fn listed() -> Result<Vec<Device>, String> {
+pub fn listed() -> Result<Vec<Device>, String> {
     simctl(&["list", "devices", "available", "--json"], QUICK).and_then(|out| devices(&out))
 }
 

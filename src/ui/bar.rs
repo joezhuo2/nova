@@ -36,6 +36,8 @@ mod skills;
 mod help;
 #[path = "import_card.rs"]
 mod import_card;
+#[path = "devices_card.rs"]
+mod devices_card;
 #[path = "projects_card.rs"]
 pub mod projects;
 #[path = "context_card.rs"]
@@ -410,7 +412,7 @@ const GROUPS: [Group; 3] = [
         id: "configure",
         icon: REPAIR,
         name: "Setup",
-        tabs: &[("rules", SHIELD, "Permission rules"), ("claude", CODE, "Claude Code settings"), ("setup", EXPORT, "Installation"), ("import", CHATS, "Import previous sessions")],
+        tabs: &[("rules", SHIELD, "Permission rules"), ("claude", CODE, "Claude Code settings"), ("setup", EXPORT, "Installation"), ("import", CHATS, "Import previous sessions"), ("devices", PHONE, "Devices")],
     },
     Group {
         id: "manage",
@@ -709,6 +711,7 @@ pub struct Shell {
     pub replay: Option<String>,
     /// The list of older sessions to import, under the More button, with what the search found so far.
     import: Option<crate::agents::import::Found>,
+    devices: crate::devices::Hub,
     importing: (Vec<crate::agents::import::Old>, usize, bool),
     group_at: [usize; GROUPS.len()],
     turn_to: Option<&'static str>,
@@ -1087,6 +1090,7 @@ struct Panel {
     other: Option<usize>,
     reveal: bool,
     imports: bool,
+    devices: bool,
     workflows: bool,
     rule: Option<usize>,
     rules: bool,
@@ -1144,6 +1148,7 @@ impl Panel {
             (self.claude, "claude"),
             (self.setup, "setup"),
             (self.imports, "import"),
+            (self.devices, "devices"),
             (self.memory, "memory"),
             (self.tasks, "tasks"),
             (self.schedules, "schedules"),
@@ -2098,6 +2103,7 @@ impl Shell {
             palette_recent: Vec::new(),
             replay: None,
             import: None,
+            devices: Default::default(),
             importing: (Vec::new(), 0, false),
             group_at: [0; GROUPS.len()],
             turn_to: None,
@@ -6452,7 +6458,7 @@ impl Shell {
         vec![
             (format!("{} Session list\tEvery chat Nova knows: search, group, star and archive them · {}", super::sessions::TOGGLE, self.config.key("sessions")), "sessions"),
             group(LIBRARY, "Skills and plugins, connectors, and the documents and pages your agents made"),
-            group(SETUP, &format!("Permission rules, Claude Code settings, installation and older sessions to import · {}", crate::setup::lock(&self.setup).hint())),
+            group(SETUP, &format!("Permission rules, Claude Code settings, installation, older sessions to import and your devices · {}", crate::setup::lock(&self.setup).hint())),
             group(MANAGE, &format!("Memory, background tasks, scheduled prompts, cloud sessions, projects and workflows{running}")),
             (format!("{CHART} Usage history\tTokens by day and by project, and Claude Code's insights report"), "history"),
             (super::RULE.to_string(), ""),
@@ -6472,6 +6478,7 @@ impl Shell {
             "claude" => "Permissions, environment variables and subagents in Claude Code's settings.json".into(),
             "setup" => format!("Setup: install, update and sign in to the Claude CLI · {}", crate::setup::lock(&self.setup).hint()),
             "import" => "Pick older sessions of every provider you have on to bring back into Nova, to read or continue them".into(),
+            "devices" => "Your other computers, phones and simulators: which are on, and what is in them".into(),
             "memory" => "The CLAUDE.md files and auto memory Claude reads at the start of every chat".into(),
             "tasks" => format!("The shells and agents your chats left running, with their output · {} · {}", if tasks > 0 { format!("{tasks} running") } else { "None running".into() }, self.config.key("tasks")),
             "schedules" => format!("Prompts that start a new agent on a timer; add one with /schedule · {}", if self.config.schedules.is_empty() { "None scheduled".into() } else { format!("{} scheduled", self.config.schedules.len()) }),
@@ -6511,6 +6518,7 @@ impl Shell {
             ("projects", _) => self.toggle_projects(ui),
             ("workflows", _) => self.toggle_workflows(ui),
             ("import", _) => self.importing.2 = true,
+            ("devices", _) => self.toggle_devices(ui),
             ("history", _) => self.toggle_history(ui),
             ("notes", _) => self.toggle_notes(ui),
             ("update", _) => return Some(Action::Tray(TrayEvent::Update)),
@@ -8305,6 +8313,8 @@ impl Shell {
                 self.notes_card(ui, p, area, focused);
             } else if history > 1.0 && p.imports {
                 action = self.imports_card(ui, v.store, p, area, focused).or(action);
+            } else if history > 1.0 && p.devices {
+                self.devices_card(ui, p, area, focused);
             } else if history > 1.0 && p.workflows {
                 self.workflows_card(ui, p, area, focused);
             } else if history > 1.0 && p.rules {
@@ -12235,7 +12245,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
-        let old = [("Artifacts", "artifacts"), ("Skills", "skills"), ("Plugins", "plugins"), ("Connectors", "connectors"), ("Permission rules", "rules"), ("Claude Code settings", "claude"), ("Installation", "setup"), ("Import previous sessions", "import"), ("Memory", "memory"), ("Background tasks", "tasks"), ("Scheduled prompts", "schedules"), ("Cloud session", "cloud"), ("Projects", "projects"), ("Workflows", "workflows")];
+        let old = [("Artifacts", "artifacts"), ("Skills", "skills"), ("Plugins", "plugins"), ("Connectors", "connectors"), ("Permission rules", "rules"), ("Claude Code settings", "claude"), ("Installation", "setup"), ("Import previous sessions", "import"), ("Devices", "devices"), ("Memory", "memory"), ("Background tasks", "tasks"), ("Scheduled prompts", "schedules"), ("Cloud session", "cloud"), ("Projects", "projects"), ("Workflows", "workflows")];
         for (name, kind) in old {
             frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+K".into())]);
             settle(&mut ui, &mut shell);
@@ -12246,6 +12256,27 @@ mod tests {
             settle(&mut ui, &mut shell);
             assert_eq!(shell.top().kind(), kind);
         }
+    }
+
+    #[test]
+    fn the_devices_tab_unfolds_one_device_and_offers_to_start_a_stopped_one() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
+        shell.more_run(&mut ui, "devices", None);
+        settle(&mut ui, &mut shell);
+        let has = |ui: &Ui, key: &str| ui.access.iter().any(|a| a.key == key);
+        assert!(shell.top().devices && has(&ui, "devices-head:0") && has(&ui, "device-check:wsl://Debian/~") && !has(&ui, "device-check:here"));
+        click(&mut ui, &mut shell, "device:here");
+        settle(&mut ui, &mut shell);
+        assert!(ui.access.iter().any(|a| a.key == "device-fact:here:2" && a.label.starts_with("Memory: ")));
+        click(&mut ui, &mut shell, "device:here");
+        settle(&mut ui, &mut shell);
+        assert!(!has(&ui, "device-fact:here:2"));
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowDown)]);
+        frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
+        settle(&mut ui, &mut shell);
+        assert!(has(&ui, "device-fact:here:0"), "the keyboard opens it too");
     }
 
     #[test]

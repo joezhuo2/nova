@@ -9,6 +9,7 @@ mod computer;
 mod config;
 mod context;
 mod crash;
+mod devices;
 mod dispatch;
 mod platform;
 mod preview;

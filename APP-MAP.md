@@ -135,7 +135,7 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 
 ## 4. Chat card and the other cards (`Shell::panel`)
 
-One `Panel` per open card; `fn panel` draws the shell (header, body, input) and calls a body function per kind. Which body is picked by the flags `settings`, `tasks`, `schedules`, `claude`, `connectors`, `setup`, `remotes`, `memory`, `skills`, `plugins`, `artifacts`, `cloud`, `history`, `doctor`, `notes`, `projects`, `workflows`, `rules` on `struct Panel` (`fn card` tells whether one is set).
+One `Panel` per open card; `fn panel` draws the shell (header, body, input) and calls a body function per kind. Which body is picked by the flags `settings`, `tasks`, `schedules`, `claude`, `connectors`, `setup`, `remotes`, `memory`, `skills`, `plugins`, `artifacts`, `cloud`, `history`, `doctor`, `notes`, `projects`, `workflows`, `rules`, `devices` on `struct Panel` (`fn card` tells whether one is set).
 
 ### 4a. Chat card (aimed at one agent)
 
@@ -253,7 +253,7 @@ One `Panel` per open card; `fn panel` draws the shell (header, body, input) and 
 
 ### 4c. Other cards (More menu)
 
-Library (Artifacts, Skills, Plugins, Connectors), Setup (Permission rules, Claude Code settings, Installation, Import previous sessions) and Manage (Memory, Background tasks, Scheduled prompts, Cloud session, Projects, Workflows) are group cards: tabs with icons on the left like Settings, the tab's card on the right.
+Library (Artifacts, Skills, Plugins, Connectors), Setup (Permission rules, Claude Code settings, Installation, Import previous sessions, Devices) and Manage (Memory, Background tasks, Scheduled prompts, Cloud session, Projects, Workflows) are group cards: tabs with icons on the left like Settings, the tab's card on the right.
 
 | Card | What you see | File | fn/struct |
 |---|---|---|---|
@@ -267,6 +267,7 @@ Library (Artifacts, Skills, Plugins, Connectors), Setup (Permission rules, Claud
 | Scheduled prompts | Timers, soonest first | `ui/bar.rs`, `schedule.rs` | `fn schedules_card` |
 | Connectors (MCP) | Active and Browse pills: servers with their tools and logs; add by hand, known servers, registry search; with "Share MCP servers and skills with every CLI" on, a user server row gets a Share or Take back chip and "in N of M CLIs" | `ui/bar.rs`, `ui/share_row.rs`, `agents/share.rs` | `fn connectors_card`, `fn mcp_logs`, `fn tool_switch`, `Shell::share_mcp` |
 | Installation | CLI check, sign-in, paste token; Claude and Codex plan rows with Change plan; each provider CLI's version row with Update (several run at once; npm ones queue, "Waiting"), whose progress, result and failure show on that provider's own row; Update all row when two or more are out | `ui/bar.rs`, `setup.rs` | `fn setup_card`; logic in `setup.rs` |
+| Devices | This computer, the SSH and WSL remotes, phones, and simulators, each kind under a heading; a row unfolds to its details, a stopped WSL distro has a Check button, and Refresh at the top right looks again | `ui/devices_card.rs`, `devices.rs` | `fn devices_card`, `fn toggle_devices`; `fn start`, `fn wake`, `fn computer`, `fn handhelds`, `fn facts` |
 | Remotes (WSL, SSH) | Hosts, distros, path | `ui/bar.rs`, `remote.rs` | `fn remotes_card`, `fn load_distros` |
 | Memory | Memory files list and editor; with the NOVA.md switch on, each of User and Project starts with a NOVA.md row (Adopt or Create chip, delete), the CLI files it writes indented under it ("from NOVA.md", "changed outside Nova" with a Take and Overwrite line, "not created" with Create) | `ui/memory_card.rs`, `memory.rs`, `instructions.rs` | `Shell::memory_card` (`Line::Fix`, `fn nova_do`), `fn toggle_memory`; `fn scan`; `FILES`, `fn render`, `fn merge`, `fn regenerate`, `fn adopt`, `fn take` |
 | Skills, Plugins (two tabs of Library) | Skills: Skills and Browse (public skills from skills.sh and marketplace plugins, with Install); Plugins: Plugins, Marketplaces, Hooks; with sharing on, a user skill row gets a Share, Replace theirs or Take back chip | `ui/skills_card.rs`, `ui/share_row.rs` | `Shell::skills_card`, `fn browse_list`, `fn skill_search`, `fn toggle_skills`, `fn plugin_job`, `Shell::share_skill` |
