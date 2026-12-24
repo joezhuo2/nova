@@ -26,12 +26,10 @@ impl Draft {
 }
 
 pub fn kept(id: &str, text: String, pastes: Vec<String>, mut marks: Vec<Mark>) -> Option<(String, Draft)> {
-    let size = text.len() + pastes.iter().map(String::len).sum::<usize>();
-    if marks::size(&marks) > KEEP_BYTES {
-        marks.clear();
-    }
+    let long = text.len() + pastes.iter().map(String::len).sum::<usize>() > KEEP_BYTES;
+    let (text, pastes) = if long { (String::new(), Vec::new()) } else { (text, pastes) };
     marks.iter_mut().for_each(|m| (m.tab, m.doc) = (0, 0));
-    (!(text.trim().is_empty() && marks.is_empty()) && size <= KEEP_BYTES).then(|| (id.into(), Draft { text, pastes, images: Vec::new(), marks }))
+    (!(text.trim().is_empty() && marks.is_empty())).then(|| (id.into(), Draft { text, pastes, images: Vec::new(), marks }))
 }
 
 pub fn merge(old: &[(String, Draft)], now: Vec<(String, Draft)>) -> Vec<(String, Draft)> {
@@ -236,6 +234,8 @@ mod tests {
         assert!(kept("big", "x".repeat(KEEP_BYTES + 1), Vec::new(), Vec::new()).is_none());
         assert!(kept("big", "x".into(), vec!["y".repeat(KEEP_BYTES)], Vec::new()).is_none(), "pastes count toward the cap");
         assert!(kept("ok", "x".repeat(KEEP_BYTES), Vec::new(), Vec::new()).is_some());
+        let notes = vec![Mark { id: "m".into(), note: "n".repeat(2000), ..Mark::default() }; 300];
+        assert!(kept("notes", "x".repeat(KEEP_BYTES + 1), Vec::new(), notes).is_some_and(|(_, d)| d.marks.len() == 300 && d.text.is_empty()), "notes are always kept");
         let many: Vec<_> = (0..KEEP_CHATS + 5).map(|i| kept(&i.to_string(), format!("t{i}"), Vec::new(), Vec::new()).unwrap()).collect();
         let merged = merge(&[], many.clone());
         assert_eq!((merged.len(), merged[0].0.as_str()), (KEEP_CHATS, "5"), "the oldest go first");
