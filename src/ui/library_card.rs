@@ -13,6 +13,7 @@ const SORTS: [&[&[&str]]; 4] = [
     &[&["Added", "Name", "On first"], &["Added", "Name", "Most plugins"], &["Added", "Event"]],
     &[&["Listed", "Name", "On first", "Status"], &["Suggested", "Name"]],
 ];
+pub(super) const SEARCHED: usize = SORTS.len();
 pub(super) const OFF: u64 = 4;
 
 #[derive(Default)]
@@ -163,11 +164,12 @@ impl Shell {
     pub(super) fn library_bar(&mut self, ui: &mut Ui, p: &mut Panel, at: usize, area: Rect, focused: bool) -> (Rect, Rect) {
         let name = GROUPS[LIBRARY].tabs[at].2;
         let names = ["All", name];
+        let own = at < SEARCHED;
         let wide = names.iter().map(|n| ui.measure(n, ui.px(13.0), Font::Text) + ui.px(S24)).sum::<f32>() + ui.px(2.0);
         let small = ui.px(12.0);
-        let label_w = SORTS[at].iter().copied().flatten().map(|s| ui.measure(s, small, Font::Text)).fold(0.0, f32::max);
+        let label_w = SORTS.get(at).into_iter().copied().flatten().copied().flatten().map(|s| ui.measure(s, small, Font::Text)).fold(0.0, f32::max);
         let chip_w = (label_w + ui.px(S16)).ceil();
-        let field = Rect { w: (area.w - wide - chip_w - ui.px(S12) * 2.0).max(0.0), h: ui.px(ROW), ..area };
+        let field = Rect { w: if own { (area.w - wide - chip_w - ui.px(S12) * 2.0).max(0.0) } else { area.w }, h: ui.px(ROW), ..area };
         let free = p.adding.is_none() && p.menu.is_none() && p.file.as_ref().is_none_or(|f| !f.focus);
         if ui.input.pressed {
             self.library.typing = ui.hovered(field);
@@ -181,6 +183,12 @@ impl Shell {
         self.library.typing &= free && !(empty && steps);
         if focused && free && !empty && ui.key(NamedKey::Escape) {
             ui.set_input(self.library.input, "");
+        }
+        let top = field.h + ui.px(S12);
+        let rest = Rect { y: area.y + top, h: (area.h - top).max(0.0), ..area };
+        if !own {
+            self.library.here = false;
+            return (field, rest);
         }
         let here = self.library.here as usize;
         let pos = self.library.glide.toward(here as f32, ui.motion_dt());
@@ -204,8 +212,7 @@ impl Shell {
         ui.text_in(by, Rect { x: chip.x + ((chip.w - w) * 0.5).round(), ..chip }, small, TEXT, Font::Text, Some(chip));
         ui.hint(chip, &format!("The order of {name}. Click to change it"));
         ui.describe("library-sort", Role::Button, format!("{name} sorted by {by}"), chip);
-        let top = field.h + ui.px(S12);
-        (field, Rect { y: area.y + top, h: (area.h - top).max(0.0), ..area })
+        (field, rest)
     }
 
     fn library_folder(&self, v: &View, p: &Panel, skills: bool) -> Option<PathBuf> {
@@ -343,7 +350,7 @@ impl Shell {
         }
         let hold = ui.hovered(view) || self.library.row.is_some();
         self.library_load(ui, v, p, &q, hold);
-        let tabs = GROUPS[LIBRARY].tabs;
+        let tabs = &GROUPS[LIBRARY].tabs[..SEARCHED];
         let (hits, notes) = (self.library.hits.clone(), [0, 1, 2, 3].map(|s| self.library_note(s)));
         let mut lines = Vec::new();
         for s in (0..tabs.len()).filter(|&s| !here || s == at) {

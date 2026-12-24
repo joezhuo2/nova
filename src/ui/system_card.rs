@@ -197,7 +197,7 @@ mod tests {
         };
         shell.more_run(&mut ui, "system", None);
         (0..60).for_each(|_| frame(&mut ui, &mut shell, None));
-        assert!(shell.top().system && shell.top().side() && shell.shows("system"));
+        assert!(shell.top().system && !shell.top().side() && shell.shows("system") && shell.shows("manage"));
         let said = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone()).unwrap_or_default();
         assert_eq!(said(&ui, "system-ring:Memory"), "Memory: 19.0 GB of 32.0 GB, 13.0 GB free");
         let count = |ui: &Ui| ui.access.iter().filter(|a| a.key.starts_with("system-row:")).count();

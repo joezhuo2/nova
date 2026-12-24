@@ -1,10 +1,10 @@
 use super::*;
 use crate::standards::{self, GROUPS};
 
-pub(super) const HEADING: &str = "Build standards";
-const ALL: [&str; 2] = ["Hold agents to build standards", "New and resumed chats are told to keep spacing even, check every state, lose nothing and stay idle when nothing happens, without being asked. It only applies when they build or change an app or page, and a project's own standards win"];
+pub(super) const HEADING: &str = "Quality rules for apps and pages";
+const ALL: [&str; 2] = ["Give agents these quality rules", "When an agent builds or changes an app or web page, Nova also sends it the rules below, so you do not have to ask for even spacing, working buttons, saved input and low processor use. Other work is not affected, and a project's own rules win. Applies to new and resumed chats"];
 
-const THREADS: [&str; 2] = ["Coordinators use Eco mode with these rules", "Threads a coordinator starts run in Eco mode with these rules, even while the switch above is off, unless another mode is on or picked. Each gets a specialization that fits, and another thread checks changes you can see or that run in the background. A coordinator that is already running follows this once it restarts"];
+const THREADS: [&str; 2] = ["Give a coordinator's threads Eco mode and these rules", "The chats a coordinator starts spend fewer tokens (Eco mode) and follow the rules below, even while the switch above is off. A mode you turn on yourself wins. The coordinator also has another chat check visible changes. One that is already running follows this once it restarts"];
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Row {
@@ -23,7 +23,7 @@ impl Shell {
 
     pub(super) fn standard_words(&self, row: Row) -> String {
         match row {
-            Row::All => format!("{}\t{} rules quality", ALL[0], ALL[1]),
+            Row::All => format!("{}\t{} build standards quality", ALL[0], ALL[1]),
             Row::Threads => format!("{}\t{} build standards quality", THREADS[0], THREADS[1]),
             Row::Group(k) => format!("{}\tbuild standards rules {}", GROUPS[k].name, GROUPS[k].tip),
             Row::Cpu => NUMBERS[8].join("\t"),

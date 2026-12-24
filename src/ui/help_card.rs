@@ -400,7 +400,7 @@ impl Shell {
         let row = rail_step(ui);
         let y0 = ui.scroll_top(&mut p.tree_scroll, versions, row * stops.len() as f32);
         let glide = p.section_glide.toward(p.section as f32, ui.motion_dt());
-        if let Some(k) = rail(ui, &stops, p.section, glide, y0, versions) {
+        if let Some(k) = rail(ui, &stops, p.section, glide, (y0, row), versions) {
             p.scroll.target = tops[k];
         }
         ui.scroll_cue(p.tree_scroll.pos, p.tree_scroll.content, versions);

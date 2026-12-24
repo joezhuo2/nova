@@ -119,7 +119,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         shell.toggle_settings(&mut ui);
-        shell.panels.last_mut().unwrap().scroll.target = 9999.0;
+        shell.settings_tab = SETTINGS_TABS.iter().position(|t| *t == "Voice").unwrap();
         let draw = |ui: &mut Ui, shell: &mut Shell, keys: Vec<Key>| {
             ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
             ui.input.keys = keys;
@@ -127,7 +127,7 @@ mod tests {
             ui.end();
         };
         (0..120).for_each(|_| draw(&mut ui, &mut shell, Vec::new()));
-        assert!(ui.access.iter().any(|a| a.key == "heading:Voice"));
+        assert!(ui.access.iter().any(|a| a.key == "heading:Reading aloud"));
         let said = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).and_then(|a| a.value.clone()).unwrap();
         assert_eq!(["microphone", "voice-pause", "reading-voice", "reading-speed", "reading-volume"].map(|k| said(&ui, k)), [DEFAULT, "0.8 s", DEFAULT, "1×", "100%"]);
         let found = crate::voice::Found { mics: vec![("Desk mic".into(), "m1".into())], voices: vec![("Zira".into(), "v1".into())] };

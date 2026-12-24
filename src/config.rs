@@ -9,7 +9,7 @@ const RECENT_MAX: usize = 8;
 const QUIET: &str = "22:00-07:00";
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 58] = [
+pub const HOTKEYS: [(&str, &str, &str); 60] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -58,6 +58,8 @@ pub const HOTKEYS: [(&str, &str, &str); 58] = [
     ("back", "Previous chat you had open (Console)", "Ctrl+Left"),
     ("forward", "Next chat you had open (Console)", "Ctrl+Right"),
     ("reopen", "Reopen the chat you closed last (Console)", "Ctrl+Shift+T"),
+    ("close", "Close the card in focus", "Ctrl+W"),
+    ("close_all", "Close every open card", "Ctrl+Shift+W"),
     ("show", "Show or hide Nova from anywhere", "Ctrl+Alt+N"),
     ("quick", "Start a chat from anywhere", "Ctrl+Alt+Space"),
     ("auto_fix", "Auto-fix CI on or off", "Alt+Shift+F"),
@@ -481,7 +483,7 @@ fn parse(text: &str) -> Config {
     c.archived = t.get("archived").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.archived_folders = t.get("archived_folders").and_then(Value::as_array).into_iter().flatten().filter_map(|f| Some((f.get(0)?.as_str().filter(|f| !f.is_empty())?.into(), f.get(1)?.as_integer()?.try_into().ok()?))).collect();
     c.bar_pins = t.get("bar_pins").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-    c.bar_pins.retain(|p| p != "dispatch");
+    c.bar_pins.retain(|p| !["dispatch", "configure", "history", "system"].contains(&p.as_str()));
     if let Some(list) = t.get("dashboard").and_then(Value::as_array) {
         c.dashboard = crate::ui::bar::dashboard::known(list.iter().filter_map(Value::as_str).map(str::to_owned).collect());
     }

@@ -895,7 +895,7 @@ impl State {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && launch.model.as_deref().and_then(agents::acp::provider).is_none() => {
                 crash::log(&format!("Could not start claude in {}: {e}", launch.folder.display()));
                 self.shell.open_setup(&mut self.ui);
-                (self.shell.notice_ok, self.shell.notice) = (false, Some("Claude Code is not installed: install it in the Setup card".into()));
+                (self.shell.notice_ok, self.shell.notice) = (false, Some("Claude Code is not installed: install it in Manage > Installation".into()));
                 None
             }
             Err(e) => {
@@ -1223,24 +1223,44 @@ impl State {
         }
     }
 
-    fn coordinate(&mut self, folder: &std::path::Path) {
-        let Some(i) = self.shell.config.projects.iter().position(|p| p.folder == folder) else { return };
-        if self.demo {
-            return (self.shell.notice_ok, self.shell.notice) = (true, Some("The demo starts no coordinator".into()));
-        }
+    fn lead_config(&mut self, i: usize) -> Option<Config> {
         let mut c = self.shell.config.clone();
         c.use_project(i);
         c.worktree = false;
         c.as_lead();
-        if let Some((p, _)) = agents::acp::provider(&c.model) {
-            return (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{}: pick a Claude model on the project's Settings tab", ui::bar::projects::not_claude(p.name))));
+        let Some((p, _)) = agents::acp::provider(&c.model) else { return Some(c) };
+        (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{}: pick a Claude model on the project's Settings tab", ui::bar::projects::not_claude(p.name))));
+        None
+    }
+
+    fn coordinate(&mut self, folder: &std::path::Path) {
+        let Some(i) = self.shell.config.projects.iter().position(|p| p.folder == folder) else { return };
+        if self.lead_config(i).is_some() {
+            self.shell.open_lead(&mut self.ui, folder, "");
         }
+    }
+
+    fn lead(&mut self, folder: &std::path::Path, prompt: &str) {
+        let Some(i) = self.shell.config.projects.iter().position(|p| p.folder == folder) else { return self.shell.open_prompt(&mut self.ui, prompt) };
+        if self.demo {
+            self.shell.open_lead(&mut self.ui, folder, prompt);
+            return (self.shell.notice_ok, self.shell.notice) = (true, Some("The demo starts no coordinator".into()));
+        }
+        let Some(mut c) = self.lead_config(i) else { return self.shell.unsown() };
+        c.role = std::mem::take(&mut self.shell.next_role);
+        let role = c.role.clone();
         let p = &self.shell.config.projects[i];
         let (name, old) = (p.name.clone(), p.coordinator.clone());
         self.joining = Some(Join { task: Some(context::project(folder)), called: false, role: Some(name.clone()) });
-        let id = self.launch_as(c, "", true);
+        let id = self.launch_as(c, prompt, true);
         self.joining = None;
-        let Some(id) = id else { return };
+        let Some(id) = id else {
+            let said = self.shell.notice.take();
+            self.shell.next_role = role;
+            self.shell.open_lead(&mut self.ui, folder, prompt);
+            self.shell.notice = said;
+            return;
+        };
         self.store.apply(&id, AgentEvent::Title(format!("Coordinator: {name}").chars().take(60).collect()));
         if !old.is_empty() {
             self.relink(&old, &id);
@@ -2137,7 +2157,7 @@ impl State {
     }
 
     fn steer(&mut self, c: calls::Call) {
-        let off = (!self.shell.config.computer).then(|| "Computer use is switched off in Nova: the user turns it on in Settings, under New agents".to_string());
+        let off = (!self.shell.config.computer).then(|| "Computer use is switched off in Nova: the user turns it on in Settings, under Behaviour".to_string());
         if let Some(why) = off.or_else(|| self.denied(&c)) {
             _ = c.reply.send(Err(why));
             return;
@@ -2834,7 +2854,7 @@ impl State {
         let folder = match action {
             Action::Launch(_) => self.shell.config.folder.clone(),
             Action::Send(id, _) | Action::Work(id, ..) if !self.drivers.iter().any(|d| d.id == *id) => self.store.get(id).map(|a| a.folder.clone()),
-            Action::Coordinate(folder) => Some(folder.clone()),
+            Action::Lead(folder, _) => Some(folder.clone()),
             _ => None,
         }?;
         remote::distro_of(&folder).filter(|d| self.woken.get(d).is_none_or(|t| t.elapsed() > WOKEN))
@@ -2956,6 +2976,7 @@ impl State {
                 (self.ui.input.down, self.dragging) = (false, false);
             }
             Some(Action::Coordinate(folder)) => self.coordinate(&folder),
+            Some(Action::Lead(folder, prompt)) => self.lead(&folder, &prompt),
             Some(Action::Promote(id)) => self.promote(&id),
             Some(Action::Pause(folder)) => self.pause(&folder),
             Some(Action::Resolve(id, on)) => self.resolve(&id, on),
