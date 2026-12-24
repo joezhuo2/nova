@@ -485,7 +485,8 @@ fn parse(text: &str) -> Config {
     c.bar_pins = t.get("bar_pins").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.bar_pins.retain(|p| p != "dispatch");
     if let Some(list) = t.get("dashboard").and_then(Value::as_array) {
-        c.dashboard = crate::ui::bar::dashboard::known(list.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+        let names = |list: &Vec<Value>| list.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+        c.dashboard = crate::ui::bar::dashboard::known(names(list), t.get("dashboard_known").and_then(Value::as_array).map(names));
     }
     c.system_details = flag("system_details", false);
     c.remote_default = flag("remote_default", false);
@@ -577,6 +578,7 @@ pub fn render(c: &Config) -> String {
     t.insert("archived_folders".into(), Value::Array(c.archived_folders.iter().map(|(f, at)| Value::Array(vec![path(f), Value::Integer(*at as i64)])).collect()));
     t.insert("bar_pins".into(), Value::Array(c.bar_pins.iter().cloned().map(Value::String).collect()));
     t.insert("system_details".into(), Value::Boolean(c.system_details));
+    t.insert("dashboard_known".into(), Value::Array(crate::ui::bar::dashboard::SECTIONS.iter().map(|s| Value::String(s.0.into())).collect()));
     t.insert("dashboard".into(), Value::Array(c.dashboard.iter().cloned().map(Value::String).collect()));
     t.insert("group_sessions".into(), Value::Boolean(c.group_sessions));
     t.insert("layout".into(), Value::String(c.layout.clone()));
@@ -1574,8 +1576,13 @@ bad line
         assert_eq!(on(&c), [true, false, true, true, false], "a worktree's subfolder is the main folder's subfolder");
         assert_eq!(parse(&render(&c)), c);
         assert_eq!(parse("remote_scope = \"x\"").remote_scope, "all");
-        assert_eq!(parse("dashboard = [\"tasks\", \"gone\", 3, \"usage\", \"tasks\"]").dashboard, ["tasks", "usage"], "an unknown section or a second copy is left out");
-        assert_eq!((parse("dashboard = []").dashboard.len(), parse("dashboard = 1").dashboard), (0, Config::default().dashboard));
+        assert_eq!(parse("dashboard = [\"tasks\", \"gone\", 3, \"usage\", \"tasks\"]").dashboard, ["tasks", "usage", "updates"], "an unknown section or a second copy is left out, and a section newer than the list joins it");
+        assert_eq!((parse("dashboard = []").dashboard, parse("dashboard = 1").dashboard), (vec!["updates".to_string()], Config::default().dashboard));
+        let mut chosen = parse("dashboard = [\"worktrees\", \"usage\"]");
+        chosen.dashboard.retain(|s| s != "updates");
+        assert_eq!(parse(&render(&chosen)).dashboard, ["worktrees", "usage"], "a section switched off stays off");
+        chosen.dashboard.clear();
+        assert!(parse(&render(&chosen)).dashboard.is_empty());
         assert_eq!(parse("bar_pins = [\"tasks\", \"dispatch\", \"notes\"]").bar_pins, ["tasks", "notes"], "its More row is gone, so its pin goes too");
         _ = std::fs::remove_dir_all(&root);
     }

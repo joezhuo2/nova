@@ -95,20 +95,25 @@ impl Shell {
         self.focus_on(ui, "", Panel { worktrees: true, ..Panel::default() });
     }
 
-    pub(super) fn worktrees_card(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, area: Rect, focused: bool) {
+    pub(super) fn known_trees(&self, store: &Store) -> (Vec<Tree>, bool, bool) {
         let is_demo = self.repos.demo.is_some();
         if !is_demo {
             let folders = || {
-                let known = self.config.projects.iter().flat_map(|p| std::iter::once(&p.folder).chain(&p.folders)).chain(v.store.agents.iter().filter(|a| a.parent.is_none()).map(|a| &a.home));
+                let known = self.config.projects.iter().flat_map(|p| std::iter::once(&p.folder).chain(&p.folders)).chain(store.agents.iter().filter(|a| a.parent.is_none()).map(|a| &a.home));
                 let mut seen = HashSet::new();
                 known.filter(|f| !f.as_os_str().is_empty() && crate::remote::split(f).is_none() && seen.insert(*f)).cloned().collect()
             };
             refresh(&self.code.trees, folders);
         }
-        let (trees, busy, asked, removing) = {
-            let t = lock(&self.code.trees);
-            (if is_demo { demo() } else { t.list.clone() }, t.busy || !t.removing.is_empty(), t.asked.is_some() || cfg!(test) || is_demo, t.removing.clone())
-        };
+        let t = lock(&self.code.trees);
+        (if is_demo { demo() } else { t.list.clone() }, t.busy, t.asked.is_some() || cfg!(test) || is_demo)
+    }
+
+    pub(super) fn worktrees_card(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, area: Rect, focused: bool) {
+        let is_demo = self.repos.demo.is_some();
+        let (trees, busy, asked) = self.known_trees(v.store);
+        let removing = lock(&self.code.trees).removing.clone();
+        let busy = busy || !removing.is_empty();
         let now = crate::context::now();
         let key = |t: &Tree| format!("worktree:{}", t.path.display());
         let chat = |t: &Tree| v.store.agents.iter().filter(|a| a.parent.is_none() && a.folder.starts_with(&t.path)).max_by_key(|a| a.since);

@@ -1322,9 +1322,14 @@ rows stay, and so does the thinking orb.
 - **Dashboard**, in the bar's `☰` menu, shows the most important lines of the
   other cards in one place: your plan limits with today's tokens, agents that
   need you, background tasks, the next scheduled prompts, working agents, how
-  busy the computer is and what this version changed. Click a line to open that chat or task, or a
+  busy the computer is, which agent CLIs have an update and what this version
+  changed. The **System** section shows the four rings of the System card in one
+  row. Click a line to open that chat or task, or a
   heading to open its full card. **Edit** switches sections on and off and
-  moves them up or down (`Shift`+`↑` and `Shift`+`↓`). While it is open, today's
+  moves them up or down (`Shift`+`↑` and `Shift`+`↓`). Three sections start off:
+  **Recent artifacts**, **Pull requests and issues** (open ones first) and
+  **Worktrees**; a click opens the document, the page on GitHub or the folder. They
+  use what their full cards load, no more often than those do. While it is open, today's
   tokens are counted again every 10 minutes.
 - **Usage history**, in the bar's `☰` menu and opened by `/stats`, charts
   the tokens of every Claude Code session on this computer: per day for the

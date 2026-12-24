@@ -15123,7 +15123,7 @@ mod tests {
         step(&mut ui, &mut shell, Vec::new(), Some("dash-show:notes"));
         step(&mut ui, &mut shell, Vec::new(), None);
         step(&mut ui, &mut shell, Vec::new(), Some("dash-up:agents"));
-        assert_eq!(shell.config.dashboard, ["usage", "needs", "tasks", "agents", "schedules", "system"]);
+        assert_eq!(shell.config.dashboard, ["usage", "needs", "tasks", "agents", "schedules", "system", "updates"]);
         step(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], None);
         rest(&mut ui, &mut shell);
         assert!(shell.top().dashboard && !shell.top().closing && label(&ui, "dash:notes").is_none(), "Esc leaves the editing, not the card");
