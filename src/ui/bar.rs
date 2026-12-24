@@ -4428,7 +4428,7 @@ impl Shell {
         } else {
             ui.motes.clear();
         }
-        action.or_else(|| self.import_chunk())
+        action.or_else(|| std::mem::take(&mut self.sessions.restage).then_some(Action::Hidden)).or_else(|| self.import_chunk())
     }
 
     fn show_file(&mut self, ui: &mut Ui, p: &mut Panel, folder: &Path, key: Option<String>) {

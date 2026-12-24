@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use crate::remote::{Host, Remote};
 use crate::schedule::Schedule;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use toml::{Table, Value};
 
 const RECENT_MAX: usize = 8;
@@ -205,6 +206,7 @@ pub struct Config {
     pub continue_on_reset: bool,
     pub starred: Vec<String>,
     pub archived: Vec<String>,
+    pub archived_folders: Vec<(PathBuf, u64)>,
     pub group_sessions: bool,
     pub layout: String,
     pub theme: String,
@@ -357,6 +359,7 @@ impl Default for Config {
             continue_on_reset: false,
             starred: Vec::new(),
             archived: Vec::new(),
+            archived_folders: Vec::new(),
             group_sessions: false,
             layout: "orbit".into(),
             theme: "dark".into(),
@@ -455,6 +458,7 @@ fn parse(text: &str) -> Config {
     c.hidden_models = t.get("hidden_models").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.starred = t.get("starred").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.archived = t.get("archived").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    c.archived_folders = t.get("archived_folders").and_then(Value::as_array).into_iter().flatten().filter_map(|f| Some((f.get(0)?.as_str().filter(|f| !f.is_empty())?.into(), f.get(1)?.as_integer()?.try_into().ok()?))).collect();
     c.bar_pins = t.get("bar_pins").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.bar_pins.retain(|p| p != "dispatch");
     c.remote_default = flag("remote_default", false);
@@ -541,6 +545,7 @@ pub fn render(c: &Config) -> String {
     t.insert("hidden_models".into(), Value::Array(c.hidden_models.iter().cloned().map(Value::String).collect()));
     t.insert("starred".into(), Value::Array(c.starred.iter().cloned().map(Value::String).collect()));
     t.insert("archived".into(), Value::Array(c.archived.iter().cloned().map(Value::String).collect()));
+    t.insert("archived_folders".into(), Value::Array(c.archived_folders.iter().map(|(f, at)| Value::Array(vec![path(f), Value::Integer(*at as i64)])).collect()));
     t.insert("bar_pins".into(), Value::Array(c.bar_pins.iter().cloned().map(Value::String).collect()));
     t.insert("group_sessions".into(), Value::Boolean(c.group_sessions));
     t.insert("layout".into(), Value::String(c.layout.clone()));
@@ -1014,6 +1019,21 @@ impl Config {
     pub fn toggle_compact(&mut self, own: bool) {
         let on = !self.compact_early.unwrap_or(own);
         self.compact_early = (on != own).then_some(on);
+    }
+
+    pub fn put_away(&self, folder: &Path) -> bool {
+        self.archived_folders.iter().any(|f| folder.starts_with(&f.0))
+    }
+
+    pub fn archive_folder(&mut self, folder: &Path) {
+        self.archived_folders.retain(|f| !f.0.starts_with(folder));
+        self.archived_folders.push((folder.into(), SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())));
+    }
+
+    pub fn bring_back(&mut self, folder: &Path) -> bool {
+        let before = self.archived_folders.len();
+        self.archived_folders.retain(|f| !folder.starts_with(&f.0));
+        before != self.archived_folders.len()
     }
 
     pub fn set_folder(&mut self, folder: Option<PathBuf>) {
@@ -1668,10 +1688,20 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
 
     #[test]
     fn starred_and_archived_sessions_and_grouping_round_trip() {
-        let c = Config { starred: vec!["a".into()], archived: vec!["b".into(), "c".into()], group_sessions: true, folder_order: vec!["/w/b".into(), "/w/a".into()], ..Config::default() };
+        let c = Config { starred: vec!["a".into()], archived: vec!["b".into(), "c".into()], archived_folders: vec![("/w/old".into(), 1_766_000_000)], group_sessions: true, folder_order: vec!["/w/b".into(), "/w/a".into()], ..Config::default() };
         assert_eq!(parse(&render(&c)), c);
         let d = parse("");
-        assert!(d.starred.is_empty() && d.archived.is_empty() && !d.group_sessions && d.folder_order.is_empty());
+        assert!(d.starred.is_empty() && d.archived.is_empty() && d.archived_folders.is_empty() && !d.group_sessions && d.folder_order.is_empty());
+    }
+
+    #[test]
+    fn an_archived_folder_takes_everything_under_it_and_comes_back_whole() {
+        let mut c = Config::default();
+        c.archive_folder(Path::new("/work/api/docs"));
+        c.archive_folder(Path::new("/work/api"));
+        assert_eq!(c.archived_folders.len(), 1, "the folder above takes in the one below");
+        assert_eq!(["/work/api", "/work/api/src", "/work/api2", "/work"].map(|f| c.put_away(Path::new(f))), [true, true, false, false]);
+        assert!(!c.bring_back(Path::new("/work/api2")) && c.bring_back(Path::new("/work/api/src")) && c.archived_folders.is_empty());
     }
 
     #[test]

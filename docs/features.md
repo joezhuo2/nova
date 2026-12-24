@@ -94,8 +94,12 @@ rows stay, and so does the thinking orb.
   session started in a worktree is listed under the main repository's folder.
   Its tooltip shows the folder it works in now. Drag a folder's row up or down to
   reorder the folders (the order is saved), or right-click it for **New chat
-  here**, **Open the folder**, **Copy its path**, **Fold it**, **Move up** and
-  **Move down**. Each folder lists its 5 newest main
+  here**, **Open the folder**, **Copy its path**, **Fold it**, **Move up**,
+  **Move down** and **Archive**. **Archive**, also a button on a folder's row
+  while you rest on it, hides the folder, its subfolders and all their
+  sessions and strands. Only a session that failed or needs permission still
+  shows. The eye button shows archived folders, dimmed, with **Unarchive**, and
+  a new chat in the folder or below it brings the whole folder back. Each folder lists its 5 newest main
   chats, then **Show N more**. The list holds every saved session, not only
   the ones in the scene: **Finished strands fade after** and **Most strands in
   scene** do not apply to it. A session that is no longer in the scene shows

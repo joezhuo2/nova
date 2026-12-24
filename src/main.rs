@@ -2011,6 +2011,9 @@ impl State {
         let effort = c.modes().effort(&c.model, &c.effort);
         let launch = Launch { folder, model: Some(c.model_for(&c.model)), effort: Some(effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env(), modes: c.modes() };
         let (id, uuid) = self.start(&launch, &sent)?;
+        if self.shell.config.bring_back(&home) {
+            self.shell.config.save();
+        }
         self.took_calls(&id, None, token);
         self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder: launch.folder.clone(), model: c.model, mode: c.mode });
         self.watch_over(&id, &launch);

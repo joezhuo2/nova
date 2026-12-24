@@ -285,7 +285,7 @@ Library (Artifacts, Skills, Plugins, Connectors), Setup (Permission rules, Claud
 | Sessions  N    [sort] [pin] [v]    |  header (drag to move)
 | [search ............] [group][eye] |  group by project, show archived
 |------------------------------------|
-| > folder or project          N     |  group header (when grouped, folds)
+| > folder or project          N     |  group header (folds; hovered, N is [a])
 |  [dot] session title  [*][a][r][x] |  rows (star, archive, rename, delete)
 |     subagent row                   |
 |     > work · 3 chats               |  folder its agents made (folds)
@@ -300,6 +300,7 @@ Library (Artifacts, Skills, Plugins, Connectors), Setup (Permission rules, Claud
 | Which rows show, order, subagent nesting | Filter, sort, urgency | `ui/sessions.rs` | `fn rows`, `fn listed`, `enum Row`, `fn urgency` |
 | Other providers' chats after a restart | Listed again from `chats.json` and `chats/<id>.json` in the app data dir; read-only ones hand off to a new chat | `agents/chats.rs`, `main.rs` | `chats::restore`, `chats::keep`, `chats::forget`, `fn take_restored`, `fn carry_on` |
 | Star, archive, group by project | Starred first, archived hidden (also from the scene), folder headers; saved in `config.toml` | `ui/sessions.rs`, `scene/live.rs` | `fn shelved`, `fn grouped`, `fn group_name`, `Sessions::hidden`; `set_hidden` |
+| Archive a folder | On a hovered folder row in place of its count, and in its right-click menu; takes everything under the folder, and a new chat there brings it back | `ui/sessions.rs`, `ui/nest.rs`, `config.rs` | `fn shelve_folder`, `Sessions::settle`, `Nest::away`; `Config::archived_folders`, `fn put_away`, `fn bring_back` |
 | Group and show-archived toggles | Two icon buttons right of the search field | `ui/sessions.rs` | `Sessions::build` (the `toggles` array) |
 | Multi-select and Delete N bar | Ctrl/Shift click, Ctrl+A, bottom bar that asks once more | `ui/sessions.rs` | `fn pick`, `Sessions::bulk_bar`, `fn confirm_bulk` |
 | Deleting sessions off the UI thread | Recycle Bin, then the notice | `main.rs` | `fn delete`, `fn recycle_session`, `nova_deleted` in `fn pump`; text in `sessions::deleted` |
