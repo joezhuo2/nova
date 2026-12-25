@@ -14527,6 +14527,12 @@ mod tests {
         assert!(said(&ui, "project-task:2").ends_with("Waits for #1") && !on(&ui, "project-tasks-none"));
         assert!(matches!(click(&mut ui, &mut shell, "project-task:1"), Some(Action::Open(id)) if id == "gone"));
         shell.panels.last_mut().unwrap().closing = false;
+        for _ in 0..5 {
+            crate::team::edit(shell.team.list(&api), &serde_json::json!({"action": "add", "name": "Old", "done": true}), &[]).unwrap();
+        }
+        settle(&mut ui, &mut shell);
+        assert!(said(&ui, "project-tasks-older") == "2 more done" && on(&ui, "project-task:7") && !on(&ui, "project-task:3"), "only the last finished tasks take room");
+        shell.team.list(&api).retain(|t| !t.done);
         settle(&mut ui, &mut shell);
         assert!(matches!(click(&mut ui, &mut shell, "project-thread:gone-resolve"), Some(Action::Resolve(id, true)) if id == "gone"));
         assert!(matches!(click(&mut ui, &mut shell, "project-thread:done-reopen"), Some(Action::Resolve(id, false)) if id == "done"));

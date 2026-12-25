@@ -261,7 +261,8 @@ fn entry(title: &str) -> String {
 
 pub fn record(dir: &Path, title: &str, o: &Outcome, model: &str, now: u64) {
     let (kind, start) = ("tests", entry(title));
-    let old: Vec<usize> = crate::context::entries(dir, kind).iter().enumerate().filter(|(_, e)| e.retired.is_none() && e.model != crate::context::HUMAN && e.text.starts_with(&start)).map(|(i, _)| i + 1).collect();
+    let same = (!o.commit.is_empty()).then(|| format!("{start}{}:", short(&o.commit)));
+    let old: Vec<usize> = crate::context::entries(dir, kind).iter().enumerate().filter(|(_, e)| e.retired.is_none() && e.model != crate::context::HUMAN && e.text.starts_with(&start) && same.as_ref().is_none_or(|s| !e.text.starts_with(s))).map(|(i, _)| i + 1).collect();
     if crate::context::add(dir, kind, &o.line(title), "high", if model.trim().is_empty() { "nova" } else { model }, now).is_ok() {
         for n in old {
             _ = crate::context::retire(dir, kind, n, "a newer result of this thread replaced it", "nova", now);
@@ -395,7 +396,7 @@ impl Loop {
     }
 
     pub fn fix_prompt(&self) -> String {
-        format!("{}round {} of {MOST_ROUNDS}, {} to fix\n{QUOTED}\nThe chat that checked your work found the faults below. Fix the ones that are real and commit. Then call thread_result again: say in not_checked which fault you left and why. The fix is checked again.\n\n{}", HEADS[1], self.round, count(self.faults.len(), "fault"), bullets(&self.faults))
+        format!("{}round {} of {MOST_ROUNDS}, {} to fix\n{QUOTED}\nThe chat that checked your work found the faults below. Fixing them is part of your job, also where your first prompt did not name them. Commit the fixes. Leave a fault only if it is wrong. Then call thread_result again: say in not_checked which fault you left and why. The fix is checked again.\n\n{}", HEADS[1], self.round, count(self.faults.len(), "fault"), bullets(&self.faults))
     }
 
     pub fn check_prompt(&self) -> String {
@@ -972,8 +973,10 @@ mod tests {
         let shared = dir.join("shared");
         record(&shared, "Login page", &o, "claude-haiku-5-5", 100);
         record(&shared, "Login page", &Outcome { commit: last.head.clone(), ..Outcome::default() }, "", 200);
+        record(&shared, "Login page", &Outcome { commit: last.head.clone(), faults: vec!["x".into()], ..Outcome::default() }, "", 300);
         let all = crate::context::entries(&shared, "tests");
-        assert!(all.len() == 2 && all[0].retired.is_some() && all[1].retired.is_none() && all[1].text.starts_with(&format!("Result of Login page @{}: ", short(&last.head))), "{all:?}");
+        assert!(all[2].retired.is_none(), "what passed on the same commit still counts");
+        assert!(all.len() == 3 && all[0].retired.is_some() && all[1].retired.is_none() && all[1].text.starts_with(&format!("Result of Login page @{}: ", short(&last.head))), "{all:?}");
         _ = std::fs::remove_dir_all(&dir);
     }
 

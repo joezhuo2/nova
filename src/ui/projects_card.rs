@@ -17,6 +17,7 @@ const DESIGN: usize = 4;
 const THREADS: usize = 5;
 const GROUPS: [&str; 6] = ["Ready for review", "Waiting on you", "Working", "Landing", "Idle", "Resolved"];
 const DEFAULTS: [&str; 3] = ["Model", "Effort", "Permission mode"];
+const DONE_SHOWN: usize = 3;
 const UNSET: &str = "Bar's choice";
 
 #[derive(Clone)]
@@ -214,7 +215,10 @@ impl Shell {
         }).collect();
         rows.sort_by_key(|r| r.0);
         let open = rows.iter().filter(|r| r.0 < 3).count();
-        std::iter::once(line("project-tasks", format!("Tasks ({open} open)"), DIM)).chain(rows.into_iter().map(|r| r.1)).collect()
+        let older = rows.len().saturating_sub(open + DONE_SHOWN);
+        rows.drain(open..open + older);
+        let more = (older > 0).then(|| line("project-tasks-older", format!("{older} more done"), DIM));
+        std::iter::once(line("project-tasks", format!("Tasks ({open} open)"), DIM)).chain(rows.into_iter().map(|r| r.1)).chain(more).collect()
     }
 
     pub fn pin_file(&mut self, folder: &Path, file: PathBuf) {

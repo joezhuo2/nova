@@ -1650,7 +1650,7 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
   faults. It takes the old chat's place on the Threads tab; the old chat stays in
   the session list and says so.
 - **Tasks.** The coordinator keeps one list per project, shown at the top of the Threads tab: each task is
-  **In progress**, **Ready**, waiting for others or **Done**. A task becomes ready
+  **In progress**, **Ready**, waiting for others or **Done**. Of the finished ones only the last three show. A task becomes ready
   by itself once all it waits for is done, and the coordinator is told. Resolving
   a thread finishes its task. A click on a task opens its thread.
 - Threads are grouped as **Ready for review** (an open pull request), **Waiting
