@@ -109,6 +109,7 @@ pub struct Look {
     pub id: String,
     pub seen: String,
     pub stale: bool,
+    pub there: bool,
     pub change: Result<Vec<crate::agents::diff::Hunk>, String>,
 }
 
@@ -700,7 +701,7 @@ fn look(place: Option<&Place>, p: &Proposal) -> Look {
     let got = place.ok_or_else(|| "This folder is not a notes folder any more: choose it again, or skip this".to_string()).and_then(|place| outcome(place, p));
     let seen = got.as_ref().ok().and_then(|g| g.0.as_deref()).map(stamp).unwrap_or_default();
     let lf = |t: &str| t.replace("\r\n", "\n");
-    Look { id: p.id.clone(), stale: got.is_ok() && seen != p.base, seen, change: got.map(|(old, new)| if p.kind == Kind::Outdated { Vec::new() } else { crate::agents::diff::hunks(&lf(old.as_deref().unwrap_or_default()), &lf(&new)) }) }
+    Look { id: p.id.clone(), there: place.and_then(|x| resolve(x, &p.path).ok()).is_some_and(|f| f.is_file()), stale: got.is_ok() && seen != p.base, seen, change: got.map(|(old, new)| if p.kind == Kind::Outdated { Vec::new() } else { crate::agents::diff::hunks(&lf(old.as_deref().unwrap_or_default()), &lf(&new)) }) }
 }
 
 pub fn show(hub: &Shared, place: Option<Place>, p: Proposal) {

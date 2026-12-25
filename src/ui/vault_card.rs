@@ -43,6 +43,17 @@ fn drafts() -> Option<PathBuf> {
     if cfg!(test) { Some(std::env::temp_dir().join(format!("nova-notes-drafts-{}", std::process::id()))) } else { crate::config::dir().map(|d| d.join("notes-drafts")) }
 }
 
+fn failure(ui: &mut Ui, text: &str, at: Rect, clip: Rect) -> bool {
+    let (size, small, bar, gap) = (ui.px(13.0), ui.px(12.0), ui.px(ROW), ui.px(S8));
+    let h = ui.wrapped_height(text, size, at.w);
+    ui.wrapped(text, Vec2::new(at.x, at.y), size, RED, Font::Text, at.w, Some(clip));
+    ui.describe("notes-failed", Role::Label, text, Rect { h, ..at }.intersect(&clip));
+    let wide = ui.measure("Choose again", small, Font::Text) + ui.px(S16);
+    let c = word_chip(ui, "Choose again", at.x + wide, Rect::new(at.x, at.y + h + gap, at.w, bar), clip);
+    ui.describe("notes-choose", Role::Button, "Choose the notes folder again", c);
+    ui.clicked(c)
+}
+
 struct Entry<'a> {
     key: String,
     text: &'a str,
@@ -156,6 +167,12 @@ impl Shell {
             if free && !query.is_empty() && ui.key(NamedKey::Escape) {
                 ui.set_input(self.vault_input, "");
             }
+            let asked = query.to_lowercase();
+            let waiting: Vec<&Proposal> = waiting.iter().filter(|w| {
+                let text = [&w.path, &w.heading, &w.why, &w.text].map(|t| t.to_lowercase()).join("\n");
+                asked.split_whitespace().all(|word| text.contains(word))
+            }).collect();
+            let failed = found.failed.as_ref().filter(|_| narrow && !busy);
             let total = waiting.len() + hits.len();
             let step = if free { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
             if step != 0 && total > 0 {
@@ -185,7 +202,7 @@ impl Shell {
             let list = Rect { y: view.y + bar + ui.px(S4), h: (view.h - bar - ui.px(S4)).max(0.0), ..view };
             let head = ui.px(S24);
             let asks = if waiting.is_empty() { 0.0 } else { head + row * waiting.len() as f32 + gap };
-            let content = asks + head + row * hits.len() as f32;
+            let content = asks + head + row * hits.len() as f32 + failed.map_or(0.0, |e| ui.wrapped_height(e, size, view.w - gap * 2.0) + gap + bar);
             if let Some(r) = p.row.filter(|_| step != 0) {
                 let y = if r < waiting.len() { head + row * r as f32 } else { asks + head + row * (r - waiting.len()) as f32 };
                 p.scroll.target = p.scroll.target.min(y - if r == 0 { head } else { 0.0 }).max(y + row - list.h);
@@ -219,8 +236,7 @@ impl Shell {
             let said = match (&found.failed, hits.len()) {
                 _ if place.is_none() => "No notes folder is chosen".into(),
                 _ if busy && ui.time - self.vault_view.since > SLOW => "Reading your notes…".to_string(),
-                (Some(_), _) if !narrow => String::new(),
-                (Some(e), _) => e.clone(),
+                (Some(_), _) => String::new(),
                 (_, 0) if busy => String::new(),
                 (_, 0) if query.is_empty() => "No Markdown files in this folder".into(),
                 (_, 0) => "No note matches".into(),
@@ -229,7 +245,13 @@ impl Shell {
                     format!("{}{left}", inspect::plural(n, if query.is_empty() { "note" } else { "match" }).replace("matchs", "matches"))
                 }
             };
-            label(ui, "notes-found", &said, y0 + asks, if found.failed.is_some() && !busy { RED } else { DIM });
+            if let Some(e) = failed {
+                if failure(ui, e, Rect { x: list.x + gap, y: y0 + asks, w: list.w - gap * 2.0, ..list }, list) {
+                    action = Some(self.vault_again(place.as_ref()));
+                }
+            } else {
+                label(ui, "notes-found", &said, y0 + asks, DIM);
+            }
             let from = y0 + asks + head;
             let first = ((list.y - from) / row).floor().max(0.0) as usize;
             let last = (((list.y + list.h - from) / row).ceil().max(0.0) as usize).min(hits.len());
@@ -290,14 +312,8 @@ impl Shell {
             self.vault_proposal(ui, p, side, focused, w, own.as_ref());
         } else if let Some(e) = found.failed.as_ref().filter(|_| !busy) {
             let view = ui.well(side);
-            let h = ui.wrapped_height(e, size, view.w);
-            ui.wrapped(e, Vec2::new(view.x, view.y), size, RED, Font::Text, view.w, Some(view));
-            let wide = ui.measure("Choose again", small, Font::Text) + ui.px(S16);
-            let c = word_chip(ui, "Choose again", view.x + wide, Rect::new(view.x, view.y + h + gap, view.w, bar), view);
-            ui.describe("notes-choose", Role::Button, "Choose the notes folder again", c);
-            if ui.clicked(c) {
-                let global = place.as_ref().map(|x| &x.root) == self.config.notes_folder.as_ref();
-                action = Some(Action::NotesFolder(self.config.projects.iter().find(|q| !global && q.notes.as_ref() == place.as_ref().map(|x| &x.root)).map(|q| q.folder.clone())));
+            if failure(ui, e, view, view) {
+                action = Some(self.vault_again(place.as_ref()));
             }
         } else {
             let view = ui.well(side);
@@ -311,6 +327,19 @@ impl Shell {
         action
     }
 
+    fn vault_again(&self, place: Option<&Place>) -> Action {
+        let global = place.map(|x| &x.root) == self.config.notes_folder.as_ref();
+        Action::NotesFolder(self.config.projects.iter().find(|q| !global && q.notes.as_ref() == place.map(|x| &x.root)).map(|q| q.folder.clone()))
+    }
+
+    pub(super) fn vault_keep(&mut self, ui: &Ui, f: &editor::FileView) -> bool {
+        let id = f.path.file_stem().filter(|_| f.edited && f.path.parent().map(Path::to_path_buf) == drafts()).map(|s| s.to_string_lossy().into_owned());
+        let Some(id) = id.filter(|id| vault::lock(&self.vault).waiting.iter().any(|w| w.id == *id)) else { return false };
+        let kept = vault::edit(&self.vault, &id, &ui.inputs[f.input].text()).is_ok();
+        self.notes_again();
+        kept
+    }
+
     fn vault_file(&mut self, ui: &mut Ui, p: &mut Panel, side: Rect, focused: bool) {
         let Some(f) = p.file.as_mut() else { return };
         let editing = self.vault_view.editing.clone().filter(|e| e.1 == f.path);
@@ -318,7 +347,7 @@ impl Shell {
         let home = std::env::home_dir().unwrap_or_default();
         let own = self.config.notes_places().iter().find_map(|x| f.path.strip_prefix(&x.root).ok().map(Path::to_path_buf));
         let title = match &editing {
-            Some((id, _)) => format!("Proposed text for {}", name(id)),
+            Some((id, _)) => format!("{} (proposed)", name(id)),
             None if own.is_some() => crate::privacy::place(&own.unwrap_or_default()),
             None => f.path.strip_prefix(&home).map_or(crate::privacy::place(&f.path), |r| crate::privacy::place(&Path::new("~").join(r))),
         };
@@ -377,7 +406,8 @@ impl Shell {
             Some(Ok(hunks)) => {
                 ready = true;
                 if look.as_ref().is_some_and(|l| l.stale) {
-                    lines.push(("This note changed on disk after the proposal. What follows is against the note as it is now".into(), AMBER, None, Font::Text));
+                    let rest = if hunks.is_empty() { "" } else { ". What follows is against the note as it is now" };
+                    lines.push((format!("This note changed on disk after the proposal{rest}"), AMBER, None, Font::Text));
                 }
                 for h in hunks {
                     if w.kind != Kind::New {
@@ -423,6 +453,7 @@ impl Shell {
             Kind::Outdated if ready => vec![("Open note", "Read it and bring it up to date yourself"), ("Keep", "The note stays as it is and this goes away"), ("Delete", "Asks once more, then moves the note to the recycle bin")],
             Kind::Outdated => vec![("Skip", "Drops the proposal; nothing is written")],
             _ if ready => vec![("Accept", "Saves exactly what is shown above"), ("Edit", "Change the proposed text first"), ("Skip", "Drops the proposal; nothing is written")],
+            _ if look.as_ref().is_some_and(|l| !l.there) => vec![("Skip", "Drops the proposal; nothing is written")],
             _ => vec![("Open note", "Read it and make the change yourself"), ("Skip", "Drops the proposal; nothing is written")],
         };
         if focused && ui.key(NamedKey::Tab) {
@@ -559,6 +590,10 @@ mod tests {
         let who = vault::Asker { id: "c1".into(), title: "Fix login".into(), mask: Default::default(), auto: false };
         let place = shell.config.notes_places().remove(0);
         vault::call(&shell.vault, &place, &who, "notes_propose", &serde_json::json!({"kind": "new", "path": "work/login.md", "text": "tokens last an hour", "why": "Cost a day"})).unwrap();
+        (0..60).for_each(|_| _ = draw(&mut ui, &mut shell, Vec::new(), None));
+        assert!(!ui.access.iter().any(|a| a.key.starts_with("notes-proposal:")), "a search leaves out proposals that do not match");
+        let input = shell.vault_input;
+        ui.set_input(input, "");
         let at = until(&mut ui, &mut shell, "notes-proposal:0");
         assert!(shell.notice.as_ref().is_some_and(|n| n.contains("Fix login proposes a note")) && !base.join("work").join("login.md").exists());
         draw(&mut ui, &mut shell, Vec::new(), Some(at));
@@ -574,6 +609,10 @@ mod tests {
             draw(&mut ui, &mut shell, Vec::new(), None);
             std::thread::sleep(Duration::from_millis(5));
         }
+        ui.set_input(input, "tokens last three hours");
+        shell.panels.last_mut().unwrap().file.as_mut().unwrap().edited = true;
+        shell.save_drafts(&ui);
+        assert_eq!(vault::lock(&shell.vault).waiting[0].text, "tokens last three hours", "an unsaved edit outlives a restart");
         ui.set_input(input, "tokens last two hours");
         let file = shell.panels.last_mut().unwrap().file.as_mut().unwrap();
         (file.focus, file.edited) = (true, true);

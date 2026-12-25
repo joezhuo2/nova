@@ -4211,6 +4211,11 @@ impl Shell {
     pub fn save_drafts(&mut self, ui: &Ui) {
         self.code.review.flush(ui, self.repos.demo.is_some());
         self.code.issue.flush(ui, self.repos.demo.is_some());
+        let panels = std::mem::take(&mut self.panels);
+        for f in panels.iter().flat_map(Panel::all).flat_map(|p| p.file.iter().chain(&p.kept)) {
+            self.vault_keep(ui, f);
+        }
+        self.panels = panels;
         let Some(file) = self.drafts_file.clone() else { return };
         if let Some(job) = self.drafts_job.take() {
             _ = job.join();
@@ -4384,8 +4389,8 @@ impl Shell {
             .into_iter()
             .partition(|p| !(p.closing && p.open_t < 0.02) && p.aim.as_deref().is_none_or(|id| v.store.get(id).is_some()));
         for p in gone.iter().flat_map(Panel::all) {
-            if let Some(f) = p.file.iter().chain(&p.kept).find(|f| f.edited) {
-                (self.notice_ok, self.notice) = (false, Some(format!("Closed without saving {}", f.name())));
+            for f in p.file.iter().chain(&p.kept).filter(|f| f.edited) {
+                (self.notice_ok, self.notice) = if self.vault_keep(ui, f) { (true, Some("Your changes are kept in the proposed note".into())) } else { (false, Some(format!("Closed without saving {}", f.name()))) };
             }
             if let Some(id) = p.draft_key() {
                 let kept = p.draft(ui);
