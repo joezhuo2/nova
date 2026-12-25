@@ -6,8 +6,8 @@ const FRAMES: usize = 30;
 const LEFT_OUT: &str = "(the rest is left out: it may quote a chat or a file)";
 const REASONS: [&str; 7] = ["rate limit", "overloaded", "authentication", "usage limit", "timed out", "prompt is too long", "the agent stopped in the middle of a turn"];
 const PLAIN: [&str; 3] = ["Could not start the update installer", "Update check failed", "Update download failed"];
-pub const SECRETS: [&str; 18] = ["sk-", "sk_live_", "sk_test_", "rk_live_", "whsec_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xox", "AKIA", "AIza", "eyJ", "npm_", "hf_"];
-pub const SECRET_NAMES: [&str; 7] = ["token", "secret", "password", "passwd", "api_key", "apikey", "api-key"];
+pub const SECRETS: [&str; 19] = ["sk-", "sk_live_", "sk_test_", "rk_live_", "whsec_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xox", "AKIA", "AIza", "eyJ", "npm_", "hf_", "ya29."];
+pub const SECRET_NAMES: [&str; 9] = ["token", "secret", "password", "passwd", "api_key", "apikey", "api-key", "_pass", "_pwd"];
 
 pub fn names() -> Vec<String> {
     let home = std::env::home_dir().and_then(|h| Some(h.file_name()?.to_string_lossy().into_owned()));

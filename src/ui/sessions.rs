@@ -360,7 +360,11 @@ impl Sessions {
             resize: None,
             folded: false,
             pull: Vec2::ZERO,
-            name: ui.new_input(),
+            name: {
+                let name = ui.new_input();
+                ui.inputs[name].names = true;
+                name
+            },
             renaming: None,
             removing: None,
             did: None,

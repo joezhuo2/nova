@@ -20,6 +20,18 @@ pub fn token(sub: &Agent) -> String {
     name(sub).replace(' ', "-")
 }
 
+pub fn face(sub: &Agent) -> String {
+    if crate::privacy::on() { crate::privacy::chat(&sub.id, &name(sub)).replace(['\u{A0}', ' '], "-") } else { token(sub) }
+}
+
+pub fn real(text: &str) -> String {
+    let Some(rest) = text.strip_prefix('@') else { return text.into() };
+    let (word, said) = rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len()));
+    let known = word.replacen('-', "\u{A0}", 1);
+    let named = crate::privacy::unmasked(&known);
+    if named == known { text.into() } else { format!("@{}{said}", clean(&named, NAME).replace(' ', "-")) }
+}
+
 pub fn runs(root: &Agent) -> bool {
     root.parent.is_none() && root.source == Source::Spawned && super::acp::provider(&root.model).is_none()
 }
@@ -57,14 +69,17 @@ pub fn send(store: &Store, sub: &str, said: &str) -> Result<(String, String), St
 pub fn to(store: &Store, root: &Agent, text: &str) -> Option<Result<(String, String), String>> {
     let (word, said) = text.strip_prefix('@')?.split_once(char::is_whitespace)?;
     let word = word.to_lowercase();
-    let sub = children(store, root).find(|s| token(s).to_lowercase() == word).filter(|_| runs(root) && !said.trim().is_empty())?;
+    let seated = |s: &&Agent| crate::privacy::seat_of(&s.id).is_some_and(|l| l.replace('\u{A0}', "-").to_lowercase() == word);
+    let named = |s: &&Agent| token(s).to_lowercase() == word;
+    let first = if crate::privacy::on() { children(store, root).find(seated) } else { None };
+    let sub = first.or_else(|| children(store, root).find(named)).or_else(|| children(store, root).find(seated)).filter(|_| runs(root) && !said.trim().is_empty())?;
     Some(send(store, &sub.id, said))
 }
 
 pub fn menu(store: &Store, root: &Agent, typed: &str) -> Vec<String> {
     let typed = typed.to_lowercase();
-    let subs = children(store, root).filter(|_| runs(root)).map(|s| (token(s), s));
-    subs.filter(|(t, _)| !t.is_empty() && t.to_lowercase().contains(&typed) && t.to_lowercase() != typed).map(|(t, s)| format!("@{t}\t{}", [clean(&s.kind, KIND), s.status.label().into()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · "))).collect()
+    let subs = children(store, root).filter(|_| runs(root)).map(|s| (token(s), face(s), s));
+    subs.filter(|(t, shown, _)| !t.is_empty() && [t, shown].iter().any(|t| t.to_lowercase().contains(&typed)) && [t, shown].iter().all(|t| t.to_lowercase() != typed)).map(|(_, shown, s)| format!("@{shown}\t{}", [clean(&s.kind, KIND), s.status.label().into()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · "))).collect()
 }
 
 fn parts(prompt: &str) -> Option<(&str, String)> {
@@ -210,5 +225,25 @@ mod tests {
         let root = store.get("a").unwrap();
         assert!(menu(&store, root, "").is_empty() && to(&store, root, "@Echo-helper hi").is_none(), "a chat Nova only watches offers nothing");
         assert!(send(&store, "t1", "hi").is_err());
+    }
+
+    #[test]
+    fn a_masked_at_name_reaches_the_right_one_of_two_with_the_same_name() {
+        let mut store = store();
+        store.apply("a", AgentEvent::Subagent { id: "t4".into(), title: "Echo helper".into(), model: None });
+        store.apply("t4", AgentEvent::AgentId("d4".into()));
+        crate::privacy::set(crate::privacy::ALWAYS, None);
+        let root = store.get("a").unwrap();
+        let names: Vec<String> = menu(&store, root, "").iter().map(|m| m.split('\t').next().unwrap().to_string()).collect();
+        assert_eq!(names, ["@Chat-1", "@Chat-2", "@Chat-3", "@Chat-4"], "newest first");
+        assert_eq!(menu(&store, root, "echo").len(), 2, "the real name still finds them");
+        for (name, sub) in [("@Chat-1", "t4"), ("@chat-4", "t1")] {
+            let said = to(&store, root, &format!("{name} hi")).unwrap();
+            assert_eq!(said, send(&store, sub, "hi"));
+            assert!(said.unwrap().1.contains("Echo helper"), "the agent reads the real name");
+        }
+        assert_eq!((real("@Chat-4 hi\nyou"), real("@Chat-9 hi"), real("see @Chat-4")), ("@Echo-helper hi\nyou".into(), "@Chat-9 hi".into(), "see @Chat-4".into()));
+        crate::privacy::set("off", None);
+        assert_eq!(to(&store, root, "@Chat-4 hi").unwrap(), send(&store, "t1", "hi"), "a pick made before the mask turned off");
     }
 }
