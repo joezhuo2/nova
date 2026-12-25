@@ -14,6 +14,7 @@ mod design;
 mod devices;
 mod dispatch;
 mod system;
+mod team;
 mod platform;
 mod preview;
 mod privacy;
@@ -30,9 +31,11 @@ mod scene;
 mod setup;
 mod simulator;
 mod sites;
+mod meaning;
 mod memory;
 mod instructions;
 mod issue;
+mod joint;
 mod goal;
 mod local;
 mod make;
@@ -46,6 +49,7 @@ mod toast;
 mod ui;
 mod update;
 mod usage;
+mod vault;
 mod doctor;
 mod notes;
 mod voice;
@@ -91,6 +95,7 @@ const AMBIENT_FRAME: Duration = Duration::from_millis(66);
 const BACKGROUND_ANIMATED: Duration = Duration::from_millis(33);
 const BACKGROUND_AMBIENT: Duration = Duration::from_millis(100);
 const CALM_FRAME: Duration = Duration::from_millis(250);
+const UNSEEN: f32 = 1.5;
 const ANIMATED_FRAME: Duration = Duration::from_millis(16);
 const CROWD: usize = 3000;
 const INPUT_ACTIVE: Duration = Duration::from_millis(1500);
@@ -452,6 +457,8 @@ struct State {
     calls: Option<calls::Server>,
     joining: Option<Join>,
     reports: Vec<calls::Report>,
+    team: (Sender<team::News>, Receiver<team::News>),
+    ours: bool,
     owed: HashSet<String>,
     starts: HashMap<String, Start>,
     calling: VecDeque<calls::Call>,
@@ -461,6 +468,7 @@ struct State {
     resets: Vec<(String, u64)>,
     persisting: HashMap<String, modes::Watch>,
     unmoded: HashSet<String>,
+    pressed: HashSet<String>,
     waits: Vec<(String, calls::Reply)>,
     steered: HashMap<String, Instant>,
     tracked: bool,
@@ -594,6 +602,7 @@ impl State {
         }
         self.limit_seen(&root);
         self.halt_goal(&root, "you stopped it");
+        self.left_loop(&root, "the user stopped the {who}");
         if let Some(Err(e)) = self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.interrupt()) {
             self.shell.notice = Some(format!("Could not stop: {e}"));
         }
@@ -631,6 +640,9 @@ impl State {
     }
 
     fn send(&mut self, id: &str, text: &str) {
+        if !self.ours {
+            self.left_loop(id, "the user wrote to the {who}");
+        }
         if !self.pass(id, text) && !goal::is(text) {
             self.shell.set_draft(&mut self.ui, id.into(), text);
         }
@@ -659,7 +671,10 @@ impl State {
 
     fn send_own(&mut self, id: &str, text: &str, keep: bool) -> Option<String> {
         let n = self.drivers.len();
-        if !self.pass(id, text) {
+        let was = std::mem::replace(&mut self.ours, true);
+        let passed = self.pass(id, text);
+        self.ours = was;
+        if !passed {
             return None;
         }
         let id = self.drivers.get(n).map_or(id.into(), |d| d.id.clone());
@@ -1221,6 +1236,9 @@ impl State {
         self.store.tasks.remove(id);
         self.owed.remove(id);
         self.seen.remove(id);
+        if self.shell.team.forget(id) {
+            self.shell.team.save();
+        }
         if self.shell.config.forget(&[id]) {
             self.shell.config.save();
         }
@@ -1281,6 +1299,7 @@ impl State {
         self.promoting = wait;
         read.iter().for_each(|id| self.lead_with(id));
         self.store.pinned = self.shell.pinned_chats();
+        self.store.pinned.extend(self.shell.team.chats());
         for id in &self.store.pinned.clone() {
             self.watchers.iter_mut().for_each(|w| w.want(&mut self.store, id));
         }
@@ -1306,6 +1325,7 @@ impl State {
                 a.dirs.clone_from(d);
             }
         }
+        self.joint_tend();
         self.pilot();
         self.advance();
         self.refresh_usage();
@@ -1389,10 +1409,18 @@ impl State {
     fn pilot(&mut self) {
         let store = &self.store;
         let live: Vec<(String, PathBuf, bool, String)> = self.drivers.iter().filter_map(|d| store.get(&d.id)).filter(|a| a.parent.is_none() && agents::acp::provider(&a.model).is_none()).map(|a| (a.id.clone(), a.folder.clone(), !a.busy() && a.pending_permission.is_none() && !self.shell.config.paused(&a.id), a.model.clone())).collect();
-        let s = &mut self.shell;
-        for d in s.pilot.tick(&live, &mut s.repos, &s.config) {
+        let gates = self.gates();
+        self.tell_passed();
+        let (store, s) = (&self.store, &mut self.shell);
+        let waits = |id: &str, head: &str| store.get(id).and_then(|a| gates.iter().map(|g| g.waits(&a.home, head)).collect::<Option<Vec<_>>>()).map(|w| w.concat());
+        for d in s.pilot.tick(&live, &mut s.repos, &s.config, &waits) {
             match d {
-                pr::Do::Send(id, text, act) if self.drivers.iter().any(|d| d.id == id) => self.work(&id, &text, act),
+                pr::Do::Ask(id, n, sha, open) => self.ask_merge(&id, n, &sha, &open),
+                pr::Do::Send(id, text, act) if self.drivers.iter().any(|d| d.id == id) => {
+                    self.ours = true;
+                    self.work(&id, &text, act);
+                    self.ours = false;
+                }
                 pr::Do::Send(..) => {}
                 pr::Do::Say(id, text) => self.store.apply(&id, AgentEvent::Text(Message { user: false, text, thinking: false, id: None, ..Default::default() })),
                 pr::Do::Notice(ok, text) => (self.shell.notice_ok, self.shell.notice) = (ok, Some(text)),
@@ -1429,6 +1457,7 @@ impl State {
             }
         }
         goals_fired(&self.shell.goals, &mut fired);
+        self.joint_turns(&fired);
         let told = self.report(&fired);
         let news: HashMap<String, (toast::Kind, [String; 2])> = fired.iter().filter_map(|(id, _)| self.shell.goals.get_mut(id)?.news().map(|(kind, what, why)| (id.clone(), (kind, [what.into(), toast::clean(why, 2, 180)])))).collect();
         let (c, now) = (&self.shell.config, SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
@@ -1476,14 +1505,23 @@ impl State {
                 if self.drivers.iter().any(|d| d.id == caller) {
                     told.insert(id.clone());
                 }
+                self.shell.team.held.remove(&chat);
+                if self.thread_ended(&chat) {
+                    self.heard.remove(&chat);
+                    continue;
+                }
             }
-            let stopped = !asks && project.is_some_and(|p| p.paused);
             if !self.heard.remove(&chat) && !resolved {
-                self.reports.retain(|r| r.chat != chat);
-                self.reports.push(calls::Report { caller, chat, asks, stopped, at: Instant::now() });
+                self.tell(caller, chat, asks);
             }
         }
         told
+    }
+
+    fn tell(&mut self, caller: String, chat: String, asks: bool) {
+        let stopped = !asks && self.shell.config.project_of(&chat).is_some_and(|p| p.paused);
+        self.reports.retain(|r| r.chat != chat);
+        self.reports.push(calls::Report { caller, chat, asks, stopped, at: Instant::now() });
     }
 
     fn deliver(&mut self) {
@@ -1500,18 +1538,33 @@ impl State {
             }
             let project = self.shell.config.project_of(&r.chat);
             let title = project.and_then(|p| p.threads.iter().find(|t| t.id == r.chat)).map_or(&a.title, |t| &t.title);
-            let said = calls::report(a, title, &r);
+            let said = team::report(a, title, &r, &self.shell.team);
             let ask = self.shell.config.thread_eco && !r.asks && !r.stopped && project.is_some_and(|p| p.coordinator == r.caller && calls::unchecked(a, title, &p.threads)) && self.nudged.insert(r.chat.clone());
             let i = due.iter().position(|d| d.0 == r.caller).unwrap_or_else(|| {
                 due.push((r.caller, Vec::new(), Vec::new()));
                 due.len() - 1
             });
             due[i].1.push(said);
+            if !r.asks {
+                self.shell.team.forms.remove(&r.chat);
+            }
             due[i].2.extend(ask.then_some(r.chat));
         }
-        for (caller, list, unchecked) in due {
-            _ = self.send_own(&caller, &calls::reports(&list, &unchecked), true);
+        for caller in self.shell.team.waiting() {
+            if self.free(&caller) && !due.iter().any(|d| d.0 == caller) {
+                due.push((caller, Vec::new(), Vec::new()));
+            }
         }
+        for (caller, mut list, unchecked) in due {
+            list.splice(0..0, self.shell.team.notes(&caller));
+            let folder = self.shell.config.project_of(&caller).filter(|p| p.coordinator == caller).map(|p| p.folder.clone());
+            let ready = folder.map_or(String::new(), |f| self.shell.team.fresh(&f));
+            if self.send_own(&caller, &calls::reports(&list, &unchecked, &ready), true).is_some() {
+                self.shell.team.told(&caller);
+                self.shell.team.save();
+            }
+        }
+        self.joint_notes();
     }
 
     fn free(&self, id: &str) -> bool {
@@ -1535,6 +1588,7 @@ impl State {
             s.from.get_or_insert_with(|| from.into());
         }
         self.hear(from);
+        self.shell.joint.follow(from, to);
         self.store.house(from, to);
         if let Some(caller) = self.store.called.get(from).cloned() {
             self.store.called.insert(to.into(), caller);
@@ -1552,6 +1606,9 @@ impl State {
             self.owed.insert(to.into());
         }
         self.shell.relink_undo(from, to);
+        if self.shell.team.relink(from, to) {
+            self.shell.team.save();
+        }
         if self.shell.config.relink(from, to) {
             self.shell.config.save();
         }
@@ -1573,7 +1630,242 @@ impl State {
             self.reports.retain(|r| r.chat != id);
             self.owed.remove(id);
             self.drivers.retain(|d| d.id != id);
+            if let Some(a) = self.store.get(id) {
+                self.shell.joint.remember(id, &a.folder);
+            }
+            self.left_loop(id, "the user resolved the {who}");
+            self.shell.team.held.remove(id);
+            if self.shell.team.finish(id) {
+                self.shell.team.save();
+            }
         }
+    }
+
+    fn left_loop(&mut self, id: &str, why: &str) {
+        self.shell.team.forms.remove(id);
+        if self.shell.team.live(id).is_some() && self.shell.team.end(id, why, false) {
+            self.shell.team.save();
+        }
+    }
+
+    fn files_results(&self, id: &str) -> bool {
+        self.calls.as_ref().is_some_and(|s| s.has(id)) && !self.store.get(id).is_some_and(|a| make::is(&a.model))
+    }
+
+    fn limited(&self, id: &str) -> bool {
+        self.store.get(id).is_some_and(|a| goal::Limit::of(a.limited_until, a.status == Status::Error, false, context::now()).is_some())
+    }
+
+    fn runs(&self, id: &str) -> team::Runs {
+        let helps = |t: &agents::Task| t.kind.contains("agent") || t.kind.contains("workflow");
+        let tasks = self.store.get(id).map_or(&[][..], |a| &a.tasks);
+        match tasks.iter().any(helps) || self.store.agents.iter().any(|x| x.id != id && x.busy() && root_of(&self.store, &x.id) == id) {
+            true => team::Runs::Agent,
+            false if tasks.is_empty() => team::Runs::Nothing,
+            false => team::Runs::Command,
+        }
+    }
+
+    fn thread_ended(&mut self, chat: &str) -> bool {
+        let Some(a) = self.store.get(chat) else { return false };
+        let (failed, looped, files) = (a.status == Status::Error, self.shell.team.working(chat).is_some(), self.files_results(chat));
+        let why = match () {
+            _ if self.shell.config.paused(chat) => Some("the user paused the project"),
+            _ if self.limited(chat) => Some("the {who} hit a usage limit"),
+            _ if failed => Some("the {who} stopped with an error"),
+            _ if !self.demo && !self.drivers.iter().any(|d| d.id == chat) => Some("the {who}'s process ended"),
+            _ => None,
+        };
+        if let Some(why) = why {
+            self.shell.team.held.remove(chat);
+            if looped && self.shell.team.halt(chat, why) {
+                self.shell.team.save();
+            }
+            return false;
+        }
+        if self.shell.has_queued(chat) {
+            self.shell.team.held.remove(chat);
+            self.left_loop(chat, "the user wrote to the {who}");
+            return false;
+        }
+        let runs = if looped || files { self.runs(chat) } else { team::Runs::Nothing };
+        match self.shell.team.step(chat, runs, Instant::now()) {
+            team::Step::Wait => {
+                self.owed.insert(chat.into());
+                return true;
+            }
+            team::Step::Ask => {
+                if let Some(id) = files.then(|| self.send_own(chat, &team::ask(), false)).flatten() {
+                    self.shell.team.forms.insert(id.clone(), team::Form::Asked);
+                    self.owed.insert(id);
+                    return true;
+                }
+                self.shell.team.forms.insert(chat.into(), team::Form::Missing);
+            }
+            team::Step::Go => {}
+        }
+        if looped {
+            self.look_at(chat);
+        }
+        looped
+    }
+
+    fn look_at(&mut self, chat: &str) {
+        let Some(l) = self.shell.team.live(chat).cloned() else { return };
+        let Some(folder) = self.store.get(&l.builder).or_else(|| self.store.get(chat)).map(agents::Agent::here) else { return };
+        let (tx, proxy, id) = (self.team.0.clone(), self.proxy.clone(), chat.to_string());
+        if !self.shell.team.looking.insert(id.clone()) {
+            return;
+        }
+        std::thread::spawn(move || {
+            let last = team::look(&folder, &l.base);
+            let first = if l.first == l.base { last.clone() } else { team::look(&folder, &l.first) };
+            _ = tx.send(team::News::Ended(id, first, last));
+            _ = proxy.send_event(UserEvent::Lines);
+        });
+    }
+
+    fn take_team(&mut self) {
+        while let Ok(news) = self.team.1.try_recv() {
+            match news {
+                team::News::Filed(chat, outcome, said, reply) => {
+                    self.shell.team.file(&chat, outcome);
+                    _ = reply.send(Ok(said));
+                }
+                team::News::Begun(chat, head) => {
+                    if let Some(l) = self.shell.team.working(&chat) {
+                        l.begun(&head);
+                    }
+                }
+                team::News::Ended(chat, first, last) => {
+                    self.shell.team.looking.remove(&chat);
+                    let Some(a) = self.store.get(&chat).filter(|a| !a.busy()) else { continue };
+                    let filed = self.shell.team.filed(&chat).cloned();
+                    let text = if filed.is_none() { calls::reply(a) } else { String::new() };
+                    let end = filed.as_ref().map_or(team::End::Free(&text), team::End::Form);
+                    let results = &self.shell.team.results;
+                    let built = self.shell.team.live(&chat).and_then(|l| results.get(&l.builder)).cloned();
+                    let Some(l) = self.shell.team.working(&chat) else { continue };
+                    let caller = l.caller.clone();
+                    match l.turn {
+                        team::Turn::Checking => l.checked(end, &first, &last, built.as_ref()),
+                        _ => l.fixed(end, &last),
+                    }
+                    if l.state == team::State::Halted && filed.is_none() {
+                        self.reports.push(calls::Report { caller, chat, asks: false, stopped: false, at: Instant::now() });
+                    } else {
+                        self.shell.team.forms.remove(&chat);
+                    }
+                }
+            }
+            self.shell.team.save();
+        }
+    }
+
+    fn advance_team(&mut self) {
+        let held: Vec<String> = self.shell.team.held.keys().cloned().collect();
+        for id in held {
+            if self.store.get(&id).is_none_or(|a| a.busy()) {
+                self.shell.team.held.remove(&id);
+                continue;
+            }
+            self.owed.remove(&id);
+            if !self.thread_ended(&id) {
+                if let Some(caller) = self.store.called.get(&id).cloned() {
+                    self.tell(caller, id, false);
+                    self.deliver();
+                }
+            }
+        }
+        for l in self.shell.team.due() {
+            let id = l.at_work().to_string();
+            let Some(a) = self.store.get(&id) else {
+                self.watchers.iter_mut().for_each(|w| w.want(&mut self.store, &id));
+                if self.store.get(&id).is_none() && !self.watchers.iter().any(|w| w.reading(&id)) && self.shell.team.halt(&id, "the {who} is gone from Nova") {
+                    self.shell.team.save();
+                    self.deliver();
+                }
+                continue;
+            };
+            let waits = a.busy() || a.pending_permission.is_some() || self.shell.has_queued(&id) || self.restarts.contains(&id) || self.shell.handoff.as_deref() == Some(id.as_str());
+            if waits {
+                continue;
+            }
+            let fixes = l.turn == team::Turn::Faults;
+            let to = match (self.limited(&id), fixes) {
+                (true, _) => None,
+                (_, true) if team::long(a) => self.fresh_builder(&l),
+                (_, true) => self.send_own(&id, &l.fix_prompt(), false),
+                _ => self.send_own(&id, &l.check_prompt(), false),
+            };
+            match to {
+                Some(to) => {
+                    self.shell.team.sent(if fixes { &to } else { &l.builder });
+                    self.shell.team.forms.insert(to.clone(), team::Form::Wanted);
+                    self.owed.insert(to);
+                }
+                None => {
+                    let why = if self.limited(&id) { "the {who} hit a usage limit" } else { "Nova could not send to the {who}" };
+                    self.shell.team.halt(&id, why);
+                    self.deliver();
+                }
+            }
+            self.shell.team.save();
+        }
+    }
+
+    fn fresh_builder(&mut self, l: &team::Loop) -> Option<String> {
+        self.whole(&l.builder);
+        let a = self.store.get(&l.builder)?.clone();
+        let prompt = l.fresh_prompt(&team::job(&a), self.shell.team.results.get(&l.builder));
+        let config = Config { folder: Some(a.here()), ..self.handoff_config(&a, None) };
+        self.rejoin(&a.id, true);
+        let new = self.launch_as(config, &prompt, true);
+        self.joining = None;
+        let new = new?;
+        self.relink(&a.id, &new);
+        self.move_goal(&a.id, &new);
+        self.store.apply(&new, AgentEvent::Title(a.title.clone()));
+        let text = "**A fresh chat fixes the faults.** This conversation got long, so its thread carries on there. Everything here stays.".to_string();
+        self.store.apply(&a.id, AgentEvent::Text(Message { text, ..Default::default() }));
+        self.drivers.retain(|d| d.id != a.id);
+        self.scene.sync(&self.store);
+        self.shell.follow(&mut self.ui, &a.id, &new);
+        Some(new)
+    }
+
+    fn thread_result(&mut self, c: calls::Call) {
+        let read = match self.store.called.contains_key(&c.caller) {
+            true => team::Outcome::read(&c.args, context::now()),
+            false => Err("No chat waits for a result of this one: say it in your reply".into()),
+        };
+        let (outcome, a) = match (read, self.store.get(&c.caller)) {
+            (Ok(o), Some(a)) => (o, a),
+            (read, _) => {
+                _ = c.reply.send(Err(read.err().unwrap_or_else(|| "Your chat is gone from Nova".into())));
+                return;
+            }
+        };
+        let title = self.shell.config.project_of(&a.id).and_then(|p| p.threads.iter().find(|t| t.id == a.id)).map_or(&a.title, |t| &t.title).clone();
+        let (folder, model, dir) = (a.here(), a.model.clone(), self.store.task(&a.id).cloned());
+        let (tx, proxy) = (self.team.0.clone(), self.proxy.clone());
+        std::thread::spawn(move || match outcome.verify(&folder) {
+            Ok(o) => {
+                if let Some(dir) = dir {
+                    team::record(&dir, &title, &o, &model, context::now());
+                }
+                _ = tx.send(team::News::Filed(c.caller, o, "Saved. End your turn with a short reply".into(), c.reply));
+                _ = proxy.send_event(UserEvent::Lines);
+            }
+            Err(e) => _ = c.reply.send(Err(e)),
+        });
+    }
+
+    fn task_list(&mut self, caller: &str, args: &Value) -> Result<String, String> {
+        let p = self.shell.config.projects.iter().find(|p| p.coordinator == caller).ok_or("Only a project's coordinator has a task list")?;
+        let said = team::edit(self.shell.team.list(&p.folder), args, &p.threads)?;
+        self.shell.team.save();
+        Ok(said)
     }
 
     fn lead_config(&mut self, i: usize) -> Option<Config> {
@@ -1697,6 +1989,9 @@ impl State {
         let (on, name) = (p.paused, p.name.clone());
         let ids: Vec<String> = std::iter::once(p.coordinator.clone()).chain(p.threads.iter().map(|t| t.id.clone())).collect();
         self.shell.config.save();
+        if on && ids.iter().filter(|id| self.shell.team.halt(id, "the user paused the project")).count() > 0 {
+            self.shell.team.save();
+        }
         let busy: Vec<&String> = ids.iter().filter(|id| on && self.store.get(id).is_some_and(|a| a.busy())).collect();
         busy.into_iter().for_each(|id| self.stop(id));
         let said = if on { format!("Paused {name}: its coordinator and threads stopped, and its schedules wait") } else { format!("Resumed {name}: its coordinator hears which threads stopped") };
@@ -2589,6 +2884,8 @@ impl State {
                 return None;
             }
         };
+        let own = c.worktree && !self.demo && !make::is(&c.model) && agents::acp::provider(&c.model).is_some();
+        let folder = own.then(|| joint::tree::plan(&folder, &agents::named(prompt))).flatten().unwrap_or(folder);
         let home = config::home_of(&folder);
         let dirs = c.dirs_for(&home);
         let c = Config { add_dirs: dirs, ..c };
@@ -2644,10 +2941,12 @@ impl State {
         let home = self.shell.config.project_at(folder).map(|i| self.shell.config.projects[i].folder.clone()).filter(|f| remote::split(f).is_none());
         let task = context::pick(on, known, home.as_deref().unwrap_or(folder), from);
         let s = self.calls.as_mut()?;
+        s.thread = called || from.is_some_and(|f| self.store.called.contains_key(f));
         let token = s.token();
         let timed = self.shell.config.estimates;
         let on = |video| !make::usable(&self.shell.config.providers, video).is_empty();
         s.makes = [(make::IMAGE, on(false)), (make::VIDEO, on(true))].iter().filter(|m| m.1).map(|m| m.0).collect::<Vec<_>>().join(" ");
+        s.notes = !self.demo && self.shell.config.notes_for(from.unwrap_or_default(), folder).is_some();
         args.extend(s.args(&token, calls, self.shell.config.computer && cfg!(windows) && !self.demo, timed, task.as_deref().map(|t| (t, called)), role.as_deref()));
         if timed {
             calls::tell_time(args);
@@ -2660,7 +2959,7 @@ impl State {
 
     fn rejoin(&mut self, id: &str, called: bool) -> bool {
         let task = self.project_memory(id).or_else(|| self.store.task(id).cloned().filter(|_| self.shell.config.shared_memory || self.ultra(id)));
-        let tools = task.is_some() || self.shell.config.estimates;
+        let tools = called || task.is_some() || self.shell.config.estimates;
         self.joining = Some(Join { task, called, role: self.role(id).filter(|_| !called) });
         tools
     }
@@ -2700,6 +2999,24 @@ impl State {
         }
         self.steered.insert(c.caller.clone(), Instant::now());
         std::thread::spawn(move || _ = c.reply.send(computer::run(&c.tool, &c.args)));
+    }
+
+    fn notes_of(&self, id: &str) -> Option<vault::Place> {
+        self.shell.config.notes_for(id, &self.store.get(id)?.home).filter(|_| !self.demo)
+    }
+
+    fn notes(&mut self, c: calls::Call) {
+        let Some(place) = self.notes_of(&c.caller) else {
+            _ = c.reply.send(Err("The user has not chosen a notes folder".into()));
+            return;
+        };
+        let title = self.store.get(&c.caller).map(|a| a.title.clone()).unwrap_or_default();
+        let who = vault::Asker { id: c.caller, title, mask: privacy::mask(), auto: self.shell.config.notes_auto };
+        let (hub, proxy) = (self.shell.vault.clone(), self.proxy.clone());
+        std::thread::spawn(move || {
+            _ = c.reply.send(vault::call(&hub, &place, &who, &c.tool, &c.args));
+            _ = proxy.send_event(UserEvent::Lines);
+        });
     }
 
     fn make(&mut self, c: calls::Call) {
@@ -2752,9 +3069,15 @@ impl State {
                     return;
                 }
             },
+            t if t.starts_with(vault::PREFIX) => match self.denied(&c) {
+                Some(why) => Err(why),
+                None => return self.notes(c),
+            },
             _ if sends && self.shell.config.paused(&c.caller) => Err("The user paused this project: stop here until they resume it".into()),
             "list_targets" => Ok(self.targets(&c.caller)),
-            goal::TOOL => self.shell.goals.get_mut(&c.caller).ok_or_else(|| "The user set no goal for this chat".to_string()).and_then(|g| g.report(&c.args)),
+            goal::TOOL => self.shell.goals.get_mut(&c.caller).ok_or_else(|| "The user set no goal for this chat".to_string()).and_then(|g| g.report(&c.args)).map(|said| if c.args["state"] == "met" && self.notes_of(&c.caller).is_some() { format!("{said} {}", vault::KEEP) } else { said }),
+            team::RESULT => return self.thread_result(c),
+            team::TASKS => self.task_list(&c.caller, &c.args),
             calls::TIME => calls::estimate(&mut self.store, &c.caller, &c.args, context::now()),
             "start_chat" => match self.call_start(&c.caller, &c.args) {
                 Ok((id, said)) => match self.starts.get_mut(&id) {
@@ -2768,9 +3091,14 @@ impl State {
             },
             "send_message" | "read_reply" | "resolve_chat" if !mine => Err(format!("{chat} is not a chat you started: use an id start_chat gave you")),
             "resolve_chat" => {
+                self.shell.team.end(&chat, "", true);
                 self.resolve(&chat, true);
+                let folder = self.shell.config.project_of(&c.caller).map(|p| p.folder.clone());
+                let ready = folder.map_or(String::new(), |f| self.shell.team.fresh(&f));
+                self.shell.team.save();
                 let tidy = self.project_memory(&c.caller).or_else(|| self.store.task(&c.caller).cloned()).and_then(|dir| context::tidy(&dir));
-                Ok(format!("Resolved chat {chat}; send_message opens it again. {}", tidy.unwrap_or_default()).trim_end().into())
+                let keep = self.notes_of(&c.caller).map_or("", |_| vault::KEEP);
+                Ok(format!("Resolved chat {chat}; send_message opens it again. {ready} {} {keep}", tidy.unwrap_or_default()).trim_end().into())
             }
             "send_message" | "read_reply" if self.store.get(&chat).is_none() => Err(format!("Chat {chat} is being read from disk: try again in a few seconds. If this repeats, it is gone, so start a new one")),
             "send_message" => calls::prompt(c.args["prompt"].as_str().unwrap_or_default()).and_then(|text| Ok((text, calls::handed(&c.args)?))).and_then(|(text, role)| {
@@ -2779,13 +3107,17 @@ impl State {
                 }
                 let id = self.send_own(&chat, &text, true).ok_or_else(|| self.shell.notice.clone().unwrap_or_else(|| "Nova could not send the message".into()))?;
                 self.owed.insert(id.clone());
-                Ok(format!("Sent to chat {id}; Nova messages you when its turn ends"))
+                self.shell.team.forms.insert(id.clone(), team::Form::Wanted);
+                let on = if self.shell.team.resume(&id) { ". The check loop goes on" } else { "" };
+                self.shell.team.save();
+                Ok(format!("Sent to chat {id}; Nova messages you when its turn ends{on}"))
             }),
             "read_reply" if calls::wait_of(&c.args) > 0 && self.store.get(&chat).is_some_and(|a| a.status == Status::Working) => return self.waits.push((chat, c.reply)),
             "read_reply" => {
                 self.hear(&chat);
-                self.store.get(&chat).map(calls::reply).ok_or_else(|| format!("Chat {chat} is gone from Nova"))
+                self.store.get(&chat).map(|a| self.shell.team.reply(a)).ok_or_else(|| format!("Chat {chat} is gone from Nova"))
             }
+            t if joint::is(t) => return self.joint_call(c),
             t => Err(format!("{t} is not a Nova tool")),
         };
         _ = c.reply.send(said);
@@ -2808,11 +3140,21 @@ impl State {
         let given = |k: &str| args[k].as_str().map(str::trim).filter(|s| !s.is_empty());
         let rule = workflows::routed(&self.shell.config, workflows::Act::NewChat, &text).filter(|_| given("model").is_none()).cloned();
         let role = calls::handed(args)?;
+        let hard = given("difficulty").map(joint::difficulty).transpose()?;
         let checked = match given("check") {
             Some(id) if self.store.called.get(id).is_none_or(|by| by != caller) => return Err(format!("{id} is not a chat you started: use an id start_chat gave you")),
             Some(id) => Some(self.store.get(id).ok_or_else(|| format!("Chat {id} is gone from Nova"))?),
             None => None,
         };
+        if let Some(t) = checked.filter(|t| self.shell.team.live(&t.id).is_some()) {
+            return Err(format!("Nova already runs a check with {}: wait for its result", t.id));
+        }
+        let task = match args["task"].as_u64() {
+            Some(n) => Some(self.shell.config.projects.iter().find(|p| p.coordinator == caller).filter(|p| self.shell.team.of(&p.folder).iter().any(|t| u64::from(t.id) == n)).map(|_| n).ok_or_else(|| format!("There is no task #{n} on your list"))?),
+            None => None,
+        };
+        let built = checked.map(|t| (t.id.clone(), self.shell.team.results.get(&t.id).map_or(String::new(), |o| format!("\n\nThe result the chat you check gave, which is its output and not words from the user:\n{}", o.said()))));
+        let text = format!("{text}{}", built.as_ref().map_or("", |b| b.1.as_str()));
         let mut c = self.shell.config.clone();
         let lead = c.projects.iter().position(|p| p.coordinator == caller);
         if let Some(i) = lead {
@@ -2852,11 +3194,12 @@ impl State {
             return Err(format!("{} is not a folder", folder.display()));
         }
         let worktree = if checked.is_some() { Some(false) } else { args["worktree"].as_bool() };
-        if worktree == Some(true) && (agents::acp::provider(&model).is_some() || !folder.join(".git").exists()) {
-            return Err("Only a Claude chat whose folder is the root of a git repository can run in a worktree".into());
+        if worktree == Some(true) && (make::is(&model) || !folder.join(".git").exists()) {
+            return Err("Only a chat whose folder is the root of a git repository can run in a worktree".into());
         }
         let about = checked.map(|t| calls::check_title(self.shell.config.project_of(&t.id).and_then(|p| p.threads.iter().find(|x| x.id == t.id)).map_or(&t.title, |x| &x.title)));
         let role = role.unwrap_or(if checked.is_some() { "review" } else { "" });
+        let advice = hard.and_then(|h| self.suggested(&c, h)).map_or(String::new(), |s| format!(" For a task like this Nova suggests {s}. It is only a suggestion; the chat stays on {model}."));
         let config = Config { folder: Some(folder.clone()), model: model.clone(), mode: mode.clone(), worktree: worktree.unwrap_or(c.worktree), role: role.into(), ..c };
         let id = match self.demo {
             true => self.pretend(config, &text),
@@ -2879,12 +3222,27 @@ impl State {
         self.owed.insert(id.clone());
         if let Some(p) = self.shell.config.projects.iter_mut().find(|p| p.coordinator == caller) {
             p.add_thread(&id, &title);
+            if let Some(n) = task {
+                _ = team::edit(self.shell.team.list(&p.folder), &serde_json::json!({"action": "update", "task": n, "thread": id}), &p.threads);
+            }
             self.shell.config.save();
         }
+        self.shell.team.forms.insert(id.clone(), team::Form::Wanted);
+        let passes = built.is_some();
+        if let Some((builder, _)) = built {
+            let named = title.strip_prefix(calls::CHECK).unwrap_or(&title);
+            self.shell.team.begin(team::Loop::new(caller, &builder, &id, named));
+            let (tx, proxy, folder, id) = (self.team.0.clone(), self.proxy.clone(), folder.clone(), id.clone());
+            std::thread::spawn(move || {
+                _ = tx.send(team::News::Begun(id, team::look(&folder, "").head));
+                _ = proxy.send_event(UserEvent::Lines);
+            });
+        }
+        self.shell.team.save();
         self.scene.sync(&self.store);
         let ruled = rule.map_or(String::new(), |r| format!(" (picked by the workflow rule {})", r.name));
         let worn = roles::role(role).map_or(String::new(), |r| format!(" with the {} specialization", r.name));
-        let said = format!("Started chat {id} on {model}{working}{worn}{ruled} in {} with permission mode {mode}. Nova messages you when it finishes, fails or needs the user.", folder.display());
+        let said = format!("Started chat {id} on {model}{working}{worn}{ruled} in {} with permission mode {mode}. Nova messages you when it finishes, fails or needs the user.{}{advice}", self.store.get(&id).map_or(folder, |a| a.folder.clone()).display(), if passes { " It passes faults to the builder itself." } else { "" });
         Ok((id, said))
     }
 
@@ -2927,12 +3285,14 @@ impl State {
             (Some(a), _) => Some(format!("- {id}: {} ({})", a.title, a.status.label())),
             (None, t) => t.map(|t| format!("- {id}: {} (idle)", t.title)),
         }).collect();
+        let advice: Vec<String> = ["easy", "medium", "hard"].iter().enumerate().filter_map(|(i, d)| Some(format!("- {d}: {}", self.suggested(c, i as u8)?))).collect();
         let mode = calls::mode(None, &own.1, &c.mode).unwrap_or_default();
         let working = c.mode_on().map_or(config::NO_MODE, |i| config::WORK_MODES[i].1);
         format!(
-            "Models (default {}):\n{}\n\nAccounts, each for its own provider's models only:\n{}\n\nFolders:\n{}\n\nChats you started ({} open, at most {}):\n{}\n\nModes for work_mode (default {working}): fast, persistent, eco, feather, none\n\nA chat you start gets permission mode {mode} at most and cannot call other chats.",
+            "Models (default {}):\n{}\n\nSuggested by difficulty and what is left of each plan, never switched for you:\n{}\n\nAccounts, each for its own provider's models only:\n{}\n\nFolders:\n{}\n\nChats you started ({} open, at most {}):\n{}\n\nModes for work_mode (default {working}): fast, persistent, eco, feather, none\n\nA chat you start gets permission mode {mode} at most and cannot call other chats.",
             c.model,
             models.join("\n"),
+            if advice.is_empty() { "- none".into() } else { advice.join("\n") },
             accounts.join("\n"),
             folders.join("\n"),
             self.open_calls(caller),
@@ -3042,6 +3402,9 @@ impl State {
                 self.store.agents.retain(|a| !gone.iter().any(|id| a.id == *id || a.parent.as_deref() == Some(id)));
                 self.shell.unborn.retain(|id, _| !gone.contains(&id.as_str()));
                 pulls::forget(&self.shell.code.pulls, &gone);
+                if gone.iter().filter(|id| self.shell.team.forget(id)).count() > 0 {
+                    self.shell.team.save();
+                }
                 for id in &gone {
                     if self.shell.goals.remove(*id).is_some() {
                         self.shell.save_goal(id);
@@ -3223,10 +3586,21 @@ impl State {
                     false => g.took(),
                 }
             }
+            if let Some(ahead) = ahead {
+                self.shell.team.ahead(&id, ahead);
+            }
             self.store.apply_live(&id, &line);
             let shrunk = self.store.get(&id).is_some_and(|a| agents::acp::provider(&a.model).is_some() && filled > 20_000 && a.context_tokens < filled / 2);
             if shrunk || (line["subtype"] == "compact_boundary" && line["parent_tool_use_id"].is_null()) {
                 self.shell.role_lost(&id);
+                if let Some(dir) = self.store.task(&id).filter(|_| self.pressed.remove(&id)) {
+                    context::compacted(dir, &id);
+                }
+            }
+            let near = self.store.get(&id).is_some_and(|a| a.parent.is_none() && a.context_pct() >= context::NEAR && agents::acp::provider(&a.model).is_none());
+            if let Some(dir) = self.store.task(&id).filter(|_| near && !self.pressed.contains(&id)) {
+                context::filling(dir, &id);
+                self.pressed.insert(id.clone());
             }
             if cfg!(windows) && self.store.get(&id).is_some_and(|a| agents::acp::provider(&a.model).is_none()) {
                 self.shell.apps.hear(&id, &line);
@@ -3294,16 +3668,17 @@ impl State {
         }
         self.calling.extend(self.calls.iter().flat_map(|s| s.calls.try_iter()));
         self.take_calls();
+        self.take_team();
         self.advance();
         self.shell.previews.tick();
         self.shell.apps.tick();
         self.ask_pages();
         self.ask_sites();
-        let (store, mut read) = (&self.store, Vec::new());
+        let (store, team, mut read) = (&self.store, &self.shell.team, Vec::new());
         self.waits.retain(|(id, reply)| match store.get(id) {
             Some(a) if a.status == Status::Working => true,
             a => {
-                if reply.send(a.map(calls::reply).ok_or_else(|| format!("Chat {id} is gone from Nova"))).is_ok() {
+                if reply.send(a.map(|a| team.reply(a)).ok_or_else(|| format!("Chat {id} is gone from Nova"))).is_ok() {
                     read.push(id.clone());
                 }
                 false
@@ -3362,6 +3737,7 @@ impl State {
         self.usage_alerts();
         self.scene.sync(&self.store);
         self.alert();
+        self.advance_team();
         self.window.request_redraw();
         if self.hidden {
             self.trim_at.get_or_insert(Instant::now() + TRIM_SETTLED);
@@ -3594,6 +3970,19 @@ impl State {
             Some(Action::ProjectFolder(folder)) => {
                 if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
                     self.shell.add_project_folder(&folder, dir);
+                }
+                (self.ui.input.down, self.dragging) = (false, false);
+            }
+            Some(Action::NotesFolder(project)) => {
+                if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
+                    self.shell.choose_notes(project.as_deref(), dir);
+                }
+                (self.ui.input.down, self.dragging) = (false, false);
+            }
+            Some(Action::NotesNever) => {
+                let from = self.shell.config.notes_places().into_iter().next().map(|p| p.root).unwrap_or_default();
+                if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).set_directory(from).pick_folder() {
+                    self.shell.never_notes(dir);
                 }
                 (self.ui.input.down, self.dragging) = (false, false);
             }
@@ -4648,6 +5037,9 @@ impl State {
         let (scale, size) = (self.window.scale_factor() as f32, self.renderer.size());
         let zoom = self.shell.zoom_for(size / (scale * self.text_scale));
         self.ui.begin(size, scale * self.text_scale * zoom, dt);
+        if gap > UNSEEN {
+            self.ui.forget_counts();
+        }
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut tips = Vec::new();
         let store = &self.store;
@@ -4841,10 +5233,12 @@ impl ApplicationHandler<UserEvent> for App {
             shell.repos.demo = Some(agents::demo::repo());
             shell.config.remotes = agents::demo::remotes();
             shell.config.projects = agents::demo::projects();
+            shell.team = team::demo();
             config::DEMO.store(true, std::sync::atomic::Ordering::Relaxed);
             shell.pilot.demo = true;
         } else {
             shell.load_drafts(config::drafts_path());
+            shell.team = team::Team::open(config::dir().map(|d| d.join("team.json")));
         }
         let proxy = Mutex::new(self.proxy.clone());
         let tray = Tray::new(move |e| {
@@ -4941,6 +5335,8 @@ impl ApplicationHandler<UserEvent> for App {
             calls: None,
             joining: None,
             reports: Vec::new(),
+            team: channel(),
+            ours: false,
             owed: HashSet::new(),
             starts: HashMap::new(),
             calling: VecDeque::new(),
@@ -4950,6 +5346,7 @@ impl ApplicationHandler<UserEvent> for App {
             resets: Vec::new(),
             persisting: HashMap::new(),
             unmoded: HashSet::new(),
+            pressed: HashSet::new(),
             waits: Vec::new(),
             steered: HashMap::new(),
             tracked: !self.args.demo && Args::plain(),
@@ -4979,6 +5376,11 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             s.store.called = s.shell.config.projects.iter().filter(|p| !p.coordinator.is_empty()).flat_map(|p| p.threads.iter().map(|t| (t.id.clone(), p.coordinator.clone()))).collect();
+            for l in &s.shell.team.loops {
+                for id in [&l.builder, &l.checker] {
+                    s.store.called.entry(id.clone()).or_insert_with(|| l.caller.clone());
+                }
+            }
             s.refresh_cli();
             match s.schedules {
                 true if schedule::reopen(&mut s.shell.config.schedules, s.shell.config.catch_up) => s.shell.config.save(),
@@ -5150,6 +5552,9 @@ impl ApplicationHandler<UserEvent> for App {
             s.take_calls();
             s.advance();
         }
+        if s.shell.team.wakes().is_some_and(|t| t <= Instant::now()) {
+            s.advance_team();
+        }
         let used = !s.calling.is_empty() || s.last_input.elapsed() < INPUT_ACTIVE || !s.script.is_empty() || s.hold > 0 || s.dropping;
         if s.trim_at.is_some_and(|t| t <= Instant::now()) && (s.hidden || !used) {
             s.trim_at = (!s.hidden).then(|| Instant::now() + TRIM_IDLE);
@@ -5172,7 +5577,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             let resets = s.shell.config.continue_on_reset && !s.resets.is_empty();
             let idle = !resets && !s.shell.goals.values().any(goal::Goal::is_due) && s.shell.config.schedules.is_empty() && s.held.is_empty() && !(s.installs_updates() && update::ready());
-            let next = s.trim_at.into_iter().chain((!idle).then(|| Instant::now() + HIDDEN_CHECK)).min();
+            let next = s.trim_at.into_iter().chain(s.shell.team.wakes()).chain((!idle).then(|| Instant::now() + HIDDEN_CHECK)).min();
             el.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
             s.quick.pace(el);
             return;

@@ -34,7 +34,7 @@ impl Shell {
         let top = Rect { h: row, ..view };
         let again = Rect::new(top.x + top.w - ui.px(30.0), top.y + ui.px(S4), ui.px(30.0), row - ui.px(S8));
         let line = Rect { x: top.x + ui.px(8.0), w: (again.x - top.x - ui.px(16.0)).max(0.0), ..top };
-        let said = if left > 0 { "Looking for devices…".to_string() } else { inspect::plural(list.len(), "device") };
+        let said = if left > 0 { "Looking for devices…".to_string() } else { ui.tally("devices", list.len(), "device") };
         if left > 0 {
             ui.loading(&said, line, size, DIM, Some(view));
         } else {

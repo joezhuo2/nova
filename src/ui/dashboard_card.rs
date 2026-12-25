@@ -78,9 +78,14 @@ impl Shell {
                     self.read_usage();
                 }
                 let (usage, limits, names) = self.in_use(v.store, None);
-                let sets = ring_sets(&self.config.providers, usage, &limits, v.now);
+                let (sets, ends) = rolled_sets(ui, "dash", &self.config.providers, (usage, &limits, &names), v.now);
+                for (shown, end) in sets.iter().zip(&ends).flat_map(|(a, b)| a.3.lines().zip(b.3.lines())) {
+                    let side = |l: &str| spoken(&l.split('\t').skip(1).collect::<Vec<_>>().join(" · "));
+                    ui.settles(&side(shown), &side(end));
+                }
                 for (provider, name, _, text) in &sets {
-                    for (i, l) in text.lines().filter(|l| *l != *name).enumerate() {
+                    let title = names.get(*provider).map_or(*name, String::as_str);
+                    for (i, l) in text.lines().filter(|l| *l != title).enumerate() {
                         let mut cells = l.split('\t');
                         let what = cells.next().unwrap_or_default();
                         let cells: Vec<&str> = cells.collect();
@@ -91,7 +96,7 @@ impl Shell {
                     }
                 }
                 if let Some(n) = self.history.today() {
-                    rows.push(line("today".into(), "Tokens today".into(), inspect::count(n), Go::Section(id)));
+                    rows.push(line("today".into(), "Tokens today".into(), ui.counted("dash:today", [n as f64], |[n]| inspect::count(n as u64)), Go::Section(id)));
                 }
                 ""
             }
@@ -108,7 +113,7 @@ impl Shell {
                 let mut next: Vec<_> = self.config.schedules.iter().enumerate().collect();
                 next.sort_by_key(|s| s.1.next);
                 rows.extend(next.into_iter().map(|(i, s)| {
-                    let left = format!("in {}", inspect::ago(s.next.saturating_sub(v.now)));
+                    let left = format!("in {}", inspect::ago(ui.count_until(&format!("dash:schedule:{i}:{}", s.prompt), s.next, v.now).saturating_sub(v.now)));
                     let row = line(i.to_string(), inspect::short(&s.prompt, 200), if s.failed.is_some() { "did not run".into() } else { left }, Go::Section(id));
                     Line { tone: if s.failed.is_some() { crate::ui::AMBER } else { row.tone }, ..row }
                 }));
@@ -152,7 +157,7 @@ impl Shell {
                 all.sort_by_key(|t| Reverse(t.at));
                 rows.extend(all.iter().map(|t| {
                     let name = crate::privacy::dir(&t.path);
-                    let changes = t.changed.map(|n| if n == 0 { "No changes".to_string() } else { inspect::plural(n, "change") });
+                    let changes = t.changed.map(|n| if n == 0 { "No changes".to_string() } else { ui.tally(&format!("dash:tree:{}", t.path.display()), n, "change") });
                     let side = changes.into_iter().chain([super::super::sessions::group_name(&self.config, &t.root)]).collect::<Vec<_>>().join(" · ");
                     line(t.path.display().to_string(), name, side, Go::Folder(t.path.clone()))
                 }));
@@ -198,7 +203,7 @@ impl Shell {
             let (mut rows, none) = self.dashboard_lines(ui, v, p, id);
             let more = if id == "usage" { 0 } else { rows.len().saturating_sub(MOST) };
             rows.truncate(rows.len() - more);
-            let head = if more > 0 { format!("{} in all", rows.len() + more) } else { String::new() };
+            let head = if more > 0 { ui.counted(&format!("dash:all:{id}"), [(rows.len() + more) as f64], |[n]| format!("{n} in all")) } else { String::new() };
             lines.push((0, Line { key: format!("dash:{id}"), text: SECTIONS[k].2.into(), side: head, tone: DIM, go: Some(Go::Section(id)) }));
             if rows.is_empty() {
                 rows.push(Line { key: "none".into(), text: none.into(), side: String::new(), tone: DIM, go: None });

@@ -12,6 +12,11 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   unknown), and length shows how much of the context window is used. Settings >
   Visual has a colour row for each model in the model list.
 - **Activity**: a bright pulse runs along the strand on each tool call.
+- **Numbers count**: a number that changes while you look at it counts to its
+  new value in about half a second: usage and limits, context and tokens, cost
+  and time estimates, tool, file, line and result counts, badges, the
+  dashboard, usage history, system figures and settings. Opening a chat, a
+  card or another period shows its numbers at once.
 - **Tip label**: a short title, without the paths of the files attached to
   the first message, and a status: `working`, `waiting`,
   `needs permission`, `done` or `error`. A chat started in a work mode (Fast,
@@ -435,7 +440,8 @@ rows stay, and so does the thinking orb.
   agent in a new chat call a chat on any other account, provider or model:
   a Claude chat on your subscription can ask an API-key account, Codex or
   Kiro, and back. Nova gives the agent five tools: `list_targets`,
-  `start_chat`, `send_message`, `read_reply` and `resolve_chat`. A called chat
+  `start_chat`, `send_message`, `read_reply` and `resolve_chat`. A called chat gets
+  `thread_result` for its [result](#coordinator-and-threads). It
   is a normal chat titled `From <caller>: <prompt>` or with a title the caller
   gives it, and its permission requests show in Nova as usual. It runs in the
   caller's folder or one from the bar's folder list, in its own git worktree if
@@ -465,12 +471,28 @@ rows stay, and so does the thinking orb.
   `.nova/context/project`; goals, decisions and tests stay with the task. When
   a chat from before v0.6.13 opens again, its facts, failed attempts and
   blockers are copied there, and the old files are kept as `.md.moved`. The agents
-  get four tools to search, read, add to and retire entries. Claude chats and
-  their subagents are shown the entries when they start, and new ones from
-  other agents after their next tool call; other providers' chats have to read
-  them. A start shows at most 6,000 characters: your own entries, then the
-  newest of each kind, blockers and failed attempts first. The rest follows
-  with your next messages. A new goal strikes the agents' goals that are more
+  get four tools to search, read, add to and retire entries. A chat is shown
+  only the entries that fit its work: its files, its issue numbers and the
+  words of your last messages, and always your own entries, blockers, failed
+  attempts and the live goal. One line says how many more there are to search.
+  Claude chats and their subagents hear new entries after their next tool call,
+  other providers' chats with your next message; you do not see that text in
+  the chat. One message brings at most 3,000 characters.
+  - An entry can name its commit, file or test, and is marked when it came from
+    a web page or other outside text, so agents check it first.
+  - When an agent adds an entry on the subject of an older one, Nova shows it
+    the older one, and the agent confirms whether it is replaced.
+  - Test results and release progress are struck once their version ships (the
+    newest version tag, or the version in `Cargo.toml` or `package.json`). Those
+    that say something was not checked stay, and the coordinator is asked to
+    save them as known gaps first.
+  - No agent can retire your own entries.
+  - A chat that has used 75% of its context is asked once to record what is
+    missing before it compacts.
+  - The Context tab shows how often the entries were shown to agents and found
+    or read by them, in total and after each entry.
+
+  A new goal strikes the agents' goals that are more
   than 10 minutes older, with the reason; they stay in the file, and your own
   goals are never struck. Once the chat has
   started a subagent it shows a **Context** tab (`Ctrl+7`), where you read and
@@ -744,6 +766,10 @@ rows stay, and so does the thinking orb.
     --match-head-commit <sha>` once (the method is the Merge method dropdown in
     Settings). It never uses `--admin`, never merges a pull request from another
     branch and does not retry after a failure; a notice says what happened.
+    While a coordinator still has open threads or checks for that branch,
+    auto-merge waits for its OK on that very commit, and the chat says what it
+    waits for. The coordinator gives the OK with the `allow_merge` tool, or
+    resolves the threads. After a restart it has to give the OK again.
   - **Auto-send review comments**: new unresolved review threads and review
     summaries are sent to the agent as one prompt, quoted as reviewer comments
     with file, line and author. Comments already sent are remembered across
@@ -1055,7 +1081,9 @@ rows stay, and so does the thinking orb.
   tooltip and the subagent's message box say when it cannot.
 - **Needs you**: when an agent waits for a permission, an answer to a question or a plan approval, a bell with their count appears at the right end of the bar (it gives way first when the bar is narrow). Rest the pointer on it to see which agents and why; click it or press `Alt+U` to open them one after another.
 - **Background tasks** (`Ctrl+J`, a tab of the **Manage** card) lists each agent's
-  running tasks, with their live output and a button to stop them.
+  running tasks, with their live output and a button to stop them. When chats use
+  the queue for heavy commands, it also shows which commands run and which wait,
+  on the whole PC.
 - **Scheduled prompts**: `/schedule every 30m PROMPT`, `/schedule 2h PROMPT`
   or `/schedule daily 09:00 PROMPT` runs that prompt on a timer. Typed in a
   chat it continues that chat, which keeps its context, model, effort,
@@ -1160,8 +1188,8 @@ rows stay, and so does the thinking orb.
   sections are listed on the left, their rows on the right. The search field at
   the top (`Ctrl+F`) filters the rows of every section.
 - **Visual**:
-  - **Reduce motion** holds the strands still and drops the decorative
-    animation. It follows the Windows animation setting until you change it.
+  - **Reduce motion** holds the strands still, drops the decorative
+    animation and shows a changed number at once instead of counting to it. It follows the Windows animation setting until you change it.
   - **Frame rate** caps how often Nova draws: 15, 30, 60, 120 or 240 fps, or
     **Adaptive** (the default), which draws at 60 fps while agents work, 15 fps
     while nothing moves, and at the display rate while you interact or zoom in
@@ -1411,6 +1439,15 @@ rows stay, and so does the thinking orb.
   worktree after a second click. Git refuses while it has changes, the branch
   stays, and files git ignores go with the folder. SSH and WSL folders are left
   out.
+  **Clean up** does this for all finished threads in one step. Nova first checks
+  each resolved thread's worktree: its work must be in the main branch (also
+  after a squash merge or a cherry-pick), nothing may be uncommitted or
+  untracked, and no chat may still work there. The card then lists what goes
+  (folder, branch and the ignored build and test folders in it) and what stays,
+  with the reason; **Remove** deletes exactly that list. Nova compares with the
+  main branch as this PC knows it and does not fetch. Only worktrees in
+  `.claude/worktrees` that belong to a thread are ever removed, and links that
+  lead out of them are not followed.
 - **Skills** and **Plugins** are two tabs of the **Library** card. Skills has
   the pages Skills and Browse; Plugins has Plugins, Marketplaces and Hooks.
   **Skills** lists your skills (`~/.claude/skills`), the project's
@@ -1589,6 +1626,36 @@ rows stay, and so does the thinking orb.
 > [!TIP]
 > Usage numbers refresh while an agent launched from Nova is running.
 
+## Long-term notes
+
+**Settings > Behaviour > Long-term notes** takes any folder with Markdown files,
+an Obsidian vault included. It is off until you choose one. A project can use
+its own folder instead (the project's **Settings** tab). Subfolders you add to
+the list, and names that start with a dot (`.obsidian`, `.git`, `.trash`), are
+never read.
+
+- **Search and read**: the **Notes** tab of the **Code** card searches the notes,
+  best matches first, and opens a note at the matching heading, to read or edit.
+  With no search it lists every note. Notes over 1 MB, and those past 20,000
+  files or 64 MB in all, are left out, and the tab says how many.
+- **Agents**: new and resumed chats of every provider get `notes_search` (short
+  matching parts, never whole notes), `notes_read` (one note or one heading,
+  20,000 characters at most) and `notes_propose`.
+- **Proposals**: when a goal is met or a coordinator resolves a thread, Nova asks
+  the agent for what is worth keeping: a new note, an addition, a change, or
+  "looks outdated". Proposals wait in the Notes tab, also after a restart, with
+  the exact lines that change. **Accept**, **Edit** or **Skip** each one; Tab
+  moves between the buttons. An outdated note can be opened, kept or deleted.
+- **Keep and update notes without asking**, off by default, saves new notes and
+  changes at once and tells you. Removing a note, or most of its text, always
+  asks.
+- A note that changed on disk is never overwritten: Nova says so and shows the
+  change against the note as it is now. Front matter and line endings stay, and
+  a deleted note goes to the recycle bin.
+- **Search by meaning** downloads a small English model (31 MB) that runs on this
+  PC and also finds notes, and entries in agents' shared memory, that say the same
+  in other words. Without it, search matches words.
+
 ## Projects
 
 **Projects**, a tab of the **Code** card, lists folders you keep as projects. **Add a
@@ -1603,9 +1670,9 @@ forgets the project (with Undo) and never touches its folder.
 | Instructions | The folder's `CLAUDE.md`, read at the start of every chat there |
 | Pinned files | Files sent as `@path` mentions with the first message of every new chat in the folder; the chat shows that message without them. Click one to preview, edit and save it there |
 | Memory | Every memory file Claude loads there, to edit, create and delete |
-| Settings | Default model, effort and permission mode, and the project's other folders |
+| Settings | Default model, effort and permission mode, the project's other folders, and its own long-term notes folder |
 | Design | The project's own design system: a filled field wins over the one in Settings > Behaviour, an empty one uses it. A design file in the project, such as `DESIGN.md`, is read first by agents and wins over the fields; agents are told its full path (in a worktree, the worktree's own copy) once the file is there. It counts in all folders of the project and their worktrees, also while the switch in Settings is off. **Reset** clears the project's own values (with Undo), and the switch turns the design system off for this project |
-| Threads | The coordinator, the threads it started, and other chats in the folder |
+| Threads | The coordinator, its task list, the threads it started, and other chats in the folder |
 
 ### Coordinator and threads
 
@@ -1619,14 +1686,65 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
 - It needs no switch: a coordinator can always start chats, at most 20 open at
   once, on any model, account or folder Nova knows. It must itself run on a
   Claude model.
-- Threads that edit one repository at the same time can each get a git worktree.
+- Threads that edit one repository at the same time can each get a git worktree,
+  on every provider. Claude makes its own; for the others Nova makes it beside
+  Claude's in `.claude/worktrees`, from the commit your folder is on. **Worktree
+  per session** now also applies to those providers.
+- `join_threads` merges the commits of finished threads into one combined branch
+  (`nova-joined-<project>`, in a worktree of its own) and runs the test command
+  the coordinator gives there. A merge that conflicts is undone and its files are
+  named. Your checkout, the main branch and remotes are never touched.
+- When two threads change the same function in two worktrees, Nova warns both
+  and the coordinator, once per pair and function. It looks when a turn ends or a
+  thread commits. A thread can also say which files it is about to edit
+  (`edit_files`): others who edit or announce the same file get a warning, never
+  a lock, until its turn ends or an hour has passed.
+- Heavy commands such as builds can wait in one queue for the whole PC, across
+  chats and Nova windows (`heavy`). **Settings > New agents > Heavy commands at
+  once** sets how many run together (2 at first). Chats follow it by agreement,
+  Nova does not enforce it. A place frees itself when its chat ends, after its
+  time limit (20 minutes unless the chat says otherwise), or when its Nova
+  window is gone.
+- `list_targets` and `start_chat` suggest a model by how hard the task is and
+  what is left of each plan. Nova never switches the model by itself.
+- Nova tells the coordinator once when all checks of a commit on its or its
+  threads' pull requests pass, with that commit.
+- `clean_up` is the coordinator's version of **Clean up** in the Worktrees tab. It
+  only lists until the call names exactly the worktrees that are ready.
 - Threads start in Eco mode with the quality rules unless another mode is on
   or picked, and with a specialization that fits. Once a thread changed something
   you can see or that runs in the background, the coordinator starts a thread
-  titled `Check: <thread>` in the same folder or worktree. It changes nothing,
-  and clear faults go back to the first thread. Nova reminds the coordinator
+  titled `Check: <thread>` in the same folder or worktree. It changes nothing.
+  Nova reminds the coordinator
   once when a thread changed files other than docs and has no check. **Settings >
   Behaviour > Give a coordinator's threads Eco mode and these rules** turns all of this off.
+- **Results.** A thread on any provider ends its job with a fixed form: the commit,
+  the tests that ran with their result and system, faults, what nobody checked
+  and what needs you. Nova refuses a commit that is not in the thread's folder,
+  saves the result to the shared memory's tests and keeps it with the thread
+  after a compaction or a restart. If the form is missing, Nova asks for it once,
+  then passes on the last reply and says it had no form. While a thread's own
+  background command or subagent still runs, Nova waits first: 10 minutes at most
+  for a command, so a dev server holds nothing up for good. Agents skip a test that
+  already passed on the same commit and system with nothing uncommitted; tests
+  before a release always run.
+- **Check loop.** Nova sends a checker's faults to the thread that built it and the
+  fix back to the checker, whichever providers they run on, so the last fix is
+  always checked. After two rounds with faults left it pauses and the
+  coordinator decides. The coordinator gets one line per round, then the result
+  with the fixes and what changed since the last check. The loop stops, and the
+  coordinator hears why, when you stop, resolve or write to one of the two
+  chats, pause the project, or a chat fails or hits a usage limit. If Nova closes
+  during a loop, the coordinator hears that it stopped when it next runs, and a
+  message to the chat whose turn it was lets the loop go on.
+- When the building chat is long (60% of its context) or was compacted, the fix
+  starts in a fresh chat in the same folder or worktree, from the result and the
+  faults. It takes the old chat's place on the Threads tab; the old chat stays in
+  the session list and says so.
+- **Tasks.** The coordinator keeps one list per project, shown at the top of the Threads tab: each task is
+  **In progress**, **Ready**, waiting for others or **Done**. Of the finished ones only the last three show. A task becomes ready
+  by itself once all it waits for is done, and the coordinator is told. Resolving
+  a thread finishes its task. A click on a task opens its thread.
 - Threads are grouped as **Ready for review** (an open pull request), **Waiting
   on you** (a question, a permission or a failure), **Working**, **Landing** (a
   pull request with auto-merge on), **Idle** and **Resolved**.

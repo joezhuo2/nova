@@ -126,7 +126,7 @@ fn marked(body: &str, s: Style, links: &[String], quoted: bool) -> String {
     if let Some(url) = links.get(usize::from(s.link).wrapping_sub(1)).filter(|u| !u.starts_with(LOCAL) && *u != core) {
         said = format!("[{said}]({url})");
     }
-    let mark = format!("{}{}", if s.bold && s.level == 0 { "**" } else { "" }, if s.italic && !quoted { "*" } else { "" });
+    let mark = format!("{}{}", if s.bold && s.level == 0 { "**" } else { "" }, if s.italic && !quoted { "*" } else { "" }) + if s.strike { "~~" } else { "" };
     format!("{before}{mark}{said}{}{after}", mark.chars().rev().collect::<String>())
 }
 

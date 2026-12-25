@@ -452,6 +452,7 @@ pub struct Ui {
     hits: Vec<Rect>,
     tweens: HashMap<String, (f32, bool)>,
     counts: HashMap<String, anim::Count>,
+    settling: Vec<(String, String)>,
     motes: Vec<anim::Mote>,
     seed: u32,
 }
@@ -703,6 +704,7 @@ impl Ui {
             hits: Vec::new(),
             tweens: HashMap::new(),
             counts: HashMap::new(),
+            settling: Vec::new(),
             motes: Vec::new(),
             seed: 0x9E37_79B9,
         }
@@ -726,6 +728,7 @@ impl Ui {
         self.texts.clear();
         self.hits.clear();
         self.access.clear();
+        self.settling.clear();
         self.corners.clear();
         (self.scope, self.spare_tab) = (None, false);
         self.menus.clear();
@@ -905,6 +908,14 @@ impl Ui {
             freed += !keep as usize;
             keep
         });
+        if !self.settling.is_empty() {
+            let mut access = std::mem::take(&mut self.access);
+            for a in &mut access {
+                a.label = self.settled(&a.label).unwrap_or_else(|| std::mem::take(&mut a.label));
+                a.value = a.value.take().map(|v| self.settled(&v).unwrap_or(v));
+            }
+            self.access = access;
+        }
         if privacy::on() {
             for a in &mut self.access {
                 let hidden = a.value.as_deref().map(|v| if a.role == accesskit::Role::MultilineTextInput { privacy::read(v) } else { privacy::shown(v) });
@@ -1237,7 +1248,7 @@ impl Ui {
 
     /// Draws the pending tooltip above everything drawn so far; call it last in a frame.
     pub fn hints(&mut self) {
-        let pending = self.hint.take();
+        let pending = self.hint.take().map(|(at, text)| (at, self.settled(&text).map_or(text, Into::into)));
         if self.input.pressed || (self.input.down && !self.hint_down) {
             self.hint_quiet = pending.as_ref().map(|h| h.0);
         }

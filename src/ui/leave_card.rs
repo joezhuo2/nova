@@ -24,11 +24,11 @@ impl Shell {
         let demo = self.repos.demo.is_some();
         let busy: Vec<&Agent> = v.store.agents.iter().filter(|a| a.busy() && a.parent.is_none() && (demo || (v.live)(&a.id))).collect();
         let verb = if leave.update { "Update" } else { "Quit" };
-        let title = match busy.len() {
+        let title = ui.counted("leave", [busy.len() as f64], |[n]| match n as usize {
             0 => "Your agents have finished".to_string(),
             1 => "1 agent is still running".to_string(),
             n => format!("{n} agents are still running"),
-        };
+        });
         let about = match (leave.update, busy.len()) {
             (true, 0) => "Nova updates, then opens again.",
             (true, 1) => "Updating stops it, then Nova opens again.",
@@ -40,7 +40,7 @@ impl Shell {
         let yes = if busy.is_empty() { verb.to_string() } else { format!("{verb} anyway") };
         let mut names: Vec<String> = busy.iter().take(SHOWN).map(|a| if a.title.is_empty() { "Untitled agent".into() } else { crate::privacy::agent(a).into_owned() }).collect();
         if busy.len() > SHOWN {
-            names.push(format!("and {} more", busy.len() - SHOWN));
+            names.push(ui.counted("leave:more", [(busy.len() - SHOWN) as f64], |[n]| format!("and {n} more")));
         }
 
         let (pad, size, row, gap) = (ui.px(S24), ui.px(13.0), ui.px(ROW_LIST), ui.px(S8));

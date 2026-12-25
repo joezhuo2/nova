@@ -122,7 +122,7 @@ pub(super) fn listed(ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool, key:
         p.scroll.content = h;
         return None;
     }
-    let order = arranged(*sort, heads[sort.by.min(heads.len() - 1)], lines);
+    let order = arranged(*sort, heads.get(sort.by).copied().unwrap_or_default(), lines);
     let step = if focused { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
     if step != 0 {
         let at = p.row.map_or(if step > 0 { 0 } else { order.len() as i32 - 1 }, |r| (r as i32 + step).clamp(0, order.len() as i32 - 1)) as usize;
@@ -262,7 +262,7 @@ impl Shell {
             .collect();
         let note = match &error {
             Some(e) => format!("Titles and states could not be read: {e}"),
-            None => inspect::plural(rows.len(), "pull request or issue").replace("or issues", "and issues").replace("request and", "requests and"),
+            None => ui.counted("source:count", [rows.len() as f64], |[n]| inspect::plural(n as usize, "pull request or issue").replace("or issues", "and issues").replace("request and", "requests and")),
         };
         let none = if loaded { NONE } else { "Looking for pull requests and issues…" };
         let note = if rows.is_empty() { "Pull requests and issues" } else { &note };

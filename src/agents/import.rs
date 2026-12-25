@@ -88,7 +88,7 @@ fn said(content: &Value) -> Option<String> {
         Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join(" "),
         _ => return None,
     };
-    let text = text.trim();
+    let text = crate::context::typed(&text).trim();
     let first = text.lines().next()?.trim();
     (!first.is_empty() && !first.starts_with('<') && !first.starts_with("# AGENTS.md")).then(|| super::named(text))
 }
@@ -243,7 +243,7 @@ pub(super) fn codex_replay(path: &Path) -> Vec<AgentEvent> {
         let user = p["role"] == "user";
         let keep = v["type"] == "response_item" && p["type"] == "message" && (user || p["role"] == "assistant");
         let text: String = p["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
-        let text = text.trim();
+        let text = crate::context::typed(&text).trim();
         (keep && !text.is_empty() && !(user && (text.starts_with('<') || text.starts_with("# AGENTS.md")))).then(|| AgentEvent::Text(Message { user, text: text.into(), at: at(&v), ..Default::default() }))
     };
     lines.filter_map(|l| serde_json::from_str(&l).ok()).filter_map(said).collect()

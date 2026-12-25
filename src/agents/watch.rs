@@ -46,7 +46,7 @@ pub struct Watcher {
 }
 
 #[cfg(windows)]
-fn alive(pid: u32) -> bool {
+pub fn alive(pid: u32) -> bool {
     use std::ffi::c_void;
     unsafe extern "system" {
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
@@ -62,7 +62,7 @@ fn alive(pid: u32) -> bool {
 }
 
 #[cfg(not(windows))]
-fn alive(_pid: u32) -> bool {
+pub fn alive(_pid: u32) -> bool {
     true
 }
 

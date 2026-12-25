@@ -23,6 +23,8 @@ const SCALES: [f32; 5] = [1.0, 1.08, 1.2, 1.38, 0.45];
 const IMAGE_HEIGHT: f32 = 360.0;
 const SLOT: &str = "\u{FFFC}";
 const LINK: usize = usize::MAX;
+const STRIKE: usize = LINK - 1;
+const BOTH: usize = LINK - 2;
 const ELLIPSIS: &str = "…";
 const SUPER: (&str, &str) = ("0123456789+-=()nixyabcdefghjklmoprstuvwzT", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱˣʸᵃᵇᶜᵈᵉᶠᵍʰʲᵏˡᵐᵒᵖʳˢᵗᵘᵛʷᶻᵀ");
 const SUB: (&str, &str) = ("0123456789+-=()aehijklmnoprstuvx", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ");
@@ -49,6 +51,7 @@ const SYMBOLS: &[(&str, &str)] = &[
 pub struct Style {
     pub bold: bool,
     pub italic: bool,
+    pub strike: bool,
     pub code: bool,
     pub level: u8,
     /// One more than the place of its address in the document's links, 0 outside a link.
@@ -74,7 +77,9 @@ impl Style {
     fn attrs(self, size: f32) -> Attrs<'static> {
         let mut a = attrs(if self.code { Font::Mono } else { Font::Text });
         if self.link > 0 {
-            a = a.metadata(LINK);
+            a = a.metadata(if self.strike { BOTH } else { LINK });
+        } else if self.strike {
+            a = a.metadata(STRIKE);
         }
         if self.bold {
             a = a.weight(Weight::BOLD);
@@ -396,6 +401,8 @@ pub fn parse_links(src: &str) -> (Vec<Piece>, Vec<String>) {
                 Tag::Image { dest_url, .. } if b.table.is_none() => image = Some((dest_url.to_string(), String::new())),
                 Tag::Strong => style.bold = true,
                 Tag::Emphasis => style.italic = true,
+                Tag::Strikethrough if b.table.is_some() => b.push("~~", style),
+                Tag::Strikethrough => style.strike = true,
                 Tag::BlockQuote(_) => (quotes, style.italic) = (quotes + 1, true),
                 Tag::Paragraph if quotes > 0 && (listed < quotes || b.runs.is_empty() || b.pending > 0) => b.push("▎ ", style),
                 Tag::List(first) => {
@@ -445,6 +452,8 @@ pub fn parse_links(src: &str) -> (Vec<Piece>, Vec<String>) {
                 }
                 TagEnd::Strong => style.bold = style.level > 0,
                 TagEnd::Emphasis => style.italic = quotes > 0,
+                TagEnd::Strikethrough if b.table.is_some() => b.push("~~", style),
+                TagEnd::Strikethrough => style.strike = false,
                 TagEnd::BlockQuote(_) => {
                     quotes -= 1;
                     style.italic = quotes > 0;
@@ -661,20 +670,22 @@ impl Ui {
         self.push_text(Src::Label(key), Vec2::new(row.x, row.y + (row.h - (size * LINE).round()) * 0.5), clip, color);
     }
 
-    fn underline(&mut self, key: TextKey, pos: Vec2, clip: Rect) {
+    fn underline(&mut self, key: TextKey, pos: Vec2, clip: Rect, mark: usize, tone: [f32; 4]) {
+        let marked = |m: usize| m == mark || m == BOTH;
         let (drop, thick) = (self.px(2.0), self.px(1.0).max(1.0));
         let lines: Vec<Rect> = self.cache[&key]
             .buffer
             .layout_runs()
-            .flat_map(|r| r.glyphs.chunk_by(|a, b| (a.metadata == LINK) == (b.metadata == LINK)).filter(|g| g[0].metadata == LINK).map(move |g| (g, r.line_y)))
+            .flat_map(|r| r.glyphs.chunk_by(|a, b| marked(a.metadata) == marked(b.metadata)).filter(|g| marked(g[0].metadata)).map(move |g| (g, r.line_y)))
             .map(|(g, base)| {
                 let last = &g[g.len() - 1];
+                let drop = if mark == STRIKE { -0.3 * last.font_size } else { drop };
                 Rect::new(pos.x + g[0].x, (pos.y + base + drop).round(), last.x + last.w - g[0].x, thick).intersect(&clip)
             })
             .filter(|r| r.w > 0.0 && r.h > 0.0)
             .collect();
         for line in lines {
-            self.fill(line, 0.0, super::LINK_LINE);
+            self.fill(line, 0.0, tone);
         }
     }
 
@@ -800,10 +811,11 @@ impl Ui {
                                     self.link = Some(url.clone());
                                 }
                             }
-                            self.underline(key, Vec2::new(pos.x, y), clip);
+                            self.underline(key, Vec2::new(pos.x, y), clip, LINK, super::LINK_LINE);
+                            self.underline(key, Vec2::new(pos.x, y), clip, STRIKE, ink(color));
                             let real = privacy::on().then(|| runs.iter().map(|r| r.0.as_str()).collect::<String>());
                             self.select(key, extent, Vec2::new(pos.x, y), color, clip, real.as_deref());
-                            let slots: Vec<(usize, f32, f32)> = self.cache[&key].buffer.layout_runs().flat_map(|r| r.glyphs.iter().filter(|g| (1..LINK).contains(&g.metadata)).map(move |g| (g.metadata - 1, g.x, r.line_y))).collect();
+                            let slots: Vec<(usize, f32, f32)> = self.cache[&key].buffer.layout_runs().flat_map(|r| r.glyphs.iter().filter(|g| (1..BOTH).contains(&g.metadata)).map(move |g| (g.metadata - 1, g.x, r.line_y))).collect();
                             for (n, x, base) in slots {
                                 let tex = maths[n];
                                 let at = Rect::new((pos.x + x - tex.meta[1]).round(), (y + base - tex.meta[0]).round(), tex.w as f32, tex.h as f32);
@@ -1180,6 +1192,7 @@ mod tests {
         let Piece::Text(runs) = &doc[0] else { panic!("text first") };
         assert_eq!(runs[0], ("Title".into(), Style { bold: true, level: 3, ..Style::default() }));
         assert!(runs.contains(&("bold".into(), Style { bold: true, ..Style::default() })));
+        assert!(matches!(&parse("~~gone~~ kept")[0], Piece::Text(r) if r[0] == ("gone".into(), Style { strike: true, ..Style::default() }) && !r[1].1.strike));
         assert!(runs.contains(&("code".into(), Style { code: true, ..Style::default() })));
         assert_eq!(doc[1], Piece::Code { lang: "rust".into(), text: "fn main() {}".into() });
         assert_eq!(texts("# Title\nSome **bold** and `code`.\n\n- one\n- two\n\n```rust\nfn main() {}\n```\nafter"), [

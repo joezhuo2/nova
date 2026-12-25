@@ -77,16 +77,26 @@ fn newer(release: &str, current: &str) -> Option<State> {
 }
 
 #[cfg(windows)]
-pub fn curl(args: &[&str]) -> Option<Vec<u8>> {
+fn curl_command() -> Option<Command> {
     let exe = PathBuf::from(std::env::var_os("SystemRoot")?).join("System32").join("curl.exe");
-    let out = Command::new(exe).args(["-fsSL", "--max-time", "600"]).args(args).creation_flags(NO_WINDOW).output().ok()?;
-    out.status.success().then_some(out.stdout)
+    let mut c = Command::new(exe);
+    c.creation_flags(NO_WINDOW);
+    Some(c)
 }
 
 #[cfg(unix)]
+fn curl_command() -> Option<Command> {
+    Some(Command::new("curl"))
+}
+
 pub fn curl(args: &[&str]) -> Option<Vec<u8>> {
-    let out = Command::new("curl").args(["-fsSL", "--max-time", "600"]).args(args).output().ok()?;
+    let out = curl_command()?.args(["-fsSL", "--max-time", "600"]).args(args).output().ok()?;
     out.status.success().then_some(out.stdout)
+}
+
+pub fn fetching(url: &str, to: &std::path::Path, most: u64) -> Option<std::process::Child> {
+    let null = std::process::Stdio::null;
+    curl_command()?.args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "3600", "--max-filesize", &most.to_string(), "-o"]).arg(to).arg(url).stdin(null()).stdout(null()).stderr(null()).spawn().ok()
 }
 
 fn installer() -> PathBuf {

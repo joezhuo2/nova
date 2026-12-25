@@ -80,7 +80,7 @@ impl Shell {
         ui.alpha *= e;
         let view = Rect::new(r.x + edge, r.y + edge, w - edge * 2.0, h - edge * 2.0);
         let mut y = ui.scroll_top(&mut c.scroll, view, rows.len() as f32 * row);
-        for (i, (path, name, counts)) in rows.iter().enumerate() {
+        for (i, (path, name, _)) in rows.iter().enumerate() {
             let whole = Rect::new(view.x, y, view.w, row);
             let shown = whole.intersect(&view);
             y += row;
@@ -91,7 +91,8 @@ impl Shell {
             if hot {
                 ui.fill(shown, ui.px(ROUND_CARD) - edge, HOVER);
             }
-            let wide = ui.measure(counts, size, Font::Text);
+            let (counts, room) = &ui.counted_in(&format!("changed-file:{}:{path}", a.id), [t.files[path].added as f64, t.files[path].removed as f64], |[x, y]| inspect::counts(crate::agents::FileStat { added: x as u32, removed: y as u32 }));
+            let wide = ui.measure(room, size, Font::Text);
             let name = ui.fit(name, size, Font::Text, (view.w - pad * 2.0 - wide - gap - mark).max(0.0));
             let end = ui.text_in(&name, Rect { x: whole.x + pad, ..whole }, size, TEXT, Font::Text, Some(shown));
             ui.text_in(counts, Rect { x: whole.x + pad + end + gap, ..whole }, size, DIM, Font::Text, Some(shown));

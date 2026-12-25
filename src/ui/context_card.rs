@@ -91,6 +91,9 @@ impl Shell {
             Some(u) => (u.used, u.max.max(a.window()), u.used as f32 / u.max.max(a.window()) as f32),
             None => (a.context_tokens, a.window(), a.context_pct() / 100.0),
         };
+        let roll = |ui: &mut Ui, what: &str, n: u64| ui.count(&format!("context:{}:{what}", a.id), n as f64).round() as u64;
+        let (used_end, pct_end) = (used, pct);
+        let (used, pct) = (roll(ui, "used", used), ui.count(&format!("context:{}:pct", a.id), pct as f64) as f32);
         let parts = usage.map_or(&[][..], |u| &u.parts);
         let first = r.y + pad + dial + lead;
         let spot = |i: usize| Rect::new(r.x + edge, first + i as f32 * row, w - edge * 2.0, row);
@@ -126,6 +129,8 @@ impl Shell {
         let line = Rect::new(text_x, centre.y - ui.px(20.0), r.x + w - pad - text_x, ui.px(20.0));
         ui.text_in("Context", line, ui.px(14.0), TEXT, Font::Title, Some(r));
         let total = format!("{} of {} tokens", inspect::compact(used), inspect::compact(max));
+        ui.settles(&said, &format!("{:.0}%", pct_end * 100.0));
+        ui.settles(&total, &format!("{} of {} tokens", inspect::compact(used_end), inspect::compact(max)));
         ui.text_in(&total, Rect { y: line.y + line.h, ..line }, small, DIM, Font::Text, Some(r));
         if live {
             ui.describe("context-card", Role::Dialog, format!("Context: {said} used, {total}. {note}"), r);
@@ -149,7 +154,7 @@ impl Shell {
                 let name = Rect { x: left + chip + ui.px(9.0), w: track.x - left - chip - ui.px(19.0), ..s };
                 let shown = ui.fit(&p.name, size, Font::Text, name.w);
                 ui.text_in(&shown, name, size, if p.slot.is_some() { TEXT } else { DIM }, Font::Text, Some(r));
-                let n = inspect::count(p.tokens);
+                let n = ui.counted(&format!("context:{}:{}", a.id, p.name), [p.tokens as f64], |[n]| inspect::count(n as u64));
                 let n_w = ui.measure(&n, small, Font::Text);
                 ui.text_in(&n, Rect { x: right - n_w, ..s }, small, DIM, Font::Text, Some(r));
                 if live {
@@ -159,7 +164,7 @@ impl Shell {
             let last = Rect { y: first + parts.len() as f32 * row + rule, ..spot(0) };
             if inside(&Rect { h: row - edge, ..last }) {
                 ui.fill(Rect::new(r.x + pad, last.y - (rule * 0.5).round(), w - pad * 2.0, ui.px(1.0).max(1.0)), 0.0, veil(HAIRLINE, 0.08));
-                let n = inspect::count(u.free);
+                let n = ui.counted(&format!("context:{}:free", a.id), [u.free as f64], |[n]| inspect::count(n as u64));
                 let n_w = ui.measure(&n, small, Font::Text);
                 let left = if u.max < max { "Left before it compacts" } else { "Available" };
                 ui.text_in(left, Rect { x: r.x + pad, ..last }, small, DIM, Font::Text, Some(r));

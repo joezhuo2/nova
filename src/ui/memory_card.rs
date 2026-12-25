@@ -126,7 +126,11 @@ impl Shell {
             return;
         }
         if let Some(f) = p.file.take() {
-            if f.edited { p.kept.push(f) } else { self.spare.push(f.input) }
+            let kept = self.vault_keep(ui, &f);
+            if kept {
+                (self.notice_ok, self.notice) = (true, Some(super::vault_card::KEPT.into()));
+            }
+            if f.edited && !kept { p.kept.push(f) } else { self.spare.push(f.input) }
         }
         let Some((path, locked)) = pick else { return };
         if let Some(i) = p.kept.iter().position(|f| f.path == path) {

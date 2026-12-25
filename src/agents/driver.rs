@@ -280,6 +280,7 @@ impl Driver {
             let (tx, rx) = std::sync::mpsc::channel();
             let agent = tx.clone();
             let proc = begin(say.clone(), true, move |say| {
+                crate::joint::tree::grow(&launch.folder)?;
                 before();
                 other(&own, &launch, (agent, rx), &tail, say)
             });

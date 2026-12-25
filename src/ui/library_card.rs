@@ -420,7 +420,7 @@ impl Shell {
             let picked = (usable(&line) || link) && (ui.clicked(shown) || (activate && chosen));
             match line {
                 Line::Head(s) => {
-                    let (name, n) = (tabs[s].2, hits[s].len().to_string());
+                    let (name, n) = (tabs[s].2, ui.count_n(&format!("library:{}", tabs[s].0), hits[s].len()).to_string());
                     let w = ui.text_in(name, label, small, TEXT, Font::Strong, Some(view));
                     ui.text_in(&n, Rect { x: label.x + w + ui.px(S8), ..label }, small, DIM, Font::Text, Some(view));
                     if link {
@@ -432,7 +432,7 @@ impl Shell {
                     turn = turn.or(picked.then_some(s));
                 }
                 Line::More(s) => {
-                    let said = format!("Show all {} in {}", hits[s].len(), tabs[s].2);
+                    let said = ui.counted(&format!("library-more:{}", tabs[s].0), [hits[s].len() as f64], |[n]| format!("Show all {n} in {}", tabs[s].2));
                     ui.text_in(&said, label, small, DIM, Font::Text, Some(view));
                     ui.describe(format!("library-more:{}", tabs[s].0), Role::Button, said, shown);
                     turn = turn.or(picked.then_some(s));

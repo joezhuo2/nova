@@ -140,6 +140,7 @@ impl Shell {
                     (DEFAULT[0], String::new(), format!("{} · {}", DEFAULT[1], self.config.key("remote")))
                 } else {
                     let (said, tip) = self.dispatch_words();
+                    let said = ui.counted_text("dispatch", &said);
                     (DISPATCH, said, tip)
                 };
                 let track = switch_track(ui, label.x + label.w, r);

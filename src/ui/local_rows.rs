@@ -69,7 +69,7 @@ impl Shell {
         let confirm = self.removing.as_ref().is_some_and(|(n, t)| *n == asked && ui.time - t < CONFIRM_SECS);
         let cross = Rect::new(label.x + label.w - ui.px(S24), r.y, ui.px(S24), r.h);
         let on_cross = added.is_some() && ui.hovered(cross);
-        let said = state(&s.name);
+        let said = ui.counted_text(&format!("server:{}", s.name), &state(&s.name));
         if confirm {
             row_name(ui, &format!("Click × again to remove {}", s.name), label, cross.x + ui.px(S12), RED, view);
         } else {
