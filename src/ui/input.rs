@@ -12,7 +12,8 @@ const UNDO_STEPS: usize = 200;
 const COUNT_MAX: usize = 9999;
 
 pub struct TextInput {
-    pub(super) given: bool,
+    pub(super) names: bool,
+    touched: u32,
     editor: Editor<'static>,
     dragging: bool,
     scroll: f32,
@@ -61,7 +62,7 @@ pub(super) fn pasted() -> Option<String> {
 
 impl TextInput {
     pub fn new(fonts: &mut FontSystem) -> Self {
-        TextInput { given: false, editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0, target: 0.0, vim: false, normal: false, pending: None, count: 0, pre: 0, most: 0, reg: (String::new(), false), visual: None, marked: None, file: None, font: Font::Text, light: false, undo: Vec::new(), redo: Vec::new(), group: 0 }
+        TextInput { names: false, touched: 0, editor: Editor::new(Buffer::new(fonts, Metrics::new(14.0, 18.0))), dragging: false, scroll: 0.0, target: 0.0, vim: false, normal: false, pending: None, count: 0, pre: 0, most: 0, reg: (String::new(), false), visual: None, marked: None, file: None, font: Font::Text, light: false, undo: Vec::new(), redo: Vec::new(), group: 0 }
     }
 
     pub fn scroll(&self) -> f32 {
@@ -160,7 +161,7 @@ impl TextInput {
 
     pub fn set_text(&mut self, fonts: &mut FontSystem, text: &str, font: Font) {
         self.editor.with_buffer_mut(|b| b.set_text(text, &attrs(font), Shaping::Advanced, None));
-        (self.file, self.font, self.visual, self.marked, self.most, self.given) = (None, font, None, None, 0, true);
+        (self.file, self.font, self.visual, self.marked, self.most, self.touched) = (None, font, None, None, 0, 0);
         self.forget();
         let b = self.buffer();
         let end = Cursor::new(b.lines.len().saturating_sub(1), b.lines.last().map_or(0, |l| l.text().len()));
@@ -197,7 +198,6 @@ impl TextInput {
     }
 
     pub fn replace(&mut self, fonts: &mut FontSystem, text: &str) {
-        self.given = true;
         let (before, kept) = (self.snapshot(), std::mem::take(&mut self.undo));
         self.set_text(fonts, text, self.font);
         self.undo = kept;
@@ -640,7 +640,7 @@ impl Ui {
         let (shift, ctrl) = (self.input.mods.shift_key(), self.input.mods.control_key());
         for key in &typed {
             self.inputs[input].key(&mut self.fonts, key, shift, ctrl);
-            self.inputs[input].given = false;
+            self.inputs[input].touched = privacy::turns();
         }
         if !typed.is_empty() {
             self.typed_at = self.time;
@@ -667,6 +667,13 @@ impl Ui {
         let line = (size * super::LINE).round();
         let (shift, ctrl) = (self.input.mods.shift_key(), self.input.mods.control_key());
         let light = self.lit();
+        let still = self.input.keys.is_empty() && !self.input.pressed;
+        let starred = self.starred(input).filter(|kept| still && !kept.contains('\n'));
+        let stood = starred.map(|kept| {
+            let i = &self.inputs[input];
+            let (before, font) = (i.text().get(..i.editor.cursor().index).map_or(0, |t| t.chars().count()), i.font);
+            self.measure(&kept.chars().take(before).collect::<String>(), size, font)
+        }).filter(|x| *x <= rect.w);
         let inp = &mut self.inputs[input];
         let turned = std::mem::replace(&mut inp.light, light) != light && inp.file.is_some();
         inp.editor.with_buffer_mut(|b| {
@@ -683,13 +690,13 @@ impl Ui {
         for key in std::mem::take(&mut self.input.keys) {
             self.spare_tab |= key == Key::Named(NamedKey::Tab);
             inp.key(&mut self.fonts, &key, shift, ctrl);
-            inp.given = false;
+            inp.touched = privacy::turns();
         }
         let hovered = self.input.cursor.is_some_and(|p| rect.contains(p));
         if let Some(p) = self.input.cursor {
             let (x, y) = ((p.x - rect.x) as i32, (p.y - rect.y + inp.scroll) as i32);
             if self.input.pressed && rect.contains(p) {
-                (inp.dragging, inp.group, inp.given) = (true, 0, false);
+                (inp.dragging, inp.group, inp.touched) = (true, 0, privacy::turns());
                 let action = if self.input.double { Action::DoubleClick { x, y } } else { Action::Click { x, y } };
                 inp.editor.action(&mut self.fonts, action);
             } else if inp.dragging && self.input.down && self.input.moved {
@@ -737,6 +744,7 @@ impl Ui {
         }
         let block = inp.vim && inp.normal;
         if let Some((x, y)) = inp.editor.cursor_position().filter(|_| caret) {
+            let x = stood.map_or(x, |s| s.round() as i32);
             self.writing |= inp.buffer().lines.iter().any(|l| !l.text().is_empty());
             self.caret = Some(Rect::new(rect.x + x as f32, rect.y + y as f32 - scroll, 1.0, line));
             let (w, color) = if block { ((size * 0.55).round(), super::veil(super::CARET, 0.45)) } else { (self.caret_w(), super::CARET) };
@@ -775,20 +783,24 @@ impl Ui {
     }
 
     pub fn spoken(&self, input: usize) -> String {
-        let text = self.inputs[input].text();
-        if self.inputs[input].given { privacy::held(&text).into_owned() } else { text }
+        self.starred(input).unwrap_or_else(|| self.inputs[input].text())
+    }
+
+    fn starred(&self, input: usize) -> Option<String> {
+        let i = &self.inputs[input];
+        if !privacy::on() || i.file.is_some() || i.touched == privacy::turns() {
+            return None;
+        }
+        let text = i.text();
+        let kept = if i.names { "*".repeat(text.chars().count()) } else { privacy::held(&text).into_owned() };
+        (kept != text).then_some(kept)
     }
 
     fn input_src(&mut self, input: usize, w: f32) -> Src {
+        let Some(kept) = self.starred(input) else { return Src::Input(input) };
         let i = &self.inputs[input];
-        if !i.given || !privacy::on() {
-            return Src::Input(input);
-        }
-        let (text, size, font) = (i.text(), i.buffer().metrics().font_size, i.font);
-        match privacy::held(&text) {
-            std::borrow::Cow::Borrowed(_) => Src::Input(input),
-            std::borrow::Cow::Owned(kept) => Src::Label(self.cached_as(&kept, size, font, w).0),
-        }
+        let (size, font) = (i.buffer().metrics().font_size, i.font);
+        Src::Label(self.cached_as(&kept, size, font, w).0)
     }
 }
 
@@ -818,6 +830,33 @@ mod tests {
         assert_eq!(field.editor.cursor().index, 5);
         field.key(fonts, &Key::Shortcut("Ctrl+Z".into()), false, false);
         assert_eq!(field.text(), "héxad\ntail");
+    }
+
+    #[test]
+    fn typed_text_is_starred_when_the_mask_turns_on_until_a_key_or_a_click() {
+        let mut ui = Ui::new();
+        let (name, note) = (ui.new_input(), ui.new_input());
+        ui.inputs[name].names = true;
+        let mut draw = |keys: &[&str], click: bool| {
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.input.keys = keys.iter().map(|k| Key::Text((*k).into())).collect();
+            (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(5.0, 5.0)), click);
+            ui.input_field(name, Rect::new(0.0, 0.0, 300.0, 20.0), 14.0);
+            ui.input_text(note, Rect::new(0.0, 40.0, 300.0, 20.0), 14.0);
+            (ui.drawn()[0].clone(), ui.spoken(name), ui.inputs[name].text())
+        };
+        let all = |t: &str| (t.to_string(), t.to_string(), t.to_string());
+        let hid = ("*".repeat(9), "*".repeat(9), "Layoffs 5".to_string());
+        assert_eq!(draw(&["Layoffs 5"], false), all("Layoffs 5"));
+        privacy::set(privacy::ALWAYS, None);
+        assert_eq!(draw(&[], false), hid);
+        assert_eq!(draw(&["!"], false), all("Layoffs 5!"), "a key shows it, with nothing lost");
+        privacy::set("off", None);
+        assert_eq!(draw(&[], false), all("Layoffs 5!"));
+        privacy::set(privacy::ALWAYS, None);
+        assert_eq!(draw(&[], false).0, "*".repeat(10), "each time it turns on");
+        assert_eq!(draw(&[], true), all("Layoffs 5!"), "a click shows it too");
+        privacy::set("off", None);
     }
 
     #[test]
