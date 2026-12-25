@@ -274,6 +274,11 @@ pub fn timed(servers: &Value) -> bool {
     servers.as_array().into_iter().flatten().filter(|s| s["name"] == NAME).flat_map(|s| s["env"].as_array().into_iter().flatten()).any(|e| e["name"] == ENV && e["value"].as_str().is_some_and(|v| v.split(' ').any(|w| w == TIMED)))
 }
 
+pub fn memory(servers: &Value) -> Option<PathBuf> {
+    let env = servers.as_array()?.iter().find(|s| s["name"] == NAME)?["env"].as_array()?;
+    env.iter().find(|e| e["name"] == crate::context::ENV)?["value"].as_str().map(PathBuf::from)
+}
+
 pub fn harmless(asked: &Value) -> bool {
     let tool = asked["tool_name"].as_str().unwrap_or_default();
     let named = |name: &str| match asked.get("nova_acp") {
@@ -397,6 +402,7 @@ pub fn mcp() -> i32 {
         }
     }
     running.into_iter().for_each(|t| _ = t.join());
+    crate::context::flush();
     0
 }
 

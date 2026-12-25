@@ -134,7 +134,13 @@ fn read_legacy(line: &Value) -> Vec<AgentEvent> {
     for c in parts {
         let (kind, data) = (c["kind"].as_str().unwrap_or_default(), &c["data"]);
         match (line["kind"].as_str().unwrap_or_default(), kind) {
-            ("Prompt", "text") => out.push(AgentEvent::Text(Message { user: true, text: text(data).trim_start_matches('\u{feff}').trim().into(), ..Default::default() })),
+            ("Prompt", "text") => {
+                let (whole, said) = (text(data), text(data));
+                let said = crate::context::typed(&said).trim_start_matches('\u{feff}').trim();
+                if !said.is_empty() || whole.trim().is_empty() {
+                    out.push(AgentEvent::Text(Message { user: true, text: said.into(), ..Default::default() }));
+                }
+            }
             ("AssistantMessage", "text") if !text(data).trim().is_empty() => out.push(AgentEvent::Text(Message { text: text(data).trim().into(), ..Default::default() })),
             ("AssistantMessage", "thinking") if !text(&data["text"]).trim().is_empty() => out.push(AgentEvent::Text(Message { text: text(&data["text"]).trim().into(), thinking: true, ..Default::default() })),
             ("AssistantMessage", "toolUse") => out.extend(steps(data["name"].as_str().unwrap_or_default(), &data["input"])),
@@ -151,7 +157,7 @@ fn read(line: &Value, w: &mut Worker) -> Vec<AgentEvent> {
     let p = &line["payload"];
     let mut out = Vec::new();
     match p["type"].as_str().unwrap_or_default() {
-        "user" => out.push(AgentEvent::Text(Message { user: true, text: text(&p["content"]).trim_start_matches('\u{feff}').trim().into(), ..Default::default() })),
+        "user" => out.push(AgentEvent::Text(Message { user: true, text: crate::context::typed(&text(&p["content"])).trim_start_matches('\u{feff}').trim().into(), ..Default::default() })),
         "assistant" => {
             let said = text(&p["content"]);
             if !said.trim().is_empty() {

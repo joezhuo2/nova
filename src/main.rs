@@ -461,6 +461,7 @@ struct State {
     resets: Vec<(String, u64)>,
     persisting: HashMap<String, modes::Watch>,
     unmoded: HashSet<String>,
+    pressed: HashSet<String>,
     waits: Vec<(String, calls::Reply)>,
     steered: HashMap<String, Instant>,
     tracked: bool,
@@ -3227,6 +3228,14 @@ impl State {
             let shrunk = self.store.get(&id).is_some_and(|a| agents::acp::provider(&a.model).is_some() && filled > 20_000 && a.context_tokens < filled / 2);
             if shrunk || (line["subtype"] == "compact_boundary" && line["parent_tool_use_id"].is_null()) {
                 self.shell.role_lost(&id);
+                if let Some(dir) = self.store.task(&id).filter(|_| self.pressed.remove(&id)) {
+                    context::compacted(dir, &id);
+                }
+            }
+            let near = self.store.get(&id).is_some_and(|a| a.parent.is_none() && a.context_pct() >= context::NEAR && agents::acp::provider(&a.model).is_none());
+            if let Some(dir) = self.store.task(&id).filter(|_| near && !self.pressed.contains(&id)) {
+                context::filling(dir, &id);
+                self.pressed.insert(id.clone());
             }
             if cfg!(windows) && self.store.get(&id).is_some_and(|a| agents::acp::provider(&a.model).is_none()) {
                 self.shell.apps.hear(&id, &line);
@@ -4950,6 +4959,7 @@ impl ApplicationHandler<UserEvent> for App {
             resets: Vec::new(),
             persisting: HashMap::new(),
             unmoded: HashSet::new(),
+            pressed: HashSet::new(),
             waits: Vec::new(),
             steered: HashMap::new(),
             tracked: !self.args.demo && Args::plain(),

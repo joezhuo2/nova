@@ -465,12 +465,28 @@ rows stay, and so does the thinking orb.
   `.nova/context/project`; goals, decisions and tests stay with the task. When
   a chat from before v0.6.13 opens again, its facts, failed attempts and
   blockers are copied there, and the old files are kept as `.md.moved`. The agents
-  get four tools to search, read, add to and retire entries. Claude chats and
-  their subagents are shown the entries when they start, and new ones from
-  other agents after their next tool call; other providers' chats have to read
-  them. A start shows at most 6,000 characters: your own entries, then the
-  newest of each kind, blockers and failed attempts first. The rest follows
-  with your next messages. A new goal strikes the agents' goals that are more
+  get four tools to search, read, add to and retire entries. A chat is shown
+  only the entries that fit its work: its files, its issue numbers and the
+  words of your last messages, and always your own entries, blockers, failed
+  attempts and the live goal. One line says how many more there are to search.
+  Claude chats and their subagents hear new entries after their next tool call,
+  other providers' chats with your next message; you do not see that text in
+  the chat. One message brings at most 3,000 characters.
+  - An entry can name its commit, file or test, and is marked when it came from
+    a web page or other outside text, so agents check it first.
+  - When an agent adds an entry on the subject of an older one, Nova shows it
+    the older one, and the agent confirms whether it is replaced.
+  - Test results and release progress are struck once their version ships (the
+    newest version tag, or the version in `Cargo.toml` or `package.json`). Those
+    that say something was not checked stay, and the coordinator is asked to
+    save them as known gaps first.
+  - No agent can retire your own entries.
+  - A chat that has used 75% of its context is asked once to record what is
+    missing before it compacts.
+  - The Context tab shows how often the entries were shown to agents and found
+    or read by them, in total and after each entry.
+
+  A new goal strikes the agents' goals that are more
   than 10 minutes older, with the reason; they stay in the file, and your own
   goals are never struck. Once the chat has
   started a subagent it shows a **Context** tab (`Ctrl+7`), where you read and
