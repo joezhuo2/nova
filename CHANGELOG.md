@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1] - 2026-12-25
+
+- **Notices moved** from the line above the action bar to a small card at the top right, with Undo or Resume as buttons. Up to three stack up with the newest in front, and fan out into a list while the pointer is on them (#284).
+- **New confirmation screens.** Quit and update ask in one small card that says how many agents stop. A permission request is a card with the command in a code box and **Deny**, **Always allow** and **Allow** as words with their keys. The first-start layout choice matches them (#337).
+- **A chat's header shows its mode and specialization** as icons left of the title (#427).
+- **The line that says what an agent is doing** shimmers while it works, and slides from one step to the next.
+
 ## [0.7.0] - 2026-12-24
 
 - **Agents that work as a team.** Every thread a coordinator starts, on any provider, ends with a result form: commit, tests, faults, what was not checked and what needs you. Nova checks that the commit exists and keeps the form through compaction and restarts. Agents are told to skip a test that already passed on the same commit and system, except before a release (#422).

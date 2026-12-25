@@ -451,6 +451,7 @@ pub struct Ui {
     texts: Vec<TextItem>,
     hits: Vec<Rect>,
     tweens: HashMap<String, (f32, bool)>,
+    swaps: HashMap<String, anim::Swap>,
     counts: HashMap<String, anim::Count>,
     settling: Vec<(String, String)>,
     motes: Vec<anim::Mote>,
@@ -703,6 +704,7 @@ impl Ui {
             texts: Vec::new(),
             hits: Vec::new(),
             tweens: HashMap::new(),
+            swaps: HashMap::new(),
             counts: HashMap::new(),
             settling: Vec::new(),
             motes: Vec::new(),
@@ -930,6 +932,7 @@ impl Ui {
             self.last.retain(|_, k| self.cache.contains_key(k) || self.heights.contains_key(k));
         }
         self.tweens.retain(|_, t| std::mem::take(&mut t.1));
+        self.swaps.retain(|_, s| std::mem::take(&mut s.used));
         self.counts.retain(|_, c| std::mem::take(&mut c.used));
         self.media.trim(self.time);
         let i = &mut self.input;

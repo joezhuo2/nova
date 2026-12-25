@@ -26,6 +26,7 @@ pub const CONTENT_W: f32 = 480.0;
 
 const ACTION: [f32; 4] = [1.0, 0.195, 0.0103, 1.0];
 pub const ACTION_FILL: [f32; 4] = [0.36, 0.075, 0.01, 1.0];
+pub const PICKED: [f32; 4] = [0.9, 0.22, 0.03, 1.0];
 pub const CARET: [f32; 4] = ACTION;
 pub const FOCUS: [f32; 4] = veil(ACTION, 0.9);
 pub const TAB_MARK: [f32; 4] = ACTION;

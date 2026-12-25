@@ -118,7 +118,10 @@ Sizes have names beside the colours in `ui/theme.rs`. They apply in both layouts
 - Tabs: Messages (with each message's tool calls under it, or in their own Tool calls tab when the setting is off), Files, Diff, Terminal, and Team or Workflow once the agent has subagents. Lists scroll with easing.
 - While the agent works, a light in its strand's model colour runs round the card's faint outline and fades out behind itself. In an Ultracode chat two violet lights run round it, half a turn apart.
 - The card is only as tall as its messages need, up to its usual size.
-- A permission request sits above the message box with the rule it would add and three plain icon buttons, named by their tooltips: Allow once, Always allow, Deny. Questions and plans are cards in the same place.
+- Notices are toasts at the top right, under the window buttons, never above the bar. Up to three stack, 12 px of each older one peeking out above the newest, and spring apart into a list under the pointer.
+- The line that says what an agent is doing shimmers while it works (2 s a sweep) and swaps to the next step in 0.15 s, up and out, in from below. Reduce motion turns both off.
+- Confirmations over the whole window are one compact solid card on a dimmed window, with full-width buttons.
+- A permission request sits above the message box as one inset card: the tool, its command in a code box, the rule it would add, then Deny, Always allow and Allow as words with their keys. Allow is the orange one. Questions and plans are cards in the same place.
 - A failed chat shows a strip with the cause, Retry last message and Show log.
 - The stats row under the message box has context %, tokens, time, and the pull request with its CI state. In Console it is the last row inside each pane. In a short window it moves into the header.
 - For an external session that is still running, the input is disabled with the reason shown. Once idle, sending resumes it inside Nova.

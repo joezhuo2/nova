@@ -2,7 +2,7 @@ use super::bar::{effort_label, model_label, remaining, CLOCK, REPAIR};
 use super::markdown;
 use super::anim::{bezier, EASE, FAST};
 use super::quote;
-use super::{ADD_BG, ADD_ON, ADDED, AMBER, DEL_BG, DEL_ON, DIM, FAINT, FLOAT, Font, HAIR, HOVER, KEY, LINE, MINE, NOTE, RED, REMOVED, Rect, Scroll, TEXT, Ui, veil, ROUND, ROUND_CARD, ROW_LIST, S12, S16, S24, S32, S4, S8};
+use super::{ACTION_FILL, ADD_BG, ADD_ON, ADDED, AMBER, BUBBLE, DEL_BG, DEL_ON, DIM, FAINT, FLOAT, Font, HAIR, HOVER, KEY, LINE, MINE, NOTE, RED, REMOVED, Rect, Scroll, TEXT, Ui, veil, ROUND, ROUND_CARD, ROUND_TIP, ROW_LIST, S12, S16, S24, S32, S4, S8};
 use crate::agents::diff::Hunk;
 use crate::agents::{Agent, Permission, Status, Step, Touched};
 use glam::Vec2;
@@ -29,9 +29,6 @@ const CHEVRON: &str = "\u{E76C}";
 const RUN_SHOWN: usize = 3;
 pub const READING: f32 = 760.0;
 const EMPTY: [&str; 3] = ["No messages yet", "No tool calls yet", "No files changed"];
-const ALLOW_ICON: &str = "\u{E73E}";
-const DENY_ICON: &str = "\u{E711}";
-const ALWAYS_ICON: &str = "\u{E930}";
 
 pub struct Tip<'a> {
     pub id: &'a str,
@@ -283,7 +280,7 @@ fn pressable(ui: &mut Ui, rect: Rect, color: [f32; 4], press: Option<f32>) -> bo
     }
     let shrink = rect.h * 0.06 * bump;
     let body = Rect::new(rect.x + shrink, rect.y + shrink, rect.w - shrink * 2.0, rect.h - shrink * 2.0);
-    let alpha = color[3] * if press.is_some() { 1.7 + bump } else if ui.hovered(rect) { 1.7 } else { 1.0 };
+    let alpha = (color[3] * if press.is_some() { 1.7 + bump } else if ui.hovered(rect) { 1.7 } else { 1.0 }).min(1.0);
     ui.fill(body, ui.px(ROUND), veil(color, alpha));
     press.is_none() && ui.clicked(rect)
 }
@@ -297,63 +294,97 @@ pub fn icon_button(ui: &mut Ui, right: f32, row: Rect, icon: &str, press: Option
     (rect, clicked)
 }
 
-pub fn ask_height(ui: &Ui, p: &Permission, base: f32) -> f32 {
-    if standing(p).is_some() { ui.px(100.0) } else { base }
+pub fn ask_height(ui: &Ui, p: &Permission) -> f32 {
+    let mut h = ui.px(S12) * 2.0 + (ui.px(13.0) * LINE).round() + ui.px(S12) + ui.px(ROW_LIST);
+    if target(&p.input).is_some() {
+        h += ui.px(S8) + ui.px(ROW_LIST);
+    }
+    if standing(p).is_some() {
+        h += ui.px(S8) + (ui.px(12.0) * LINE).round();
+    }
+    h
 }
 
 /// `pressed` is the answer being animated and its progress; no new click is taken until it ends.
 /// `keys` are the Allow and Deny hotkeys.
 pub fn permission(ui: &mut Ui, p: &Permission, area: Rect, pressed: Option<(bool, f32)>, keys: [&str; 2], always: &mut bool) -> Option<bool> {
-    let (h, gap, small) = (ui.px(28.0), ui.px(8.0), ui.px(12.0));
-    let stacked = area.h > h * 1.8;
-    let buttons = if stacked { Rect { y: area.y + area.h - h, h, ..area } } else { area };
-    let press = |allow: bool, kept: bool| pressed.filter(|p| p.0 == allow && (!allow || *always == kept)).map(|p| p.1);
-    let rule = standing(p);
-    let rule_h = if stacked && rule.is_some() { (small * LINE).round() } else { 0.0 };
-    let (deny, denied) = icon_button(ui, buttons.x + buttons.w, buttons, DENY_ICON, press(false, false));
-    let (mut right, mut kept) = (deny.x - gap, false);
-    if let Some(what) = &rule {
-        let (rect, clicked) = icon_button(ui, right, buttons, ALWAYS_ICON, press(true, true));
-        ui.hint(rect, what);
-        ui.describe("always", accesskit::Role::Button, what.clone(), rect);
-        (right, kept) = (rect.x - gap, clicked);
-        if rule_h > 0.0 {
-            let at = Vec2::new(area.x, buttons.y - gap - rule_h);
-            let shown = ui.fit(what, small, Font::Text, area.w);
-            ui.text(&shown, at, small, DIM, Font::Text, Some(Rect { y: at.y, h: rule_h, ..area }));
-        }
-    }
-    let (allow, allowed) = icon_button(ui, right, buttons, ALLOW_ICON, press(true, false));
-    ui.hint(allow, &format!("Allow once ({})", keys[0]));
-    ui.hint(deny, &format!("Deny ({})", keys[1]));
-    let left = allow.x;
-    if pressed.is_none() && (kept || allowed || denied) {
-        *always = kept;
-    }
-    let allowed = allowed || kept;
-    let line = if stacked { Rect { h: area.h - h - gap - rule_h, ..area } } else { Rect { w: left - gap - area.x, ..area } };
-    let (size, mono) = (ui.px(13.0), ui.px(12.0));
-    let run = target(&p.input);
-    let tall = (size * LINE).round() + run.as_ref().map_or(0.0, |_| (mono * LINE).round());
-    let at = Vec2::new(line.x, line.y + ((line.h - tall) * 0.5).max(0.0).round());
+    let (size, small, pad, gap) = (ui.px(13.0), ui.px(12.0), ui.px(S12), ui.px(S8));
+    ui.fill(area, ui.px(ROUND_TIP), KEY);
+    let inner = Rect::new(area.x + pad, area.y + pad, area.w - pad * 2.0, (size * LINE).round());
+    let lock = ui.measure(status_icon(Status::NeedsPermission), size, Font::Icon) + gap;
+    ui.text_in(status_icon(Status::NeedsPermission), inner, size, AMBER, Font::Icon, None);
     let mut parts = vec![(p.site().unwrap_or(&p.tool).to_string(), AMBER)];
     if !p.description.trim().is_empty() {
         parts.extend([("·".to_string(), DIM), (short(&p.description, 60), TEXT)]);
     }
-    segments(ui, &parts, at, size, line);
+    let line = Rect { x: inner.x + lock, w: inner.w - lock, ..inner };
+    segments(ui, &parts, Vec2::new(line.x, line.y), size, line);
+    let mut y = inner.y + inner.h;
+    let run = target(&p.input);
     if let Some(run) = &run {
-        let cw = ui.measure("M", mono, Font::Mono).max(1.0);
-        ui.text(&middle(run, (line.w / cw) as usize), Vec2::new(line.x, at.y + (size * LINE).round()), mono, DIM, Font::Mono, Some(line));
+        let well = Rect { y: y + gap, h: ui.px(ROW_LIST), ..inner };
+        ui.fill(well, ui.px(ROUND), BUBBLE);
+        let text = Rect { x: well.x + gap, w: well.w - gap * 2.0, ..well };
+        let shown = middle(run, (text.w / ui.measure("M", small, Font::Mono).max(1.0)) as usize);
+        ui.text_in(&shown, text, small, TEXT, Font::Mono, Some(text));
+        if shown != *run {
+            ui.hint(well, run);
+        }
+        y = well.y + well.h;
+    }
+    let rule = standing(p);
+    if let Some(what) = &rule {
+        let at = Rect { y: y + gap, h: (small * LINE).round(), ..inner };
+        let shown = ui.fit(what, small, Font::Text, at.w);
+        ui.text_in(&shown, at, small, DIM, Font::Text, Some(at));
+    }
+
+    let press = |allow: bool, kept: bool| pressed.filter(|p| p.0 == allow && (!allow || *always == kept)).map(|p| p.1);
+    let mut names = vec![("deny", "Deny", keys[1], press(false, false))];
+    if rule.is_some() {
+        names.push(("always", "Always allow", "", press(true, true)));
+    }
+    names.push(("allow", "Allow", keys[0], press(true, false)));
+    let keyed = |ui: &mut Ui, key: &str| if key.is_empty() { 0.0 } else { ui.measure(key, small, Font::Text).ceil() + gap };
+    let mut widths: Vec<[f32; 2]> = names.iter().map(|n| [ui.measure(n.1, size, Font::Text).ceil() + pad * 2.0, keyed(ui, n.2)]).collect();
+    let gaps = gap * (names.len() - 1) as f32;
+    if widths.iter().map(|w| w[0] + w[1]).sum::<f32>() + gaps > inner.w {
+        widths.iter_mut().for_each(|w| w[1] = 0.0);
+    }
+    let over = widths.iter().map(|w| w[0]).sum::<f32>() + gaps - inner.w;
+    if rule.is_some() && over > 0.0 {
+        names[1].1 = "Always";
+        widths[1][0] = ui.measure("Always", size, Font::Text).ceil() + pad * 2.0;
+    }
+    let mut right = inner.x + inner.w;
+    let mut answer = None;
+    for (&(key, label, hotkey, press), [w, extra]) in names.iter().zip(widths).rev() {
+        let r = Rect::new((right - w - extra).round(), area.y + area.h - pad - ui.px(ROW_LIST), w + extra, ui.px(ROW_LIST));
+        let clicked = pressable(ui, r, if key == "allow" { ACTION_FILL } else { KEY }, press);
+        if key == "allow" && press.is_none() && ui.hovered(r) {
+            ui.fill(r, ui.px(ROUND), KEY);
+        }
+        ui.text_in(label, Rect { x: r.x + pad, ..r }, size, TEXT, Font::Text, None);
+        if extra > 0.0 {
+            ui.text_in(hotkey, Rect { x: r.x + w - pad + gap, ..r }, small, DIM, Font::Text, None);
+        }
+        let (tip, said) = match key {
+            "allow" => (format!("Allow once ({hotkey})"), format!("Allow {} once, {hotkey}", parts[0].0)),
+            "deny" => (format!("Deny ({hotkey})"), format!("Deny {}, {hotkey}", parts[0].0)),
+            _ => (rule.clone().unwrap_or_default(), rule.clone().unwrap_or_default()),
+        };
+        ui.hint(r, &tip);
+        ui.describe(key, accesskit::Role::Button, said, r);
+        if clicked && pressed.is_none() {
+            answer = Some(key);
+        }
+        right = r.x - gap;
     }
     let said = run.as_ref().map_or(join(&parts), |r| format!("{}, {r}", join(&parts)));
-    ui.describe("ask", accesskit::Role::Label, said, line);
-    ui.describe("allow", accesskit::Role::Button, format!("Allow {} once, {}", parts[0].0, keys[0]), allow);
-    ui.describe("deny", accesskit::Role::Button, format!("Deny {}, {}", parts[0].0, keys[1]), deny);
-    match (pressed, allowed, denied) {
-        (None, true, _) => Some(true),
-        (None, _, true) => Some(false),
-        _ => None,
-    }
+    ui.describe("ask", accesskit::Role::Label, said, inner);
+    let answer = answer?;
+    *always = answer == "always";
+    Some(answer != "deny")
 }
 
 fn standing(p: &Permission) -> Option<String> {
@@ -669,7 +700,7 @@ pub fn card(ui: &mut Ui, a: &Agent, t: &Touched, subagents: usize, anchor: Vec2,
     let font = |i: usize| if i == 0 { Font::Title } else { Font::Text };
     let height = |i: usize| (size_at(i) * LINE).round() + lead + if i == body { gap } else { 0.0 };
     let widest = rows.iter().enumerate().map(|(i, (t, _))| ui.measure(t, size_at(i), font(i)) + if i >= first_todo { tick } else { 0.0 }).fold(0.0, f32::max).max(ui.measure(&state_end, small, Font::Text));
-    let ask = a.pending_permission.as_ref().map_or(0.0, |p| ask_height(ui, p, ui.px(84.0)));
+    let ask = a.pending_permission.as_ref().map_or(0.0, |p| ask_height(ui, p) + ui.px(S8));
     let w = widest.clamp(ui.px(if ask > 0.0 { 320.0 } else { 220.0 }), ui.px(400.0)) + pad * 2.0;
     let h = (0..rows.len()).map(height).sum::<f32>() + pad * 2.0 + ask;
     let rect = Rect::new(anchor.x.min(ui.size.x - w - margin).max(margin), anchor.y.min(ui.size.y - ui.px(58.0) - h - margin).max(ui.px(32.0) + margin), w, h);
@@ -1875,7 +1906,9 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     if busy > 0.0 && row.intersect(&view).h > 0.5 {
         let (said, alpha) = (activity(a), ui.alpha);
         ui.alpha *= busy;
-        ui.loading(&said, row, size, DIM, Some(view));
+        let lead = ui.row_orb(row, Some(view));
+        let state = if a.doing.starts_with("Thinking, ") { "Thinking" } else { &a.doing };
+        ui.thinking(&format!("doing:{}", a.id), state, &said, Rect { x: row.x + lead, w: (row.w - lead).max(0.0), ..row }, size, true, Some(view));
         ui.alpha = alpha;
         ui.describe("activity", accesskit::Role::Status, said, row.intersect(&view));
     }
@@ -2300,18 +2333,19 @@ mod tests {
     #[test]
     fn permission_buttons_answer() {
         let p = Permission { request_id: "r".into(), tool: "Write".into(), description: "hello.txt".into(), input: json!({}), tool_use: String::new(), suggestions: Default::default() };
-        let row = Rect::new(100.0, 100.0, 400.0, 40.0);
         let mut ui = ui_at(Vec2::ZERO, false);
+        let row = Rect::new(100.0, 100.0, 400.0, ask_height(&ui, &p));
+        let y = row.y + row.h - 20.0;
         permission(&mut ui, &p, row, None, KEYS, &mut false);
         let x_of = |key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.rect.x + a.rect.w * 0.5).unwrap();
         let (allow, deny) = (x_of("allow"), x_of("deny"));
-        assert!(allow < deny && deny < 500.0);
-        let click = |x: f32, pressed| permission(&mut ui_at(Vec2::new(x, 120.0), pressed), &p, row, None, KEYS, &mut false);
+        assert!(deny < allow && allow < 500.0);
+        let click = |x: f32, pressed| permission(&mut ui_at(Vec2::new(x, y), pressed), &p, row, None, KEYS, &mut false);
         assert_eq!(click(deny, true), Some(false));
         assert_eq!(click(allow, true), Some(true));
         assert_eq!(click(deny, false), None);
         assert_eq!(click(150.0, true), None);
-        let busy = permission(&mut ui_at(Vec2::new(deny, 120.0), true), &p, row, Some((true, 0.5)), KEYS, &mut false);
+        let busy = permission(&mut ui_at(Vec2::new(deny, y), true), &p, row, Some((true, 0.5)), KEYS, &mut false);
         assert_eq!(busy, None, "no second answer while one is animating");
     }
 
@@ -2512,7 +2546,8 @@ mod tests {
 
         let store = agent(vec![AgentEvent::Permission(Some(p))]);
         let (asking, _) = card(&mut ui, store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), 0, Vec2::new(100.0, 100.0), None, KEYS, &mut false);
-        let deny = Vec2::new(asking.x + asking.w - 30.0, asking.y + asking.h - 28.0);
+        let deny = ui.access.iter().rev().find(|n| n.key == "deny").map(|n| Vec2::new(n.rect.x + n.rect.w * 0.5, n.rect.y + n.rect.h * 0.5)).unwrap();
+        assert!(asking.contains(deny));
         let (_, answer) = card(&mut ui_at(deny, true), store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), 0, Vec2::new(100.0, 100.0), None, KEYS, &mut false);
         assert_eq!(answer, Some(false));
     }

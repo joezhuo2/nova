@@ -336,6 +336,7 @@ rows stay, and so does the thinking orb.
   `/` goes out unchanged, and the text waits for the one after it. After a
   compaction it is sent again. UI review, Bug hunt and Performance use the rules
   from the quality rules in Settings > Behaviour, with your edits, even when that switch is off.
+- A chat's header shows its mode and specialization as icons left of the title.
 - **Import sessions**, a tab of the **Code** card, lists older Claude, Codex
   and Kiro sessions, newest first; pick one to read or continue it in Nova.
 - Settings > Accounts keeps Claude logins, API keys (stored in Windows
@@ -1003,7 +1004,8 @@ rows stay, and so does the thinking orb.
   allows it instead, and `Ctrl+Shift+Z` still redoes.
 - Removing a schedule, a connector, an extra folder or a remote, or saving a
   change in Claude Code settings (a rule, a hook, an extra folder there), shows a
-  notice with **Undo** for a few seconds; `Ctrl+Z` does the same while no text
+  notice at the top right with **Undo** for a few seconds, longer while the
+  pointer is on it; `Ctrl+Z` does the same while no text
   field has anything to undo.
 - With **Next prompt suggestions** on (Settings > Behaviour), Claude Code
   guesses your next message after each turn from the second one on, and it
@@ -1609,8 +1611,8 @@ rows stay, and so does the thinking orb.
   report it writes under `~/.claude/usage-data` in your browser. It uses
   tokens from your plan and can take a few minutes.
 - Close hides Nova to the tray, and agents keep running. Quitting or updating
-  while agents work shows a card in Nova with their names first: **Quit
-  anyway** or **Update anyway**, or **Not now** (`Esc`). Enter alone does not
+  while agents work first shows a card with how many agents stop: **Quit**
+  or **Update**, or **Not now** (`Esc`). Enter alone does not
   stop them.
 - Opening Nova again while it runs shows the window that is already open.
 - `Ctrl+Alt+N` shows or hides Nova from anywhere in Windows.
