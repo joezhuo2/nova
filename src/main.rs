@@ -1503,19 +1503,23 @@ impl State {
                 if self.drivers.iter().any(|d| d.id == caller) {
                     told.insert(id.clone());
                 }
+                self.shell.team.held.remove(&chat);
                 if self.thread_ended(&chat) {
                     self.heard.remove(&chat);
                     continue;
                 }
             }
-            let project = self.shell.config.project_of(&chat);
-            let stopped = !asks && project.is_some_and(|p| p.paused);
             if !self.heard.remove(&chat) && !resolved {
-                self.reports.retain(|r| r.chat != chat);
-                self.reports.push(calls::Report { caller, chat, asks, stopped, at: Instant::now() });
+                self.tell(caller, chat, asks);
             }
         }
         told
+    }
+
+    fn tell(&mut self, caller: String, chat: String, asks: bool) {
+        let stopped = !asks && self.shell.config.project_of(&chat).is_some_and(|p| p.paused);
+        self.reports.retain(|r| r.chat != chat);
+        self.reports.push(calls::Report { caller, chat, asks, stopped, at: Instant::now() });
     }
 
     fn deliver(&mut self) {
@@ -1628,6 +1632,7 @@ impl State {
                 self.shell.joint.remember(id, &a.folder);
             }
             self.left_loop(id, "the user resolved the {who}");
+            self.shell.team.held.remove(id);
             if self.shell.team.finish(id) {
                 self.shell.team.save();
             }
@@ -1649,15 +1654,19 @@ impl State {
         self.store.get(id).is_some_and(|a| goal::Limit::of(a.limited_until, a.status == Status::Error, false, context::now()).is_some())
     }
 
-    fn helped(&self, id: &str) -> bool {
+    fn runs(&self, id: &str) -> team::Runs {
         let helps = |t: &agents::Task| t.kind.contains("agent") || t.kind.contains("workflow");
-        self.store.get(id).is_some_and(|a| a.tasks.iter().any(helps)) || self.store.agents.iter().any(|x| x.id != id && x.busy() && root_of(&self.store, &x.id) == id)
+        let tasks = self.store.get(id).map_or(&[][..], |a| &a.tasks);
+        match tasks.iter().any(helps) || self.store.agents.iter().any(|x| x.id != id && x.busy() && root_of(&self.store, &x.id) == id) {
+            true => team::Runs::Agent,
+            false if tasks.is_empty() => team::Runs::Nothing,
+            false => team::Runs::Command,
+        }
     }
 
     fn thread_ended(&mut self, chat: &str) -> bool {
-        self.shell.team.held.remove(chat);
         let Some(a) = self.store.get(chat) else { return false };
-        let (failed, looped, form) = (a.status == Status::Error, self.shell.team.working(chat).is_some(), self.shell.team.forms.get(chat).copied());
+        let (failed, looped, files) = (a.status == Status::Error, self.shell.team.working(chat).is_some(), self.files_results(chat));
         let why = match () {
             _ if self.shell.config.paused(chat) => Some("the user paused the project"),
             _ if self.limited(chat) => Some("the {who} hit a usage limit"),
@@ -1666,29 +1675,32 @@ impl State {
             _ => None,
         };
         if let Some(why) = why {
+            self.shell.team.held.remove(chat);
             if looped && self.shell.team.halt(chat, why) {
                 self.shell.team.save();
             }
             return false;
         }
         if self.shell.has_queued(chat) {
+            self.shell.team.held.remove(chat);
             self.left_loop(chat, "the user wrote to the {who}");
             return false;
         }
-        if form != Some(team::Form::Filed) && looped && self.helped(chat) {
-            return self.shell.team.held.insert(chat.into());
-        }
-        match form {
-            Some(team::Form::Wanted) if !self.helped(chat) && self.files_results(chat) => {
-                if let Some(id) = self.send_own(chat, &team::ask(), false) {
+        let runs = if looped || files { self.runs(chat) } else { team::Runs::Nothing };
+        match self.shell.team.step(chat, runs, Instant::now()) {
+            team::Step::Wait => {
+                self.owed.insert(chat.into());
+                return true;
+            }
+            team::Step::Ask => {
+                if let Some(id) = files.then(|| self.send_own(chat, &team::ask(), false)).flatten() {
                     self.shell.team.forms.insert(id.clone(), team::Form::Asked);
                     self.owed.insert(id);
                     return true;
                 }
                 self.shell.team.forms.insert(chat.into(), team::Form::Missing);
             }
-            Some(team::Form::Wanted | team::Form::Asked) => _ = self.shell.team.forms.insert(chat.into(), team::Form::Missing),
-            _ => {}
+            team::Step::Go => {}
         }
         if looped {
             self.look_at(chat);
@@ -1749,11 +1761,18 @@ impl State {
     }
 
     fn advance_team(&mut self) {
-        let held: Vec<String> = self.shell.team.held.iter().filter(|id| !self.helped(id)).cloned().collect();
+        let held: Vec<String> = self.shell.team.held.keys().cloned().collect();
         for id in held {
-            match self.store.get(&id).is_some_and(|a| !a.busy()) {
-                true => _ = self.thread_ended(&id),
-                false => _ = self.shell.team.held.remove(&id),
+            if self.store.get(&id).is_none_or(|a| a.busy()) {
+                self.shell.team.held.remove(&id);
+                continue;
+            }
+            self.owed.remove(&id);
+            if !self.thread_ended(&id) {
+                if let Some(caller) = self.store.called.get(&id).cloned() {
+                    self.tell(caller, id, false);
+                    self.deliver();
+                }
             }
         }
         for l in self.shell.team.due() {
@@ -3540,6 +3559,9 @@ impl State {
                     true => g.expect(),
                     false => g.took(),
                 }
+            }
+            if let Some(ahead) = ahead {
+                self.shell.team.ahead(&id, ahead);
             }
             self.store.apply_live(&id, &line);
             let shrunk = self.store.get(&id).is_some_and(|a| agents::acp::provider(&a.model).is_some() && filled > 20_000 && a.context_tokens < filled / 2);
@@ -5491,6 +5513,9 @@ impl ApplicationHandler<UserEvent> for App {
             s.take_calls();
             s.advance();
         }
+        if s.shell.team.wakes().is_some_and(|t| t <= Instant::now()) {
+            s.advance_team();
+        }
         let used = !s.calling.is_empty() || s.last_input.elapsed() < INPUT_ACTIVE || !s.script.is_empty() || s.hold > 0 || s.dropping;
         if s.trim_at.is_some_and(|t| t <= Instant::now()) && (s.hidden || !used) {
             s.trim_at = (!s.hidden).then(|| Instant::now() + TRIM_IDLE);
@@ -5513,7 +5538,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             let resets = s.shell.config.continue_on_reset && !s.resets.is_empty();
             let idle = !resets && !s.shell.goals.values().any(goal::Goal::is_due) && s.shell.config.schedules.is_empty() && s.held.is_empty() && !(s.installs_updates() && update::ready());
-            let next = s.trim_at.into_iter().chain((!idle).then(|| Instant::now() + HIDDEN_CHECK)).min();
+            let next = s.trim_at.into_iter().chain(s.shell.team.wakes()).chain((!idle).then(|| Instant::now() + HIDDEN_CHECK)).min();
             el.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
             s.quick.pace(el);
             return;

@@ -1693,7 +1693,9 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
   and what needs you. Nova refuses a commit that is not in the thread's folder,
   saves the result to the shared memory's tests and keeps it with the thread
   after a compaction or a restart. If the form is missing, Nova asks for it once,
-  then passes on the last reply and says it had no form. Agents skip a test that
+  then passes on the last reply and says it had no form. While a thread's own
+  background command or subagent still runs, Nova waits first: 10 minutes at most
+  for a command, so a dev server holds nothing up for good. Agents skip a test that
   already passed on the same commit and system with nothing uncommitted; tests
   before a release always run.
 - **Check loop.** Nova sends a checker's faults to the thread that built it and the

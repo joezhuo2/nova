@@ -1,8 +1,10 @@
 use crate::agents::{Agent, git};
 use crate::config::Thread;
+use crate::goal::{SHELL_WAIT, TURN_WAIT};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 pub const RESULT: &str = "thread_result";
 pub const TASKS: &str = "task_list";
@@ -47,6 +49,27 @@ pub enum Form {
     Asked,
     Filed,
     Missing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Runs {
+    Nothing,
+    Command,
+    Agent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Wait,
+    Ask,
+    Go,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Hold {
+    since: Instant,
+    free: Option<Instant>,
+    until: Option<Instant>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -126,7 +149,8 @@ pub struct Team {
     pub tasks: BTreeMap<String, Vec<Task>>,
     pub forms: HashMap<String, Form>,
     pub looking: HashSet<String>,
-    pub held: HashSet<String>,
+    pub held: HashMap<String, Hold>,
+    ahead: HashSet<String>,
     path: Option<PathBuf>,
 }
 
@@ -711,6 +735,48 @@ impl Team {
         self.loops.retain(|l| l.state != State::Over || !l.said.is_empty());
     }
 
+    pub fn ahead(&mut self, chat: &str, on: bool) {
+        match on && matches!(self.forms.get(chat), Some(Form::Wanted | Form::Asked)) {
+            true => _ = self.ahead.insert(chat.into()),
+            false => _ = self.ahead.remove(chat),
+        }
+    }
+
+    pub fn step(&mut self, chat: &str, runs: Runs, now: Instant) -> Step {
+        let form = self.forms.get(chat).copied().filter(|f| matches!(f, Form::Wanted | Form::Asked));
+        if form.is_some() && (runs != Runs::Nothing || self.ahead.contains(chat) || self.held.contains_key(chat)) {
+            let h = self.held.entry(chat.into()).or_insert(Hold { since: now, free: None, until: None });
+            h.until = match runs {
+                Runs::Agent => {
+                    (h.since, h.free) = (now, None);
+                    None
+                }
+                Runs::Command => {
+                    h.free = None;
+                    Some(h.since + SHELL_WAIT)
+                }
+                Runs::Nothing => Some(*h.free.get_or_insert(now) + TURN_WAIT),
+            };
+            if h.until.is_none_or(|t| t > now) {
+                return Step::Wait;
+            }
+        }
+        self.held.remove(chat);
+        self.ahead.remove(chat);
+        match form {
+            Some(Form::Wanted) => Step::Ask,
+            Some(_) => {
+                self.forms.insert(chat.into(), Form::Missing);
+                Step::Go
+            }
+            None => Step::Go,
+        }
+    }
+
+    pub fn wakes(&self) -> Option<Instant> {
+        self.held.values().filter_map(|h| h.until).min()
+    }
+
     pub fn relink(&mut self, from: &str, to: &str) -> bool {
         let before = self.state();
         for l in &mut self.loops {
@@ -723,11 +789,16 @@ impl Team {
         if let Some(f) = self.forms.remove(from) {
             self.forms.insert(to.into(), f);
         }
+        if let Some(h) = self.held.remove(from) {
+            self.held.insert(to.into(), h);
+        }
         before != self.state()
     }
 
     pub fn forget(&mut self, id: &str) -> bool {
         self.forms.remove(id);
+        self.held.remove(id);
+        self.ahead.remove(id);
         let freed = self.tasks.values_mut().flatten().filter(|t| t.thread == id).map(|t| t.thread.clear()).count();
         self.end(id, "its {who} was deleted", false) | self.results.remove(id).is_some() | (freed > 0)
     }
@@ -1003,6 +1074,77 @@ mod tests {
         let fresh = l.fresh_prompt("Build the login page", team.results.get("build"));
         assert!(fresh.contains("Build the login page") && fresh.contains("Commit: aaaaaaaa") && fresh.ends_with("1. cut") && shown(&fresh).unwrap().starts_with("Fresh chat from Nova: it takes over from chat build"), "{fresh}");
         assert!(shown(&ask()).is_some() && shown("Faults from Nova: my own words\nhi").is_none());
+    }
+
+    fn wanted() -> (Team, Instant) {
+        let mut t = Team::default();
+        t.forms.insert("build".into(), Form::Wanted);
+        (t, Instant::now())
+    }
+
+    fn secs(n: u64) -> std::time::Duration {
+        std::time::Duration::from_secs(n)
+    }
+
+    #[test]
+    fn a_form_filed_after_a_command_ends_the_hold() {
+        let (mut t, at) = wanted();
+        assert_eq!(t.step("build", Runs::Command, at), Step::Wait);
+        assert_eq!(t.step("build", Runs::Command, at + secs(90)), Step::Wait);
+        t.file("build", form(&[]));
+        assert_eq!((t.step("build", Runs::Command, at + secs(91)), t.wakes()), (Step::Go, None));
+        assert!(t.filed("build").is_some());
+    }
+
+    #[test]
+    fn a_command_that_ends_without_a_form_brings_one_ask() {
+        let (mut t, at) = wanted();
+        assert_eq!(t.step("build", Runs::Command, at), Step::Wait);
+        assert_eq!(t.step("build", Runs::Nothing, at + secs(90)), Step::Wait);
+        assert_eq!(t.wakes(), Some(at + secs(90) + TURN_WAIT), "one deadline, from the end of the command");
+        assert_eq!(t.step("build", Runs::Nothing, at + secs(100)), Step::Wait);
+        assert_eq!((t.step("build", Runs::Nothing, at + secs(105)), t.wakes()), (Step::Ask, None));
+        t.forms.insert("build".into(), Form::Asked);
+        assert_eq!(t.step("build", Runs::Nothing, at + secs(120)), Step::Go);
+        assert_eq!(t.forms["build"], Form::Missing);
+    }
+
+    #[test]
+    fn a_command_that_never_ends_holds_for_a_while_only_and_an_agent_for_as_long_as_it_runs() {
+        let (mut t, at) = wanted();
+        assert_eq!(t.step("build", Runs::Command, at), Step::Wait);
+        assert_eq!(t.wakes(), Some(at + SHELL_WAIT));
+        let asked = at + SHELL_WAIT;
+        assert_eq!(t.step("build", Runs::Command, asked), Step::Ask);
+        t.forms.insert("build".into(), Form::Asked);
+        assert_eq!(t.step("build", Runs::Command, asked + secs(5)), Step::Wait);
+        assert_eq!(t.step("build", Runs::Command, asked + secs(5) + SHELL_WAIT), Step::Go);
+        assert_eq!((t.forms["build"], t.wakes()), (Form::Missing, None));
+
+        let (mut t, at) = wanted();
+        assert_eq!((t.step("build", Runs::Agent, at), t.wakes()), (Step::Wait, None));
+        assert_eq!(t.step("build", Runs::Agent, at + SHELL_WAIT * 3), Step::Wait);
+        assert_eq!(t.step("build", Runs::Nothing, at + SHELL_WAIT * 3 + secs(1)), Step::Wait);
+    }
+
+    #[test]
+    fn a_turn_that_starts_5_s_after_the_command_ends_comes_before_the_ask() {
+        for runs in [Runs::Command, Runs::Agent] {
+            let (mut t, at) = wanted();
+            assert_eq!(t.step("build", runs, at), Step::Wait);
+            assert_eq!(t.step("build", Runs::Nothing, at + secs(60)), Step::Wait);
+            assert_eq!(t.step("build", Runs::Nothing, at + secs(65)), Step::Wait, "still held as the turn starts");
+            t.held.remove("build");
+            t.file("build", form(&[]));
+            assert_eq!(t.step("build", Runs::Nothing, at + secs(200)), Step::Go);
+            assert!(t.filed("build").is_some());
+        }
+        let (mut t, at) = wanted();
+        t.ahead("build", true);
+        assert_eq!(t.step("build", Runs::Nothing, at), Step::Wait, "the command ended during the turn");
+        t.held.remove("build");
+        t.ahead("build", false);
+        assert_eq!(t.step("build", Runs::Nothing, at + secs(5)), Step::Ask, "nothing to wait for");
     }
 
     #[test]
