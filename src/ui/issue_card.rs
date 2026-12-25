@@ -1,5 +1,6 @@
 use super::review_card::{Chip, chip, text_box};
 use super::*;
+use crate::privacy::{account, label, milestone};
 use crate::issue::{self, Facts, Form, Place, Sent};
 use crate::review;
 use std::sync::Arc;
@@ -362,13 +363,13 @@ impl Shell {
             Some(_) if empty => Some(none),
             _ => None,
         };
-        let list = |names: &[String], none: &str| if names.is_empty() { none.to_string() } else { names.iter().map(|n| short(n)).collect::<Vec<_>>().join(", ") };
+        let list = |names: &[String], none: &str, face: fn(&str) -> std::borrow::Cow<'_, str>| if names.is_empty() { none.to_string() } else { names.iter().map(|n| short(&face(n))).collect::<Vec<_>>().join(", ") };
         let f = facts.as_deref();
-        let milestone = form.milestone.and_then(|m| f?.milestones.iter().find(|x| x.0 == m)).map_or("Milestone".to_string(), |m| m.1.clone());
+        let chosen = form.milestone.and_then(|m| f?.milestones.iter().find(|x| x.0 == m)).map_or("Milestone".to_string(), |m| milestone(&m.1).into_owned());
         let row_of = [
-            Pick { spot: Spot::Labels, word: list(&form.labels, "Labels"), tip: "Labels for the issue", off: off(f.is_some_and(|f| f.labels.is_empty()), "This repository has no labels") },
-            Pick { spot: Spot::People, word: list(&form.people, "Assignees"), tip: "Who works on it", off: off(f.is_some_and(|f| f.people.is_empty()), "Nobody can be assigned here") },
-            Pick { spot: Spot::Milestone, word: milestone, tip: "The milestone it belongs to", off: off(f.is_some_and(|f| f.milestones.is_empty()), "This repository has no open milestone") },
+            Pick { spot: Spot::Labels, word: list(&form.labels, "Labels", label), tip: "Labels for the issue", off: off(f.is_some_and(|f| f.labels.is_empty()), "This repository has no labels") },
+            Pick { spot: Spot::People, word: list(&form.people, "Assignees", account), tip: "Who works on it", off: off(f.is_some_and(|f| f.people.is_empty()), "Nobody can be assigned here") },
+            Pick { spot: Spot::Milestone, word: chosen, tip: "The milestone it belongs to", off: off(f.is_some_and(|f| f.milestones.is_empty()), "This repository has no open milestone") },
         ];
         for (i, pick) in row_of.into_iter().enumerate() {
             let (r, spot) = (Rect::new(area.x + i as f32 * (third + gap), picks, third, box_h), pick.spot);
@@ -447,9 +448,9 @@ impl Shell {
         let items: Vec<String> = match spot {
             Spot::Repo => names.iter().map(|r| ticked(*r == form.repo, &crate::privacy::repo(r))).collect(),
             Spot::Template => facts.templates.iter().map(|t| if t.about.is_empty() { t.name.clone() } else { format!("{}\t{}", t.name, t.about) }).collect(),
-            Spot::Labels => facts.labels.iter().map(|(l, about)| ticked(form.labels.contains(l), l) + if about.is_empty() { "" } else { "\t" } + about).collect(),
-            Spot::People => facts.people.iter().map(|p| ticked(form.people.contains(p), p)).collect(),
-            _ => std::iter::once(ticked(form.milestone.is_none(), "No milestone")).chain(facts.milestones.iter().map(|m| ticked(form.milestone == Some(m.0), &m.1))).collect(),
+            Spot::Labels => facts.labels.iter().map(|(l, about)| ticked(form.labels.contains(l), &label(l)) + &if about.is_empty() || crate::privacy::on() { String::new() } else { format!("\t{about}") }).collect(),
+            Spot::People => facts.people.iter().map(|p| ticked(form.people.contains(p), &account(p))).collect(),
+            _ => std::iter::once(ticked(form.milestone.is_none(), "No milestone")).chain(facts.milestones.iter().map(|m| ticked(form.milestone == Some(m.0), &milestone(&m.1)))).collect(),
         };
         let picked = ui.menu(&mut menu, anchor, matches!(spot, Spot::Labels | Spot::People | Spot::Milestone), anchor.w, &items).filter(|_| !menu.closing);
         let mut repo = None;
