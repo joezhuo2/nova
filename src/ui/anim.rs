@@ -17,7 +17,6 @@ fn count_ease(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
-// changes closer together than this share one count, so a value that never rests is not drawn more often than it changes
 const RAPID: f32 = 0.25;
 const TICK: f64 = 90.0;
 
