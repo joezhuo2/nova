@@ -241,7 +241,7 @@ impl Shell {
         let status = match () {
             _ if d.checks.is_empty() && d.running => "Checking the CLI, sign-in, settings and MCP servers…".to_string(),
             _ if d.checks.is_empty() => "Not checked yet".to_string(),
-            _ => format!("{} passed · {} · {}", count(Mark::Pass), inspect::plural(count(Mark::Warn), "warning"), inspect::plural(count(Mark::Fail), "problem")),
+            _ => ui.counted("doctor", [Mark::Pass, Mark::Warn, Mark::Fail].map(|m| count(m) as f64), |[pass, warn, fail]| format!("{pass} passed · {} · {}", inspect::plural(warn as usize, "warning"), inspect::plural(fail as usize, "problem"))),
         };
         let mut rows = vec![Row { chip: !d.running, icon: (d.running && d.checks.is_empty()).then_some(("", DIM)), ..row("doctor-status".into(), &status, "", TEXT) }];
         for (i, c) in d.checks.iter().enumerate() {

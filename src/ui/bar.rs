@@ -1456,6 +1456,22 @@ fn usage_lines(usage: Option<Usage>, now: u64) -> String {
     lines.join("\n")
 }
 
+type Known<'a> = (Option<Usage>, &'a BTreeMap<String, Limits>, &'a BTreeMap<String, String>);
+
+fn rolled_sets(ui: &mut Ui, place: &str, on: &[String], (usage, limits, names): Known, now: u64) -> (Vec<RingSet>, Vec<RingSet>) {
+    let key = |id: &str, name: &str| format!("{place}:{id}:{}:{name}", names.get(id).map_or("", String::as_str));
+    let mut roll = |id: &str, name: &str, w: Window| Window { used: ui.count(&key(id, name), w.used), resets_at: ui.count_until(&key(id, &format!("{name}:reset")), w.resets_at, now) };
+    let shown = usage.map(|u| Usage { five_hour: roll("claude", "5h", u.five_hour), seven_day: roll("claude", "7d", u.seven_day), fable: u.fable.map(|f| roll("claude", "fable", f)), ..u });
+    let moved = limits.iter().map(|(id, all)| (id.clone(), all.iter().map(|(name, w)| (name.clone(), roll(id, name, *w))).collect())).collect();
+    let credits = usage.and_then(|u| u.credits).map(|c| crate::agents::Credits { used: ui.count(&key("claude", "credits"), c.used), ..c });
+    let shown = shown.map(|u| Usage { credits, ..u });
+    [(shown, &moved), (usage, limits)].map(|(usage, limits)| {
+        let mut sets = ring_sets(on, usage, limits, now);
+        login_rows::name_sets(&mut sets, names);
+        sets
+    }).into()
+}
+
 const CYCLE_TIP: &str = "Click for the next provider, Shift+click keeps this open";
 
 type RingSet = (&'static str, &'static str, Vec<Window>, String);
@@ -1768,7 +1784,7 @@ fn find_files(ui: &mut Ui, p: &mut Panel, input: usize, folder: &Path, all: &[(&
         ui.hint(icon, "Search the changed files");
         ui.describe("find-files", Role::Button, "Search the changed files", icon);
         ui.text_in("Changed files", Rect { x: head.x + pad, w: head.w - row - pad, ..head }, size, DIM, Font::Text, Some(head));
-        return inspect::file_tree(ui, all, whose, folder, p.diff_file.as_deref(), &mut p.tree_scroll, rest);
+        return inspect::file_tree(ui, p.aim.as_deref().unwrap_or_default(), all, whose, folder, p.diff_file.as_deref(), &mut p.tree_scroll, rest);
     }
     let query = ui.inputs[input].text().to_lowercase();
     let mut paths: Vec<&str> = all.iter().map(|f| f.0).collect();
@@ -1879,7 +1895,7 @@ fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect) -> 
     let count = match (query.is_empty(), found.len()) {
         (true, _) => String::new(),
         (false, 0) => "No matches".into(),
-        (false, n) => format!("{} of {n}", p.find_sel + 1),
+        (false, n) => ui.counted(&format!("find:{}", a.id), [p.find_sel as f64 + 1.0, n as f64], |[at, n]| format!("{at} of {n}")),
     };
     let cw = ui.measure(&count, size, Font::Text);
     ui.text_in(&count, Rect { x: close.x - cw - pad * 0.5, ..bar }, size, DIM, Font::Text, Some(bar));
@@ -3361,9 +3377,9 @@ impl Shell {
     fn group_rail(&mut self, ui: &mut Ui, p: &mut Panel, (g, at): (usize, usize), area: Rect, tasks: usize, focused: bool) -> Rect {
         let tabs = GROUPS[g].tabs;
         self.group_at[g] = at;
+        let rolled = ui.count_n("rail:tasks", tasks);
         let row = |(&(id, icon, name), key): (&(&'static str, &'static str, &'static str), &str)| {
-            let count = tasks.to_string();
-            let (tag, said) = if id == "tasks" && tasks > 0 { (count.clone(), format!("{name}, {count} running")) } else { (String::new(), name.to_string()) };
+            let (tag, said) = if id == "tasks" && tasks > 0 { (rolled.to_string(), format!("{name}, {tasks} running")) } else { (String::new(), name.to_string()) };
             RailRow { icon, name: name.into(), tag, key: format!("group-tab:{id}"), tip: format!("{said}, {}", self.config.key(key)) }
         };
         let rows: Vec<RailRow> = tabs.iter().zip(TAB_KEYS).map(row).collect();
@@ -4900,7 +4916,7 @@ impl Shell {
         if tree_w > 0.0 {
             let files: Vec<(&str, &[Hunk])> = t.files.keys().map(|k| (*k, &[][..])).collect();
             let open = p.file.as_ref().map(|f| f.key.clone());
-            if let Some(pick) = inspect::file_tree(ui, &files, &|f| t.whose(a, f), &a.folder, open.as_deref(), &mut p.tree_scroll, Rect { w: tree_w, ..view }) {
+            if let Some(pick) = inspect::file_tree(ui, &a.id, &files, &|f| t.whose(a, f), &a.folder, open.as_deref(), &mut p.tree_scroll, Rect { w: tree_w, ..view }) {
                 return self.show_file(ui, p, &a.folder, pick);
             }
         }
@@ -5297,7 +5313,7 @@ impl Shell {
                 }
             }
             if ready.len() > 1 {
-                rows.insert(at, line("setup-update-all", &format!("{} updates are out", ready.len()), TEXT, Some(("Update all", Do::UpdateAll, "Updates each of them at the same time; CLIs that install through npm go one after another"))));
+                rows.insert(at, line("setup-update-all", &ui.counted("setup:updates", [ready.len() as f64], |[n]| format!("{n} updates are out")), TEXT, Some(("Update all", Do::UpdateAll, "Updates each of them at the same time; CLIs that install through npm go one after another"))));
             }
             all = ready;
         }
@@ -5940,7 +5956,7 @@ impl Shell {
                     let text = Rect { x: label.x + fold, w: (right - label.x - fold - ui.px(8.0)).max(0.0), ..label };
                     let mut place = if s.scope.is_empty() { String::new() } else { format!(" · {}", s.scope) };
                     if let Some(st) = shared {
-                        place = format!("{place} · {}", if sharing { "sharing…".to_string() } else { share_row::count(st) });
+                        place = format!("{place} · {}", if sharing { "sharing…".to_string() } else { share_row::count(ui, &format!("mcp:{}", s.name), st) });
                     }
                     let (said, tone) = match (doing, failed.get(&s.name)) {
                         (Some(d), _) => (d.to_string(), DIM),
@@ -6140,7 +6156,7 @@ impl Shell {
                         _ if looking && names.is_empty() => ("Looking up tools: this starts the servers once and uses no tokens".to_string(), DIM),
                         Some(Err(e)) if names.is_empty() => (format!("Could not look up the tools: {e}"), RED),
                         _ if names.is_empty() => (reported.map_or("This server reported no tools".to_string(), |r| format!("No tools: the server is {}", r.0)), DIM),
-                        _ => (format!("{} · new chats follow these, restart a running one", inspect::plural(names.len(), "tool")), DIM),
+                        _ => (format!("{} · new chats follow these, restart a running one", ui.tally(&format!("mcp-tools:{}", s.name), names.len(), "tool")), DIM),
                     };
                     let room = Rect { w: (chip.map_or(label.x + label.w, |c| c.x) - nested.x - ui.px(8.0)).max(0.0), ..nested };
                     let fitted = ui.fit(&said, small, Font::Text, room.w);
@@ -7320,7 +7336,7 @@ impl Shell {
         }
         action = self.role_menu(ui, role).or(action);
         if let Some(mut menu) = self.more.take() {
-            let more = self.more_items(tasks);
+            let more = self.more_items(ui.count_n("menu:tasks", tasks));
             menu.badge = more.iter().position(|m| m.1 == GROUPS[MANAGE].id).filter(|_| tasks > 0).map(|k| (k, rolled));
             menu.pins = more.iter().map(|m| (!m.1.is_empty()).then(|| self.config.bar_pins.iter().any(|p| pins_row(p, m.1)))).collect();
             let (items, ids): (Vec<String>, Vec<&str>) = more.into_iter().unzip();
@@ -7437,18 +7453,10 @@ impl Shell {
 
     fn bar(&mut self, ui: &mut Ui, (usage, limits, names): (Option<Usage>, &BTreeMap<String, Limits>, &BTreeMap<String, String>), now: u64, (target, ran, mute): (Option<&Agent>, Option<(String, String)>, bool), signed_out: bool, tasks: usize, needs: &[(String, String)]) -> Option<Action> {
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(ROW_HEAD), ui.px(S8), ui.px(S4));
-        let usage = usage.map(|mut u| {
-            (u.five_hour.used, u.seven_day.used) = (ui.count("ring:5h", u.five_hour.used), ui.count("ring:7d", u.seven_day.used));
-            u.fable = u.fable.map(|f| Window { used: ui.count("ring:fable", f.used), ..f });
-            u
-        });
-        let mut limits = limits.clone();
-        for (id, windows) in limits.iter_mut() {
-            windows.iter_mut().for_each(|w| w.1.used = ui.count(&format!("ring:{id}:{}", w.0), w.1.used));
+        let (sets, ends) = rolled_sets(ui, "ring", &self.config.providers, (usage, limits, names), now);
+        for (shown, end) in sets.iter().zip(&ends).flat_map(|(a, b)| a.3.lines().zip(b.3.lines())) {
+            ui.settles(&spoken(shown), &spoken(end));
         }
-        let limits = &limits;
-        let mut sets = ring_sets(&self.config.providers, usage, limits, now);
-        login_rows::name_sets(&mut sets, names);
         let cycle = self.config.usage_rings == "cycle" && sets.len() > 1;
         let shown = sets.iter().position(|s| s.0 == self.config.rings_shown).unwrap_or(0);
         let drawn = if cycle { &sets[shown..=shown] } else { &sets[..] };
@@ -7484,7 +7492,7 @@ impl Shell {
         let tail_t = bezier(EASE, ui.transition("bar:compose", pane, BASE));
         let k = bezier(EASE, ui.transition("bar:field", pane && self.compose, BASE));
         let room = ui.size.x - ui.px(36.0) - (texts.iter().sum::<f32>() + icon + pad * 8.0 + gear_w * 2.0 + gap * (segments.len() + 3) as f32) - if pane { tail } else { 0.0 };
-        let count = (ui.count("bar:needs", needs.len() as f64).round() as usize).to_string();
+        let count = ui.count_n("bar:needs", needs.len()).to_string();
         let pill_w = ui.measure(NEEDS, size, Font::Icon) + ui.measure(&count, size, Font::Label) + ui.px(S8) + pad * 2.0;
         let pill_w = if !needs.is_empty() && extras + pill_w + gap <= room { pill_w } else { 0.0 };
         let extras = extras + if pill_w > 0.0 { pill_w + gap } else { 0.0 };
@@ -7675,7 +7683,7 @@ impl Shell {
         let role_clicked = self.role_button(ui, role, (size, round), target);
         let mut stops: Vec<(String, Rect)> = [("settings", list), ("usage:rings", rings), ("bar:0", segs[0]), ("bar:1", segs[1]), ("bar:2", segs[2]), ("bar:3", segs[3]), ("speed", speed), ("role", role)].map(|s| (s.0.to_string(), s.1)).into();
         let mut at = Rect { x: role.x + gear_w + gap, ..role };
-        let rolled = ui.count("bar:tasks", tasks as f64).round() as usize;
+        let rolled = ui.count_n("bar:tasks", tasks);
         let badge = |ui: &mut Ui, icon: &str, at: Rect| {
             let spot = Vec2::new(at.x + pad + ui.measure(icon, size, Font::Icon) - ui.px(5.0), at.y + ui.px(3.0));
             ui.count_badge(rolled, spot);
@@ -7744,8 +7752,8 @@ impl Shell {
         if open > 0.0 {
             let own = drawn.iter().position(|s| s.0 == self.usage_at).unwrap_or(0);
             let (text, pad) = ([drawn[own].3.as_str()].into_iter().chain(cycle.then_some(CYCLE_TIP)).collect::<Vec<_>>().join("\n"), ui.px(12.0));
-            let extent = ui.columns(&text, None, size, None);
-            let (w, full) = (extent.x + pad * 2.0, extent.y + pad * 2.0);
+            let (extent, end) = (ui.columns(&text, None, size, None), ui.columns(&ends.iter().find(|s| s.0 == drawn[own].0).map_or(String::new(), |s| s.3.clone()), None, size, None));
+            let (w, full) = (extent.x.max(end.x) + pad * 2.0, extent.y + pad * 2.0);
             let h = (full * bezier(EASE, open)).round();
             let top = rings.y - ui.px(8.0) - full;
             let r = Rect::new(spots[own].min(ui.size.x - w - pad), top + full - h, w, h);
@@ -8322,8 +8330,8 @@ impl Shell {
                 }
                 if p.tab == 3 && !solo {
                     if let Some(notes) = self.notes.get(&a.id).filter(|n| !n.is_empty()) {
-                        let label = format!("Send {}", inspect::plural(notes.len(), "comment"));
-                        let sw = ui.measure(&label, small, Font::Text) + ui.px(S24);
+                        let (label, room) = ui.counted_in(&format!("comments:{}", a.id), [notes.len() as f64], |[n]| format!("Send {}", inspect::plural(n as usize, "comment")));
+                        let sw = ui.measure(&room, small, Font::Text) + ui.px(S24);
                         let send = Rect::new(x + inner_w - sw, y, sw, tabs - ui.px(S8)).intersect(&area);
                         ui.fill(send, ui.px(ROUND), ACTION_FILL);
                         ui.text_in(&label, Rect { x: send.x + ui.px(S12), ..send }, small, TEXT, Font::Text, Some(area));
@@ -9962,8 +9970,7 @@ impl Shell {
                 let said = if hours { self.config.quiet_hours.clone() } else { self.config.append_prompt.clone() };
                 let value = match (words && !said.is_empty(), n) {
                     (true, _) => ui.fit(&said, small, Font::Text, label.w * 0.5),
-                    (false, 0.0) => zero.to_string(),
-                    (false, n) => format!("{n}{unit}"),
+                    (false, n) => ui.counted(&format!("setting:{which}"), [n], |[n]| if n == 0.0 { zero.to_string() } else { format!("{}{unit}", (n * 100.0).round() / 100.0) }),
                 };
                 let w = match p.typing == Some(i) {
                     true if hours => ui.px(110.0),

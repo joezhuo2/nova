@@ -29,10 +29,10 @@ impl Shell {
         let top = Rect { h: row, ..view };
         let (queued, total) = (self.importing.0.len(), self.importing.1);
         let said = match &list {
-            _ if queued > 0 => format!("Importing… {} of {total}", total - queued),
+            _ if queued > 0 => ui.counted("importing", [(total - queued) as f64, total as f64], |[n, all]| format!("Importing… {n} of {all}")),
             None => "Looking for older sessions…".to_string(),
             Some(l) if l.is_empty() => "No older sessions to import".to_string(),
-            Some(l) => inspect::plural(l.len(), "older session"),
+            Some(l) => ui.tally("import:left", l.len(), "older session"),
         };
         let mut right = top.x + top.w;
         let mut action = None;

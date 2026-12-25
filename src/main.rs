@@ -91,6 +91,7 @@ const AMBIENT_FRAME: Duration = Duration::from_millis(66);
 const BACKGROUND_ANIMATED: Duration = Duration::from_millis(33);
 const BACKGROUND_AMBIENT: Duration = Duration::from_millis(100);
 const CALM_FRAME: Duration = Duration::from_millis(250);
+const UNSEEN: f32 = 1.5;
 const ANIMATED_FRAME: Duration = Duration::from_millis(16);
 const CROWD: usize = 3000;
 const INPUT_ACTIVE: Duration = Duration::from_millis(1500);
@@ -4648,6 +4649,9 @@ impl State {
         let (scale, size) = (self.window.scale_factor() as f32, self.renderer.size());
         let zoom = self.shell.zoom_for(size / (scale * self.text_scale));
         self.ui.begin(size, scale * self.text_scale * zoom, dt);
+        if gap > UNSEEN {
+            self.ui.forget_counts();
+        }
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut tips = Vec::new();
         let store = &self.store;

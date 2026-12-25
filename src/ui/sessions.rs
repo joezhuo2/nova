@@ -781,7 +781,7 @@ impl Sessions {
         let head = Rect { h: ui.px(ROW_HEAD), ..inner };
         ui.text_in("Sessions", head, size, TEXT, Font::Title, Some(inner));
         let title_w = ui.measure("Sessions", size, Font::Title);
-        let total = ui.count("sessions:count", count as f64).round() as usize;
+        let total = ui.count_n("sessions:count", count);
         ui.text_in(&total.to_string(), Rect { x: head.x + title_w + ui.px(8.0), ..head }, size, DIM, Font::Title, Some(inner));
         let label = SORTS[self.sort];
         let cw = ui.measure(label, small, Font::Text) + ui.px(16.0);
@@ -1088,7 +1088,7 @@ impl Sessions {
                 }
                 Row::More(p, n) => {
                     let (subs, first) = (store.get(p).is_some(), !matches!(i.checked_sub(1).and_then(|k| items.get(k)), Some(Row::Sub(_))));
-                    let said = if !subs { format!("Show {n} more") } else if first { format!("Show {}", plural(n, "subagent")) } else { format!("+{n} more") };
+                    let said = ui.counted(&format!("sessions:more:{p}"), [n as f64], |[n]| if !subs { format!("Show {n} more") } else if first { format!("Show {}", plural(n as usize, "subagent")) } else { format!("+{n} more") });
                     ui.text_in(&said, Rect { x: line.x + ui.px(if subs { S24 * 2.0 } else { S24 }), ..line }, small, DIM, Font::Text, Some(view));
                     ui.describe(format!("{}:{p}", if subs { "subagents-more" } else { "group-more" }), Role::Button, if subs { format!("Show {}", plural(n, "more subagent")) } else { format!("Show {}", plural(n, "more session")) }, shown);
                     if picked {
@@ -1100,7 +1100,8 @@ impl Sessions {
                     let line = Rect { x: line.x + ui.px(S24), w: line.w - ui.px(S24), ..line };
                     ui.text_in(if shut { CHEVRON_RIGHT } else { CHEVRON_DOWN }, line, small, DIM, Font::Icon, Some(view));
                     let title = Rect { x: line.x + ui.px(S24), w: line.w - ui.px(S24), ..line };
-                    let said = ui.fit(&format!("{} · {}", s.name, plural(n, "chat")), small, Font::Text, title.w);
+                    let chats = ui.tally(&format!("sessions:folder:{}", s.key), n, "chat");
+                    let said = ui.fit(&format!("{} · {chats}", s.name), small, Font::Text, title.w);
                     ui.text_in(&said, title, small, DIM, Font::Text, Some(title.intersect(&view)));
                     if !on_back {
                         ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{}\nChats the agents of this session ran in a folder of their own", s.name));
@@ -1127,7 +1128,7 @@ impl Sessions {
                     }
                     let w = ui.measure(CHEVRON_RIGHT, small, Font::Icon);
                     ui.text_in(if shut { CHEVRON_RIGHT } else { CHEVRON_DOWN }, Rect { w, ..line }, small, DIM, Font::Icon, Some(view));
-                    let count = (ui.count(&format!("sessions:group:{}", f.display()), n as f64).round() as usize).to_string();
+                    let count = ui.count_n(&format!("sessions:group:{}", f.display()), n).to_string();
                     let cw = ui.measure(&count, small, Font::Text);
                     let adds = docked && ![TEMP, ACTIVE].map(Path::new).contains(&f);
                     let add = Rect { x: r.x + r.w - side, w: if adds { side } else { 0.0 }, ..r };
@@ -1433,14 +1434,14 @@ impl Sessions {
     fn bulk_bar(&mut self, ui: &mut Ui, at: Rect) {
         let (size, small, n) = (ui.px(14.0), ui.px(12.0), self.picked.len());
         let confirm = self.bulk.filter(|(t, _)| ui.time - t < CONFIRM_SECS);
-        let label = format!("Delete {n}");
-        let dw = ui.measure(&label, small, Font::Text) + ui.px(16.0);
+        let (label, room) = ui.counted_in("sessions:delete", [n as f64], |[n]| format!("Delete {n}"));
+        let dw = ui.measure(&room, small, Font::Text) + ui.px(16.0);
         let clear = Rect::new(at.x + at.w - at.h, at.y, at.h, at.h);
         let delete = Rect::new(clear.x - ui.px(4.0) - dw, at.y + ui.px(S4), dw, at.h - ui.px(S8));
         let said = match confirm {
             Some((_, true)) => "Press again".to_string(),
             Some(_) => "Click again".to_string(),
-            None => format!("{} selected", ui.count("sessions:selected", n as f64).round() as usize),
+            None => ui.counted("sessions:selected", [n as f64], |[n]| format!("{n} selected")),
         };
         let left = Rect { w: delete.x - at.x - ui.px(4.0), ..at };
         let fitted = ui.fit(&said, size, Font::Text, left.w);

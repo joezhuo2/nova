@@ -173,7 +173,7 @@ impl Shell {
             (false, ..) => "Measuring…".to_string(),
             (_, 0, true) => "No chat is running on this computer".into(),
             (_, 0, false) => String::new(),
-            (_, n, _) => format!("Left out: {}, running elsewhere or with no process Nova can see", inspect::plural(n, "working chat")),
+            (_, n, _) => format!("Left out: {}, running elsewhere or with no process Nova can see", ui.tally("system:left-out", n, "working chat")),
         };
         let (rings_h, each) = (rings_height(ui), line * 2.0 + ui.px(S12 + 4.0));
         if s.details.is_some() {
@@ -244,6 +244,7 @@ impl Shell {
                     bars(ui, &d.cores, Rect { y: (body.y + (body.h - h) * 0.5).round(), h, ..body }, clip);
                     format!("{name}, the busiest at {}", percent(d.cores.iter().copied().fold(0.0, f32::max)))
                 } else {
+                    let value = &ui.counted_text(&format!("system-fact:{name}"), value);
                     let shown = ui.fit(value, small, Font::Text, body.w);
                     let w = ui.measure(&shown, small, Font::Text);
                     ui.text_in(&shown, if stacked { body } else { Rect { x: body.x + body.w - w, w, ..body } }, small, TEXT, Font::Text, Some(clip));
@@ -271,7 +272,9 @@ impl Shell {
             if seen.h < 1.0 {
                 continue;
             }
-            let cpu = if s.ready { percent(u.cpu) } else { "–".into() };
+            let cpu_end = if s.ready { percent(u.cpu) } else { "–".into() };
+            let roll = |ui: &mut Ui, what: &str, n: f64| ui.count(&format!("system:{by_project}:{}:{what}", u.id), n);
+            let cpu = if s.ready { percent(roll(ui, "cpu", u.cpu as f64) as f32) } else { "–".into() };
             let busy = format!("{cpu} CPU");
             let w = ui.measure(&busy, size_, Font::Text);
             let first = Rect { h: line, ..at };
@@ -280,17 +283,20 @@ impl Shell {
             ui.text_in(&title, first, size_, TEXT, Font::Text, Some(view));
             let disk = u.disk.filter(|_| s.ready).map(|d| format!("{}/s", size(d)));
             let gpu = u.gpu.filter(|_| s.ready).map(percent);
-            let under = [Some(size(u.memory)), disk.as_ref().map(|d| format!("{d} disk")), gpu.as_ref().map(|g| format!("{g} GPU"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            let memory = size(roll(ui, "memory", u.memory as f64) as u64);
+            let disk_now = u.disk.filter(|_| s.ready).map(|d| format!("{}/s disk", size(roll(ui, "disk", d as f64) as u64)));
+            let gpu_now = u.gpu.filter(|_| s.ready).map(|g| format!("{} GPU", percent(roll(ui, "gpu", g as f64) as f32)));
+            let under = [Some(memory), disk_now, gpu_now].into_iter().flatten().collect::<Vec<_>>().join(" · ");
             let under = ui.fit(&under, small, Font::Text, at.w);
             ui.text_in(&under, Rect { y: at.y + line, ..first }, small, DIM, Font::Text, Some(view));
             let bar = Rect::new(at.x, at.y + line * 2.0 + ui.px(1.0), at.w, ui.px(3.0));
             ui.fill(bar.intersect(&view), ui.px(1.5), crate::ui::TRACK);
-            let filled = Rect { w: bar.w * u.cpu.clamp(0.0, 1.0), ..bar }.intersect(&view);
+            let filled = Rect { w: bar.w * (roll(ui, "cpu", u.cpu as f64) as f32).clamp(0.0, 1.0), ..bar }.intersect(&view);
             if filled.w >= 1.0 && filled.h > 0.0 {
                 ui.fill(filled, ui.px(1.5).min(filled.w * 0.5), inspect::linear(usage_color(u.cpu as f64)).map(|c| c as f32 / 255.0));
             }
             let missing = || "not available".to_string();
-            let tip = format!("{name}\nCPU\t{cpu} of the whole computer\nMemory\t{}\nReads and writes\t{}\nGPU\t{}\nProcesses\t{}", size(u.memory), disk.unwrap_or_else(missing), gpu.unwrap_or_else(missing), u.processes);
+            let tip = format!("{name}\nCPU\t{cpu_end} of the whole computer\nMemory\t{}\nReads and writes\t{}\nGPU\t{}\nProcesses\t{}", size(u.memory), disk.unwrap_or_else(missing), gpu.unwrap_or_else(missing), u.processes);
             ui.hint(seen, &tip);
             ui.describe(format!("system-row:{}", u.id), Role::Label, spoken(&tip), seen);
         }

@@ -532,7 +532,7 @@ impl Shell {
             let Node::File(n) = c.tree.nodes[i] else {
                 let k = c.kept.get_or_insert_with(Default::default).entry(format!("{}#{}", c.repo, c.number)).or_default();
                 let done = p.files.iter().filter(|f| seen(k, f)).count();
-                let side = if p.files.is_empty() { String::new() } else { format!("{done}/{} viewed", p.files.len()) };
+                let side = if p.files.is_empty() { String::new() } else { ui.counted(&format!("review:viewed:{}#{}", c.repo, c.number), [done as f64, p.files.len() as f64], |[n, all]| format!("{n}/{all} viewed")) };
                 let sw = ui.measure(&side, small, Font::Text);
                 ui.text_in("Overview", label, size, TEXT, Font::Text, Some(view));
                 if ui.measure("Overview", size, Font::Text) + sw + ui.px(S8) < label.w {
@@ -959,7 +959,8 @@ impl Shell {
             _ => TEXT,
         };
         let w = ui.text(p.state, Vec2::new(view.x, y), size, tone, Font::Text, Some(view)) + ui.px(S8);
-        let about = format!("{} into {} by {} · {} · +{} −{}", crate::privacy::branch(&p.head), crate::privacy::branch(&p.base), crate::privacy::account(&p.author), inspect::plural(p.changed, "file"), p.added, p.removed);
+        let sizes = ui.counted(&format!("review:size:{}#{}", p.repo, p.number), [p.changed as f64, p.added as f64, p.removed as f64], |[files, added, removed]| format!("{} · +{added} −{removed}", inspect::plural(files as usize, "file")));
+        let about = format!("{} into {} by {} · {sizes}", crate::privacy::branch(&p.head), crate::privacy::branch(&p.base), crate::privacy::account(&p.author));
         let h = ui.wrapped_height(&about, size, view.w - w);
         ui.selectable(&about, Vec2::new(view.x + w, y), size, DIM, Font::Text, view.w - w, Some(view));
         ui.describe("review-about", Role::Label, format!("{}, {about}", p.state), Rect { y, h, ..view }.intersect(&view));
@@ -970,10 +971,10 @@ impl Shell {
             open.sort_by_key(|c| c.1 != Some(Ci::Failing));
             let mut lines: Vec<(&str, [u8; 4], String, &str)> = open.iter().take(CHECKS).map(|c| if c.1 == Some(Ci::Failing) { (CROSS, REMOVED, format!("{} failed", c.0), c.2.as_str()) } else { (REFRESH, AMBER, format!("{} is running", c.0), c.2.as_str()) }).collect();
             if open.len() > CHECKS {
-                lines.push((MORE, DIM, format!("{} more are not green", open.len() - CHECKS), ""));
+                lines.push((MORE, DIM, ui.counted(&format!("review:open:{}#{}", p.repo, p.number), [(open.len() - CHECKS) as f64], |[n]| format!("{n} more are not green")), ""));
             }
             if passed > 0 {
-                lines.push((CHECK, ADDED, format!("{} passed", inspect::plural(passed, "check")), ""));
+                lines.push((CHECK, ADDED, format!("{} passed", ui.tally(&format!("review:passed:{}#{}", p.repo, p.number), passed, "check")), ""));
             }
             for (i, (icon, tone, said, url)) in lines.into_iter().enumerate() {
                 let r = Rect { y, h: row, ..view };

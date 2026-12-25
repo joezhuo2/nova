@@ -146,7 +146,7 @@ impl Shell {
         (self.notice_ok, self.notice) = (said.0, Some(said.1));
     }
 
-    fn thread_rows(&mut self, v: &View, pr: &Project) -> Vec<Row> {
+    fn thread_rows(&mut self, ui: &mut Ui, v: &View, pr: &Project) -> Vec<Row> {
         let mut rows = Vec::new();
         let status = |id: &str| v.store.get(id).map(|a| (a.status, v.store.agents.iter().any(|s| s.parent.as_deref() == Some(id) && s.status == Status::NeedsPermission)));
         if pr.coordinator.is_empty() {
@@ -173,12 +173,12 @@ impl Shell {
             groups[k].push(Row { side, tip: "Opens the thread".into(), click: Some(Do::Load(t.id.clone())), chips: vec![chip], ..line(format!("project-thread:{}", t.id), crate::privacy::chat(&t.id, &t.title), TEXT) });
         }
         for (name, list) in GROUPS.iter().zip(groups).filter(|g| !g.1.is_empty()) {
-            rows.push(line(format!("project-group:{name}"), format!("{name} ({})", list.len()), DIM));
+            rows.push(line(format!("project-group:{name}"), ui.counted(&format!("project:{}:{name}", pr.folder.display()), [list.len() as f64], |[n]| format!("{name} ({n})")), DIM));
             rows.extend(list);
         }
         let chats: Vec<&Agent> = crate::ui::sessions::listed(v.store, "", 0, std::time::SystemTime::now()).into_iter().filter(|a| a.home == pr.folder && !pr.has(&a.id)).collect();
         if !chats.is_empty() {
-            rows.push(line("project-chats", format!("Other chats ({})", chats.len()), DIM));
+            rows.push(line("project-chats", ui.counted(&format!("project:{}:chats", pr.folder.display()), [chats.len() as f64], |[n]| format!("Other chats ({n})")), DIM));
         }
         for a in &chats {
             let side = [a.status.label().to_string(), model_label(&a.model)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -314,7 +314,7 @@ impl Shell {
                     rows.push(Row { chips, ..line("project-folder-add", "Add a folder to this project…", TEXT) });
                 }
                 DESIGN => self.project_design(ui, p, i, view, focused),
-                _ => rows = self.thread_rows(v, &pr),
+                _ => rows = self.thread_rows(ui, v, &pr),
             }
         } else {
             for (i, pr) in self.config.projects.iter().enumerate() {

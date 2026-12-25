@@ -46,7 +46,7 @@ impl Shell {
             let at = Rect { x: r.x + ui.px(S8), w: r.w - ui.px(46.0), ..top };
             ui.text_in(CLOCK, at, small, DIM, Font::Icon, Some(shown));
             let prompt = inspect::short(&s.prompt, 200);
-            let next = if s.waiting.is_some() { "waiting for its chat".to_string() } else { format!("in {}", inspect::ago(s.next.saturating_sub(now))) };
+            let next = if s.waiting.is_some() { "waiting for its chat".to_string() } else { format!("in {}", inspect::ago(ui.count_until(&format!("schedule:{i}:{}", s.prompt), s.next, now).saturating_sub(now))) };
             let side = ui.fit(&format!("{} · {next}", s.when.label()), small, Font::Text, at.w * 0.45);
             let sw = ui.measure(&side, small, Font::Text);
             let name = Rect { x: at.x + ui.px(S24), w: (at.w - ui.px(S32) - sw).max(0.0), ..at };

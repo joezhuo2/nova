@@ -353,7 +353,7 @@ impl Shell {
                     let (rest, tone) = s.error.as_ref().map_or((s.description.clone(), DIM), |e| (e.clone(), RED));
                     let rest = match shared {
                         Some(_) if sharing => format!("sharing… · {rest}"),
-                        Some(st) => format!("{} · {rest}", share_row::count(st)),
+                        Some(st) => format!("{} · {rest}", share_row::count(ui, &format!("skill:{}", s.name), st)),
                         None => rest,
                     };
                     let fitted = ui.fit(&rest, small, Font::Text, (text.w - nw).max(0.0));
@@ -784,7 +784,7 @@ impl Shell {
                     let text = Rect { w: (right - label.x).max(0.0), ..label };
                     let (rest, tone) = match failed.get(&m.name) {
                         Some(e) => (e.clone(), RED),
-                        None => (format!("{} · {}", m.source, inspect::plural(m.plugins.len(), "plugin")), DIM),
+                        None => (format!("{} · {}", m.source, ui.tally(&format!("market:{}", m.name), m.plugins.len(), "plugin")), DIM),
                     };
                     if confirm {
                         let ask = ui.fit(&format!("Click again to remove {}; its plugins stop loading", m.name), size, Font::Text, text.w);
