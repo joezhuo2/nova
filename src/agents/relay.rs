@@ -90,7 +90,7 @@ fn parts(prompt: &str) -> Option<(&str, String)> {
 }
 
 pub fn shown(prompt: &str) -> Option<String> {
-    parts(prompt).map(|(name, said)| format!("to {name}: {said}")).or_else(|| crate::calls::reported(prompt)).or_else(|| crate::goal::shown(prompt))
+    parts(prompt).map(|(name, said)| format!("to {name}: {said}")).or_else(|| crate::calls::reported(prompt)).or_else(|| crate::goal::shown(prompt)).or_else(|| crate::team::shown(prompt))
 }
 
 pub fn typed(prompt: &str) -> Option<String> {

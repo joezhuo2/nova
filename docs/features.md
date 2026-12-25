@@ -435,7 +435,8 @@ rows stay, and so does the thinking orb.
   agent in a new chat call a chat on any other account, provider or model:
   a Claude chat on your subscription can ask an API-key account, Codex or
   Kiro, and back. Nova gives the agent five tools: `list_targets`,
-  `start_chat`, `send_message`, `read_reply` and `resolve_chat`. A called chat
+  `start_chat`, `send_message`, `read_reply` and `resolve_chat`. A called chat gets
+  `thread_result` for its [result](#coordinator-and-threads). It
   is a normal chat titled `From <caller>: <prompt>` or with a title the caller
   gives it, and its permission requests show in Nova as usual. It runs in the
   caller's folder or one from the bar's folder list, in its own git worktree if
@@ -1605,7 +1606,7 @@ forgets the project (with Undo) and never touches its folder.
 | Memory | Every memory file Claude loads there, to edit, create and delete |
 | Settings | Default model, effort and permission mode, and the project's other folders |
 | Design | The project's own design system: a filled field wins over the one in Settings > Behaviour, an empty one uses it. A design file in the project, such as `DESIGN.md`, is read first by agents and wins over the fields; agents are told its full path (in a worktree, the worktree's own copy) once the file is there. It counts in all folders of the project and their worktrees, also while the switch in Settings is off. **Reset** clears the project's own values (with Undo), and the switch turns the design system off for this project |
-| Threads | The coordinator, the threads it started, and other chats in the folder |
+| Threads | The coordinator, its task list, the threads it started, and other chats in the folder |
 
 ### Coordinator and threads
 
@@ -1623,10 +1624,35 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
 - Threads start in Eco mode with the quality rules unless another mode is on
   or picked, and with a specialization that fits. Once a thread changed something
   you can see or that runs in the background, the coordinator starts a thread
-  titled `Check: <thread>` in the same folder or worktree. It changes nothing,
-  and clear faults go back to the first thread. Nova reminds the coordinator
+  titled `Check: <thread>` in the same folder or worktree. It changes nothing.
+  Nova reminds the coordinator
   once when a thread changed files other than docs and has no check. **Settings >
   Behaviour > Give a coordinator's threads Eco mode and these rules** turns all of this off.
+- **Results.** A thread on any provider ends its job with a fixed form: the commit,
+  the tests that ran with their result and system, faults, what nobody checked
+  and what needs you. Nova refuses a commit that is not in the thread's folder,
+  saves the result to the shared memory's tests and keeps it with the thread
+  after a compaction or a restart. If the form is missing, Nova asks for it once,
+  then passes on the last reply and says it had no form. Agents skip a test that
+  already passed on the same commit and system with nothing uncommitted; tests
+  before a release always run.
+- **Check loop.** Nova sends a checker's faults to the thread that built it and the
+  fix back to the checker, whichever providers they run on, so the last fix is
+  always checked. After two rounds with faults left it pauses and the
+  coordinator decides. The coordinator gets one line per round, then the result
+  with the fixes and what changed since the last check. The loop stops, and the
+  coordinator hears why, when you stop, resolve or write to one of the two
+  chats, pause the project, or a chat fails or hits a usage limit. If Nova closes
+  during a loop, the coordinator hears that it stopped when it next runs, and a
+  message to the chat whose turn it was lets the loop go on.
+- When the building chat is long (60% of its context) or was compacted, the fix
+  starts in a fresh chat in the same folder or worktree, from the result and the
+  faults. It takes the old chat's place on the Threads tab; the old chat stays in
+  the session list and says so.
+- **Tasks.** The coordinator keeps one list per project, shown at the top of the Threads tab: each task is
+  **In progress**, **Ready**, waiting for others or **Done**. A task becomes ready
+  by itself once all it waits for is done, and the coordinator is told. Resolving
+  a thread finishes its task. A click on a task opens its thread.
 - Threads are grouped as **Ready for review** (an open pull request), **Waiting
   on you** (a question, a permission or a failure), **Working**, **Landing** (a
   pull request with auto-merge on), **Idle** and **Resolved**.

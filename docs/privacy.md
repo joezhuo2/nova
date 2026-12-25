@@ -54,7 +54,9 @@
 - Each chat Nova starts on this PC gets Nova's own tools: the preview's
   seven, and the chat-to-chat ones while Chats can call other chats is on or the
   chat is a project's coordinator. `make_image` and `make_video` are added when
-  something you have can make pictures or video.
+  something you have can make pictures or video. A chat another chat started gets
+  `thread_result`, and a coordinator `task_list`. The results, running checks and
+  tasks are kept in `%APPDATA%/nova/team.json` on this PC.
   They reach Nova over a connection on this PC only (127.0.0.1) with a token
   for that chat alone, which ends when the chat does. A chat started with the
   switch off can only use the preview tools and those two. On a Mac with Xcode every chat also
