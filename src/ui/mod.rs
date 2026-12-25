@@ -41,7 +41,7 @@ use glyphon::{Attrs,Buffer, Color, Cursor, Family, FontSystem, Metrics, Shaping,
 use crate::privacy;
 use input::TextInput;
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use winit::keyboard::{ModifiersState, NamedKey};
 
 const BEAM_SECONDS: f32 = 3.0;
@@ -247,6 +247,7 @@ pub struct Quad {
 }
 
 type TextKey = u64;
+pub type Keyed<V> = HashMap<TextKey, V, foldhash::fast::RandomState>;
 
 pub const THUMB: u32 = 128;
 pub const THUMB_SLOTS: usize = 16;
@@ -399,9 +400,10 @@ pub struct Ui {
     menus: Vec<Rect>,
     open_menus: Vec<Rect>,
     held: Vec<Rect>,
-    docs: HashMap<TextKey, (std::rc::Rc<(Vec<markdown::Piece>, Vec<String>)>, bool)>,
-    heights: HashMap<TextKey, Tall>,
-    last: HashMap<TextKey, TextKey>,
+    docs: Keyed<(std::rc::Rc<(Vec<markdown::Piece>, Vec<String>)>, bool)>,
+    heights: Keyed<Tall>,
+    last: Keyed<TextKey>,
+    folds: Keyed<(f32, bool)>,
     laid: std::time::Duration,
     lay_budget: std::time::Duration,
     pub unsettled: bool,
@@ -451,7 +453,7 @@ pub struct Ui {
     grid: Option<Grid>,
     fonts: FontSystem,
     swash: SwashCache,
-    cache: HashMap<TextKey, Cached>,
+    cache: Keyed<Cached>,
     quads: Vec<Quad>,
     texts: Vec<TextItem>,
     hits: Vec<Rect>,
@@ -546,8 +548,13 @@ fn find_spans(text: &str, query: &str) -> Vec<(usize, usize)> {
     spans
 }
 
+fn hasher() -> impl Hasher {
+    static SEED: std::sync::LazyLock<foldhash::quality::RandomState> = std::sync::LazyLock::new(Default::default);
+    SEED.build_hasher()
+}
+
 fn hash_of(what: impl Hash) -> TextKey {
-    let mut hasher = DefaultHasher::new();
+    let mut hasher = hasher();
     what.hash(&mut hasher);
     hasher.finish()
 }
@@ -660,9 +667,10 @@ impl Ui {
             menus: Vec::new(),
             open_menus: Vec::new(),
             held: Vec::new(),
-            docs: HashMap::new(),
-            heights: HashMap::new(),
-            last: HashMap::new(),
+            docs: Keyed::default(),
+            heights: Keyed::default(),
+            last: Keyed::default(),
+            folds: Keyed::default(),
             laid: std::time::Duration::ZERO,
             lay_budget: if cfg!(test) { std::time::Duration::MAX } else { std::time::Duration::from_millis(2) },
             unsettled: false,
@@ -708,7 +716,7 @@ impl Ui {
             grid: None,
             fonts,
             swash: SwashCache::new(),
-            cache: HashMap::new(),
+            cache: Keyed::default(),
             quads: Vec::new(),
             texts: Vec::new(),
             hits: Vec::new(),
@@ -943,6 +951,7 @@ impl Ui {
             self.last.retain(|_, k| self.cache.contains_key(k) || self.heights.contains_key(k));
         }
         self.tweens.retain(|_, t| std::mem::take(&mut t.1));
+        self.folds.retain(|_, t| std::mem::take(&mut t.1));
         self.swaps.retain(|_, s| std::mem::take(&mut s.used));
         self.counts.retain(|_, c| std::mem::take(&mut c.used));
         self.media.trim(self.time);
@@ -1778,7 +1787,7 @@ impl Ui {
         if self.snap || self.wipe.is_some() || !self.media.uploads.is_empty() || !self.media.dropped.is_empty() || !self.thumbs.pending.is_empty() {
             return (None, words);
         }
-        let mut h = DefaultHasher::new();
+        let mut h = hasher();
         let mut from = 0;
         for p in &self.pulses {
             h.write(bytemuck::cast_slice(&self.quads[from..p.at.start]));
@@ -1791,7 +1800,7 @@ impl Ui {
     }
 
     fn words(&self, pick: impl Fn(&&TextItem) -> bool) -> u64 {
-        let mut h = DefaultHasher::new();
+        let mut h = hasher();
         [self.size.x, self.size.y, self.scale, self.flat, self.light].map(f32::to_bits).hash(&mut h);
         for t in self.texts.iter().filter(pick) {
             [t.pos.x, t.pos.y, t.clip.x, t.clip.y, t.clip.w, t.clip.h, t.sweep].map(f32::to_bits).hash(&mut h);

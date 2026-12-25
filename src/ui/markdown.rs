@@ -3,7 +3,7 @@ use glam::Vec2;
 use glyphon::{Attrs, Buffer, Color, Metrics, Shaping, Weight};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::borrow::Cow;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 use crate::privacy;
 use std::rc::Rc;
@@ -581,7 +581,7 @@ pub fn latex(src: &str) -> String {
 
 fn diagram_id(lang: &str, text: &str) -> Option<u64> {
     diagram::is_mermaid(lang).then(|| {
-        let mut hasher = DefaultHasher::new();
+        let mut hasher = super::hasher();
         text.hash(&mut hasher);
         hasher.finish()
     })
@@ -589,7 +589,7 @@ fn diagram_id(lang: &str, text: &str) -> Option<u64> {
 
 impl Ui {
     pub(super) fn doc(&mut self, text: &str) -> (TextKey, Rc<(Vec<Piece>, Vec<String>)>) {
-        let mut hasher = DefaultHasher::new();
+        let mut hasher = super::hasher();
         (text, &self.folder).hash(&mut hasher);
         let key = hasher.finish();
         if !self.docs.contains_key(&key) {
@@ -619,7 +619,7 @@ impl Ui {
 
     /// Each math run is one invisible `SLOT` as wide as its picture in `maths`, tagged with its place, and a line tall enough for it.
     fn rich(&mut self, seed: (TextKey, usize), runs: &[(String, Style)], maths: &[media::Tex], size: f32, wrap: f32) -> (TextKey, Vec2) {
-        let mut hasher = DefaultHasher::new();
+        let mut hasher = super::hasher();
         (seed, (size * 16.0) as u32, privacy::stamp()).hash(&mut hasher);
         maths.iter().for_each(|t| t.key.hash(&mut hasher));
         let slot = if maths.is_empty() { 0.0 } else { self.measure(SLOT, size, Font::Text) / size };
@@ -712,7 +712,7 @@ impl Ui {
         if self.found.0 != self.find {
             self.found = (self.find.clone(), Default::default());
         }
-        let mut hasher = DefaultHasher::new();
+        let mut hasher = super::hasher();
         (text, rich).hash(&mut hasher);
         let key = hasher.finish();
         if let Some(&n) = self.found.1.get(&key) {
@@ -782,7 +782,7 @@ impl Ui {
                     for (n, runs) in paragraphs(runs).iter().enumerate() {
                         self.spot_at(i, n, false);
                         let (runs, maths) = self.typeset(runs, size);
-                        let mut hasher = DefaultHasher::new();
+                        let mut hasher = super::hasher();
                         runs.hash(&mut hasher);
                         let (key, extent) = self.rich((hasher.finish(), 0), &runs, &maths, size, wrap);
                         keys.push(key);

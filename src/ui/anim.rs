@@ -205,6 +205,21 @@ pub fn bezier([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
     curve(y1, y2, s)
 }
 
+fn folded(t: &mut (f32, bool), open: bool, step: f32) -> f32 {
+    t.1 = true;
+    let left = if open { 1.0 - t.0 } else { t.0 };
+    if left > 0.0 {
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..20 {
+            let mid = (lo + hi) * 0.5;
+            if bezier(EASE, mid) < 1.0 - left { lo = mid } else { hi = mid }
+        }
+        let gone = if hi + step >= 1.0 { 1.0 } else { bezier(EASE, hi + step) };
+        t.0 = if open { gone } else { 1.0 - gone };
+    }
+    t.0
+}
+
 impl Ui {
     pub fn count(&mut self, key: &str, to: f64) -> f64 {
         self.counter(key, to).at()
@@ -319,19 +334,15 @@ impl Ui {
     /// How open the fold `key` is, easing out over SLOW either way and reversing from where it is.
     pub fn collapse(&mut self, key: &str, open: bool) -> f32 {
         let step = if self.reduced { 1.0 } else { self.dt / SLOW };
-        let t = self.tweens.entry(key.to_string()).or_insert((open as u8 as f32, true));
-        t.1 = true;
-        let left = if open { 1.0 - t.0 } else { t.0 };
-        if left > 0.0 {
-            let (mut lo, mut hi) = (0.0, 1.0);
-            for _ in 0..20 {
-                let mid = (lo + hi) * 0.5;
-                if bezier(EASE, mid) < 1.0 - left { lo = mid } else { hi = mid }
-            }
-            let gone = if hi + step >= 1.0 { 1.0 } else { bezier(EASE, hi + step) };
-            t.0 = if open { gone } else { 1.0 - gone };
+        if !self.tweens.contains_key(key) {
+            self.tweens.insert(key.to_string(), (open as u8 as f32, true));
         }
-        t.0
+        self.tweens.get_mut(key).map_or(0.0, |t| folded(t, open, step))
+    }
+
+    pub fn fold(&mut self, key: u64, open: bool) -> f32 {
+        let step = if self.reduced { 1.0 } else { self.dt / SLOW };
+        folded(self.folds.entry(key).or_insert((open as u8 as f32, true)), open, step)
     }
 
     pub fn moving(&self, key: &str) -> bool {

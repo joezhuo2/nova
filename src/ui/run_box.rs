@@ -42,7 +42,7 @@ pub enum Wish {
 }
 
 fn id_of(place: u64, piece: usize) -> u64 {
-    let mut h = DefaultHasher::new();
+    let mut h = super::hasher();
     (place, piece).hash(&mut h);
     h.finish()
 }

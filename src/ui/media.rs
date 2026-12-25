@@ -1,6 +1,6 @@
 use super::{Quad, Rect, Ui, ROUND, S12, S16};
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 const KEEP: f32 = 60.0;
@@ -260,7 +260,7 @@ impl Ui {
     /// The image a message names, read or downloaded and decoded off the UI thread, with where it lives.
     pub fn picture(&mut self, src: &str) -> (String, Look) {
         let target = locate(src, self.folder.as_deref().unwrap_or(std::path::Path::new("")));
-        let mut hasher = DefaultHasher::new();
+        let mut hasher = super::hasher();
         ("image", &target).hash(&mut hasher);
         let key = hasher.finish();
         let job = || -> Job {
@@ -279,7 +279,7 @@ impl Ui {
     }
 
     pub fn newest(&mut self, owner: &str, key: u64, job: impl FnOnce() -> Job) -> Look {
-        let mut hasher = DefaultHasher::new();
+        let mut hasher = super::hasher();
         ("held", owner).hash(&mut hasher);
         let family = hasher.finish();
         let look = self.media.look(key, family, self.time, 0.0, false, job);
@@ -291,7 +291,7 @@ impl Ui {
 
     pub fn poster(&mut self, src: &str) -> (String, Look) {
         let target = locate(src, self.folder.as_deref().unwrap_or(std::path::Path::new("")));
-        let mut hasher = DefaultHasher::new();
+        let mut hasher = super::hasher();
         ("poster", &target).hash(&mut hasher);
         let key = hasher.finish();
         if web(&target) {
@@ -307,7 +307,7 @@ impl Ui {
 
     /// The images a sent message names, looked for on disk once per message.
     pub fn attached(&mut self, text: &str) -> Option<std::rc::Rc<Attached>> {
-        let mut hasher = DefaultHasher::new();
+        let mut hasher = super::hasher();
         text.hash(&mut hasher);
         let find = || {
             let own = |text: &str| {
