@@ -591,22 +591,52 @@ impl State {
             let whole = |a: usize| !text[..a].ends_with(char::is_alphanumeric) && !text[a + name.len()..].starts_with(char::is_alphanumeric);
             spans.extend(text.match_indices(name.as_str()).filter(|m| whole(m.0)).map(|m| (m.0, m.0 + name.len())));
         }
-        if spans.is_empty() {
-            return text.into();
+        cover(text, spans, grid)
+    }
+}
+
+fn cover(text: &str, mut spans: Vec<(usize, usize)>, grid: bool) -> String {
+    if spans.is_empty() {
+        return text.into();
+    }
+    spans.sort();
+    let (mut out, mut at) = (String::with_capacity(text.len()), 0);
+    for (from, to) in spans {
+        if to <= at {
+            continue;
         }
-        spans.sort();
-        let (mut out, mut at) = (String::with_capacity(text.len()), 0);
-        for (from, to) in spans {
-            if to <= at {
-                continue;
-            }
-            let from = from.max(at);
-            out.push_str(&text[at..from]);
-            let n = if grid { text[from..to].chars().count() } else { to - from };
-            out.extend(std::iter::repeat_n('*', n));
-            at = to;
+        let from = from.max(at);
+        out.push_str(&text[at..from]);
+        let n = if grid { text[from..to].chars().count() } else { to - from };
+        out.extend(std::iter::repeat_n('*', n));
+        at = to;
+    }
+    out + &text[at..]
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mask {
+    on: bool,
+    accounts: Vec<String>,
+    user: Vec<String>,
+}
+
+pub fn mask() -> Mask {
+    STATE.with_borrow(|s| if s.on { Mask { on: true, accounts: s.accounts.clone(), user: s.user.clone() } } else { Mask::default() })
+}
+
+impl Mask {
+    pub fn text(&self, text: &str) -> String {
+        if self.on {
+            return State { accounts: self.accounts.clone(), user: self.user.clone(), ..State::default() }.starred(text, false);
         }
-        out + &text[at..]
+        let (mut spans, mut i) = (secrets(text), 0);
+        while i < text.len() {
+            let word = token(&text[i..]);
+            spans.extend(secret(word).map(|(a, b)| (i + a, i + b)));
+            i += if word.is_empty() { text[i..].chars().next().map_or(1, char::len_utf8) } else { word.len() };
+        }
+        cover(text, spans, false)
     }
 }
 

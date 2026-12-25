@@ -223,6 +223,9 @@ pub struct Config {
     pub projects: Vec<Project>,
     pub calls: bool,
     pub shared_memory: bool,
+    pub notes_folder: Option<PathBuf>,
+    pub notes_never: Vec<PathBuf>,
+    pub notes_auto: bool,
     pub unified_instructions: bool,
     pub artifacts: bool,
     pub timeline: bool,
@@ -258,6 +261,7 @@ pub struct Project {
     pub design_off: bool,
     pub design_file: String,
     pub design: crate::design::Fields,
+    pub notes: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -399,6 +403,9 @@ impl Default for Config {
             projects: Vec::new(),
             calls: false,
             shared_memory: false,
+            notes_folder: None,
+            notes_never: Vec::new(),
+            notes_auto: false,
             unified_instructions: false,
             artifacts: false,
             timeline: false,
@@ -555,6 +562,8 @@ fn parse(text: &str) -> Config {
         _ => None,
     };
     c.shared_memory = flag("shared_memory", false);
+    (c.notes_folder, c.notes_auto) = (text_of("notes_folder").filter(|f| !f.is_empty()).map(PathBuf::from), flag("notes_auto", false));
+    c.notes_never = t.get("notes_never").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
     c.unified_instructions = flag("unified_instructions", false);
     c.artifacts = flag("artifacts", false);
     c.timeline = flag("timeline", false);
@@ -588,7 +597,7 @@ fn parse(text: &str) -> Config {
         let threads = p.get("threads").and_then(Value::as_array).into_iter().flatten().filter_map(thread).collect();
         let paused = p.get("paused").and_then(Value::as_bool).unwrap_or(false);
         let design_off = p.get("design_off").and_then(Value::as_bool).unwrap_or(false);
-        Some(Project { design_off, design_file: crate::design::clean(0, &text("design_file")), design: crate::design::read(p.get("design")), name: text("name"), folder: PathBuf::from(p.get("folder")?.as_str()?), folders: paths("folders"), pinned: paths("pinned"), model: text("model"), effort: text("effort"), mode: text("mode"), paused, coordinator: text("coordinator"), threads })
+        Some(Project { notes: Some(text("notes")).filter(|f| !f.is_empty()).map(PathBuf::from), design_off, design_file: crate::design::clean(0, &text("design_file")), design: crate::design::read(p.get("design")), name: text("name"), folder: PathBuf::from(p.get("folder")?.as_str()?), folders: paths("folders"), pinned: paths("pinned"), model: text("model"), effort: text("effort"), mode: text("mode"), paused, coordinator: text("coordinator"), threads })
     };
     c.projects = t.get("projects").and_then(Value::as_array).into_iter().flatten().filter_map(project).collect();
     (c.auto_fix, c.auto_merge, c.auto_comments) = (flag("auto_fix", false), flag("auto_merge", false), flag("auto_comments", false));
@@ -735,6 +744,11 @@ pub fn render(c: &Config) -> String {
     t.insert("suggestions".into(), Value::Boolean(c.suggestions));
     t.insert("calls".into(), Value::Boolean(c.calls));
     t.insert("shared_memory".into(), Value::Boolean(c.shared_memory));
+    t.insert("notes_auto".into(), Value::Boolean(c.notes_auto));
+    t.insert("notes_never".into(), Value::Array(c.notes_never.iter().map(path).collect()));
+    if let Some(f) = &c.notes_folder {
+        t.insert("notes_folder".into(), path(f));
+    }
     t.insert("unified_instructions".into(), Value::Boolean(c.unified_instructions));
     t.insert("artifacts".into(), Value::Boolean(c.artifacts));
     t.insert("timeline".into(), Value::Boolean(c.timeline));
@@ -801,6 +815,9 @@ pub fn render(c: &Config) -> String {
         row.insert("threads".into(), Value::Array(p.threads.iter().map(thread).collect()));
         if p.design_off {
             row.insert("design_off".into(), Value::Boolean(true));
+        }
+        if let Some(f) = &p.notes {
+            row.insert("notes".into(), path(f));
         }
         if !p.design_file.is_empty() {
             row.insert("design_file".into(), Value::String(p.design_file.clone()));
@@ -1266,6 +1283,22 @@ impl Config {
 
     pub fn project_of(&self, id: &str) -> Option<&Project> {
         self.projects.iter().find(|p| p.has(id))
+    }
+
+    pub fn notes_for(&self, id: &str, folder: &Path) -> Option<crate::vault::Place> {
+        let project = self.project_of(id).or_else(|| self.project_at(folder).map(|i| &self.projects[i]));
+        let root = project.and_then(|p| p.notes.clone()).or_else(|| self.notes_folder.clone())?;
+        Some(crate::vault::Place { root, never: self.notes_never.clone() })
+    }
+
+    pub fn notes_places(&self) -> Vec<crate::vault::Place> {
+        let mut out: Vec<crate::vault::Place> = Vec::new();
+        for root in self.notes_folder.iter().chain(self.projects.iter().filter_map(|p| p.notes.as_ref())) {
+            if !out.iter().any(|p| p.root == *root) {
+                out.push(crate::vault::Place { root: root.clone(), never: self.notes_never.clone() });
+            }
+        }
+        out
     }
 
     pub fn project_at(&self, folder: &Path) -> Option<usize> {
@@ -1898,6 +1931,18 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
         assert!(c.projects[0].coordinator == "lead3" && !c.paused("t0b") && c.relink("lead3", "lead2"));
         assert!(c.forget(&["lead2", "t0b"]) && !c.forget(&["lead2"]));
         assert!(c.projects[0].coordinator.is_empty() && c.project_of("t0b").is_none());
+    }
+
+    #[test]
+    fn notes_folders_round_trip_and_a_project_uses_its_own() {
+        let off = parse("");
+        assert!(off.notes_folder.is_none() && !off.notes_auto && off.notes_for("", Path::new("/work/api")).is_none(), "off until chosen");
+        let own = Project { name: "api".into(), folder: "/work/api".into(), notes: Some("/notes/api".into()), coordinator: "c1".into(), ..Project::default() };
+        let c = parse(&render(&Config { notes_folder: Some("/notes/all".into()), notes_never: vec!["/notes/all/private".into()], notes_auto: true, projects: vec![own], ..Config::default() }));
+        assert!(c.notes_auto && c.notes_never == [PathBuf::from("/notes/all/private")]);
+        let root = |id: &str, folder: &str| c.notes_for(id, Path::new(folder)).unwrap().root;
+        assert_eq!([root("", "/work/api/src"), root("c1", "/else"), root("", "/else")], ["/notes/api", "/notes/api", "/notes/all"].map(PathBuf::from));
+        assert_eq!(c.notes_places().len(), 2);
     }
 
     #[test]
