@@ -435,6 +435,9 @@ fn spaced(ui: &mut Ui, parts: &[Part], rooms: &[Part], pos: Vec2, size: f32, cli
             break;
         }
         let (glyph, part) = icon(part);
+        if !glyph.is_empty() && room < ui.measure(CLOCK, size * 0.92, Font::Icon) + space + ui.px(S8) {
+            break;
+        }
         if glyph == METER {
             x += ui.measure(CLOCK, size * 0.92, Font::Icon) + space;
         } else if !glyph.is_empty() {
