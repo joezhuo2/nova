@@ -617,9 +617,15 @@ mod tests {
         shell.save_drafts(&ui);
         assert_eq!(vault::lock(&shell.vault).waiting[0].text, "tokens last three hours", "an unsaved edit outlives a restart");
         let path = shell.panels.last().unwrap().file.as_ref().unwrap().path.clone();
+        ui.set_input(input, "tokens last four hours");
+        shell.panels.last_mut().unwrap().file.as_mut().unwrap().edited = true;
+        let at = until(&mut ui, &mut shell, "notes-proposal:0");
+        draw(&mut ui, &mut shell, Vec::new(), Some(at));
+        assert_eq!(shell.notice.as_deref(), Some(KEPT), "leaving the editor keeps the edit in the proposal");
+        until(&mut ui, &mut shell, "notes-accept");
+        assert!(ui.access.iter().any(|a| a.label == "+tokens last four hours"), "Accept saves what is shown");
         let mut p = shell.panels.pop().unwrap();
-        shell.memory_show(&mut ui, &mut p, None);
-        assert!(p.file.is_none() && p.kept.is_empty() && shell.notice.as_deref() == Some(KEPT), "closing the editor keeps the edit in the proposal");
+        assert!(p.file.is_none() && p.kept.is_empty());
         shell.memory_show(&mut ui, &mut p, Some((path, false)));
         shell.panels.push(p);
         let input = shell.top().file.as_ref().unwrap().input;

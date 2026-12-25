@@ -704,11 +704,17 @@ fn look(place: Option<&Place>, p: &Proposal) -> Look {
     Look { id: p.id.clone(), there: place.and_then(|x| resolve(x, &p.path).ok()).is_some_and(|f| f.is_file()), stale: got.is_ok() && seen != p.base, seen, change: got.map(|(old, new)| if p.kind == Kind::Outdated { Vec::new() } else { crate::agents::diff::hunks(&lf(old.as_deref().unwrap_or_default()), &lf(&new)) }) }
 }
 
-pub fn show(hub: &Shared, place: Option<Place>, p: Proposal) {
+pub fn show(hub: &Shared, place: Option<Place>, mut p: Proposal) {
     let hub = hub.clone();
     std::thread::spawn(move || {
-        let seen = look(place.as_ref(), &p);
-        lock(&hub).look = Some(seen);
+        loop {
+            let seen = look(place.as_ref(), &p);
+            let mut h = lock(&hub);
+            match h.waiting.iter().find(|now| now.id == p.id && **now != p).cloned() {
+                Some(now) => p = now,
+                None => return h.look = Some(seen),
+            }
+        }
     });
 }
 
