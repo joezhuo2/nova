@@ -4126,6 +4126,7 @@ impl Shell {
             lost.into_iter().for_each(|(_, d)| new.join(d));
             all.extend(draft::kept("", new));
         }
+        all.iter_mut().for_each(|(_, d)| d.text = crate::agents::relay::real(&d.text));
         all
     }
 
@@ -9082,12 +9083,12 @@ impl Shell {
                 let draft = p.editing.take().map(|e| e.1).unwrap_or_default();
                 p.put(ui, draft);
             } else if let Some(((at, anchor), a)) = resend.zip(agent).filter(|_| ui.key(NamedKey::Enter)) {
-                self.rewind_menu = Some((a.id.clone(), at, anchor, Menu { right: true, ..Menu::default() }, Some(crate::marks::join(&quote::lead(&p.quotes, &attach(draft::unfold(text.trim(), &p.pastes).trim(), &p.images, &folder)), &p.marks, &folder)), None));
+                self.rewind_menu = Some((a.id.clone(), at, anchor, Menu { right: true, ..Menu::default() }, Some(crate::marks::join(&quote::lead(&p.quotes, &crate::agents::relay::real(&attach(draft::unfold(text.trim(), &p.pastes).trim(), &p.images, &folder))), &p.marks, &folder)), None));
             } else if p.comment_on.is_some() && ui.key(NamedKey::Escape) {
                 p.comment_on = None;
             } else if let Some((path, line, sign)) = comment.filter(|_| ui.key(NamedKey::Enter)) {
                 let id = agent.map_or(String::new(), |a| a.id.clone());
-                self.notes.entry(id).or_default().push(inspect::Note { path, line, sign, text: text.trim().to_string() });
+                self.notes.entry(id).or_default().push(inspect::Note { path, line, sign, text: crate::agents::relay::real(text.trim()) });
                 inspect::save_notes(&self.notes);
                 ui.set_input(p.input, "");
                 p.comment_on = None;
@@ -9101,6 +9102,8 @@ impl Shell {
                 (self.notice_ok, self.notice) = (false, Some("Images on this PC cannot reach an SSH machine: remove them, or copy them there and give the path".into()));
             } else if blocked.is_none() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter) && !(text.trim().is_empty() && p.bare()) {
                 let said = attach(draft::unfold(text.trim(), &p.pastes).trim(), &p.images, &folder);
+                let reaches = sub.is_none() && agent.is_some_and(|a| crate::agents::relay::to(v.store, a, &said).is_some());
+                let said = if reaches { said } else { crate::agents::relay::real(&said) };
                 let memory = said.strip_prefix('#').filter(|m| !m.contains('\n') && !m.starts_with('#')).map(str::trim).filter(|m| !m.is_empty());
                 let run = said.strip_prefix('!').map(str::trim).filter(|c| !c.is_empty());
                 let command = sub.is_none() && (memory.is_some() || run.is_some() || crate::agents::slash::named(&said));
@@ -9118,9 +9121,10 @@ impl Shell {
                         p.quotes.clear();
                     }
                 }
-                self.prompts.retain(|old| *old != prompt);
-                if !prompt.is_empty() {
-                    self.prompts.push(prompt.clone());
+                let kept = crate::agents::relay::real(&prompt);
+                self.prompts.retain(|old| *old != kept);
+                if !kept.is_empty() {
+                    self.prompts.push(kept);
                 }
                 if self.prompts.len() > PROMPTS {
                     self.prompts.remove(0);
@@ -18020,6 +18024,13 @@ mod tests {
             }
         }
         ui.input.cursor = None;
+        shell.panels.last_mut().unwrap().quotes.clear();
+        shell.panels.last_mut().unwrap().marks.clear();
+        shell.set_draft(&mut ui, "a".into(), "@");
+        look("at menu", &mut ui, &mut shell);
+        let row = ui.access.iter().find(|a| a.key.starts_with("menu:0:")).expect("the @ menu shows the subagent").key.clone();
+        press(&mut ui, &mut shell, &row);
+        look("at picked", &mut ui, &mut shell);
         shell.open_aimed(&mut ui, "d".into());
         look("failed chat", &mut ui, &mut shell);
         let slug = format!("{}/{}", names[16], names[17]);
@@ -18047,6 +18058,19 @@ mod tests {
         shell.open_issue(&mut ui, "", Some(PathBuf::from("/work").join(names[1])));
         crate::issue::lock(&shell.code.issue.hub).places = vec![crate::issue::Place { repo: slug.clone(), folder: PathBuf::from("/work").join(names[1]) }];
         look("issue", &mut ui, &mut shell);
+        {
+            let facts = crate::issue::Facts { repo: slug.clone(), sorts: true, labels: vec![("bug".into(), String::new()), (names[20].into(), format!("Owned by {talk}"))], people: vec![names[19].into()], milestones: vec![(3, names[21].into())], ..Default::default() };
+            crate::issue::lock(&shell.code.issue.hub).facts = Some(facts.into());
+        }
+        for (key, item) in [("issue-labels", 1), ("issue-people", 0), ("issue-milestone", 1)] {
+            press(&mut ui, &mut shell, key);
+            look(key, &mut ui, &mut shell);
+            let row = ui.access.iter().find(|a| a.key.starts_with(&format!("menu:{item}:"))).unwrap_or_else(|| panic!("{key} shows no row {item}")).key.clone();
+            press(&mut ui, &mut shell, &row);
+            look(&format!("{key} picked"), &mut ui, &mut shell);
+            draw(&mut ui, &mut shell, &store, vec![Key::Named(NamedKey::Escape)]);
+            look("issue picks", &mut ui, &mut shell);
+        }
         {
             let mut hub = crate::issue::lock(&shell.code.issue.hub);
             (hub.sent, hub.news) = (crate::issue::Sent::Failed("No answer".into()), true);

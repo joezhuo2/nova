@@ -1187,22 +1187,26 @@ rows stay, and so does the thinking orb.
     - Hidden everywhere Nova draws them, in notifications and for screen
       readers: chat titles, project and folder names, paths, email addresses,
       accounts and organisations, plan names, SSH servers and WSL distros,
-      branches, pull request titles, repositories and authors, your user name,
-      keys, passwords and tokens. Each name gets a stand-in such as "Chat 3" or
+      branches, pull request titles, repositories and authors, issue labels
+      (GitHub's own, such as `bug`, stay), assignees and milestones, your user
+      name, keys, passwords and tokens. Each name gets a stand-in such as "Chat 3" or
       "Project 2", the same one until you quit, also after a rename. A file name
       at the end of a path stays, and so do shared branch names such as `main`.
     - Messages stay readable. In them only email addresses, keys, passwords,
       account names and the user name in a path turn into `*`. The same goes for
       the terminal, where names you have in Nova are starred too.
+    - The `@` menu lists subagents by stand-in, such as `@Chat-3`, and the
+      message goes to that agent.
     - A rename starts with an empty field; `Enter` on it keeps the old name. A
-      draft that Nova puts back in a box has its names starred until you click
-      in the box or press a key.
+      name you were typing when the mask turned on is starred, and so are names
+      in a draft, until you click in the box or press a key.
     - Copy gives the real text (part of a stand-in copies nothing), search still finds real names, and nothing
       saved or sent to an agent changes.
     - An eye with a line through it, left of the window buttons, shows while
       it hides. Point at it for the reason, click it for the setting.
-    - Not hidden: a name written in a message, what you type, files open in the
-      editor, pictures, web pages in the preview, and Windows' own dialogs.
+    - Not hidden: a name written in a message, what you type, a password
+      that nothing marks as one or that is a plain word after "Password:", files
+      open in the editor, pictures, web pages in the preview, and Windows' own dialogs.
     - **When sharing** sees Chrome, Edge and other Chromium browsers sharing a
       screen or a window, which covers calls made in them, and OBS while it is
       open, recording or not. It also looks for the sharing bars of Zoom, Teams
