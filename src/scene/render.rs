@@ -12,7 +12,8 @@ const FIRST_STRANDS: usize = 64;
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const BLOOM_LEVELS: u32 = 6;
 const SMALL: (u32, u32) = (8, 8);
-const REPAINT: Duration = Duration::from_secs(1);
+pub const REPAINT: Duration = Duration::from_secs(1);
+const SETTLE: Duration = Duration::from_millis(150);
 const BLOOM_HEIGHT: u32 = 1200;
 const ADD: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent {
@@ -93,6 +94,7 @@ pub struct Renderer {
     backed: (u32, u32),
     shown: Option<(u64, Instant)>,
     same: u32,
+    changed: Instant,
 }
 
 pub fn pipeline(
@@ -321,6 +323,7 @@ impl Renderer {
             backed: SMALL,
             shown: None,
             same: 0,
+            changed: Instant::now(),
         }
     }
 
@@ -405,7 +408,7 @@ impl Renderer {
     }
 
     pub fn calm(&self) -> bool {
-        self.same > 4
+        self.same > 4 && self.changed.elapsed() >= SETTLE
     }
 
     pub fn size(&self) -> Vec2 {
@@ -443,7 +446,8 @@ impl Renderer {
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => return p.surface.configure(&self.device, &p.config),
             _ => return,
         };
-        p.ui.prepare(&self.device, &self.queue, ui, Vec2::new(p.config.width as f32, p.config.height as f32));
+        let words = ui.signature().1;
+        p.ui.prepare(&self.device, &self.queue, ui, Vec2::new(p.config.width as f32, p.config.height as f32), words);
         let out = frame.texture.create_view(&Default::default());
         let mut enc = self.device.create_command_encoder(&Default::default());
         p.ui.draw(&mut pass(&mut enc, &out, wgpu::LoadOp::Clear(wgpu::Color::BLACK)));
@@ -451,13 +455,58 @@ impl Renderer {
         self.queue.present(frame);
     }
 
+    fn acquire(&mut self) -> (Duration, Option<wgpu::SurfaceTexture>) {
+        let wait = Instant::now();
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => Some(f),
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.surface.configure(&self.device, &self.config);
+                None
+            }
+            _ => None,
+        };
+        (wait.elapsed(), frame)
+    }
+
+    fn flat(&mut self, ui: &mut Ui, words: Option<u64>) -> (Duration, bool) {
+        let size = self.size();
+        let (waited, frame) = self.acquire();
+        let Some(frame) = frame else { return (waited, false) };
+        match words {
+            Some(words) => self.ui.prepare(&self.device, &self.queue, ui, size, words),
+            None => self.ui.replay(&self.device, &self.queue, ui),
+        }
+        let out = frame.texture.create_view(&Default::default());
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        let [r, g, b] = ui.ground_color().map(f64::from);
+        let ground = || wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 });
+        self.ui.draw(&mut pass(&mut enc, &out, ground()));
+        if ui.snap && words.is_some() {
+            if let Some(view) = self.ui.snapshot(&self.device, self.config.format, (self.config.width, self.config.height)) {
+                self.ui.draw(&mut pass(&mut enc, &view, ground()));
+            }
+        }
+        self.queue.submit([enc.finish()]);
+        self.queue.present(frame);
+        (waited, true)
+    }
+
+    pub fn replay(&mut self, ui: &mut Ui) -> Duration {
+        let (waited, drawn) = self.flat(ui, None);
+        if !drawn {
+            (self.shown, self.same) = (None, 0);
+        }
+        waited
+    }
+
     /// Returns the time spent waiting for the swap chain, so callers can report CPU work alone.
     pub fn render(&mut self, scene: &Scene, ui: &mut Ui, scale: f32, lens: (Vec2, f32), show: bool, flat: bool) -> Duration {
         let size = self.size();
-        let look = if flat { ui.signature() } else { None };
+        let (look, words) = ui.signature();
+        let look = look.filter(|_| flat);
         let same = look.is_some() && self.shown.is_some_and(|s| Some(s.0) == look);
-        self.same = if same { self.same + 1 } else { 0 };
-        if same && self.shown.is_some_and(|s| s.1.elapsed() < REPAINT) {
+        (self.same, self.changed) = if same { (self.same + 1, self.changed) } else { (0, Instant::now()) };
+        if same && ui.pulsing().is_none() && self.shown.is_some_and(|s| s.1.elapsed() < REPAINT) {
             return Duration::ZERO;
         }
         self.shown = None;
@@ -467,6 +516,11 @@ impl Renderer {
             let config = wgpu::SurfaceConfiguration { width: backed.0, height: backed.1, ..self.config.clone() };
             self.targets = Self::targets(&self.device, &config, &self.post_bgl, &self.composite, &self.sampler);
             self.ui.set_backdrop(&self.device, self.targets.backdrop(), &self.targets.hdr);
+        }
+        if flat {
+            let (waited, drawn) = self.flat(ui, Some(words));
+            self.shown = look.filter(|_| drawn).map(|l| (l, Instant::now()));
+            return waited;
         }
         let vp = scene.camera.view_proj(size.x / size.y);
         let view = scene.camera.view();
@@ -517,35 +571,13 @@ impl Renderer {
             self.queue.write_buffer(&self.strands, 0, bytemuck::cast_slice(&self.scratch_strands));
         }
 
-        let wait = Instant::now();
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.device, &self.config);
-                return wait.elapsed();
-            }
-            _ => return wait.elapsed(),
-        };
-        let waited = wait.elapsed();
-        self.ui.prepare(&self.device, &self.queue, ui, size);
+        let (waited, frame) = self.acquire();
+        let Some(frame) = frame else { return waited };
+        self.ui.prepare(&self.device, &self.queue, ui, size, words);
         let out = frame.texture.create_view(&Default::default());
         let mut enc = self.device.create_command_encoder(&Default::default());
         let t = &self.targets;
         let covered = || wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() });
-        if flat {
-            let [r, g, b] = ui.ground_color().map(f64::from);
-            let ground = || wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 });
-            self.ui.draw(&mut pass(&mut enc, &out, ground()));
-            if ui.snap {
-                if let Some(view) = self.ui.snapshot(&self.device, self.config.format, (self.config.width, self.config.height)) {
-                    self.ui.draw(&mut pass(&mut enc, &view, ground()));
-                }
-            }
-            self.queue.submit([enc.finish()]);
-            self.queue.present(frame);
-            self.shown = look.map(|l| (l, Instant::now()));
-            return waited;
-        }
         {
             let space = wgpu::Color { r: 0.0012, g: 0.0014, b: 0.0022, a: 1.0 };
             let mut p = pass(&mut enc, &t.hdr, wgpu::LoadOp::Clear(space));

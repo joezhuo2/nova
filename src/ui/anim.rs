@@ -46,12 +46,34 @@ impl Count {
     }
 }
 
-const SHIMMER: f32 = 2.0;
+const SHIMMER: f64 = 2.0;
+const BREATH: f64 = 3.4;
 const SHIMMER_CUTS: usize = 24;
 const SWAP: f32 = 0.15;
 const SWAP_GAP: f32 = 0.05;
 const SWAP_FAR: f32 = 8.0;
 const EASE_BOTH: [f32; 4] = [0.42, 0.0, 0.58, 1.0];
+
+#[derive(Clone, Copy)]
+pub(super) enum Beat {
+    Orb(Rect, f32),
+    Dot(Vec2, f32, [f32; 4], f32),
+}
+
+pub(super) struct Pulse {
+    pub at: std::ops::Range<usize>,
+    alpha: f32,
+    beat: Beat,
+}
+
+impl Pulse {
+    pub fn bits(&self) -> [u32; 9] {
+        match self.beat {
+            Beat::Orb(r, size) => [0.0, self.alpha, r.x, r.y, r.w, r.h, size, 0.0, 0.0],
+            Beat::Dot(p, size, [r, g, b, a], filled) => [1.0 + filled, self.alpha, p.x, p.y, size, r, g, b, a],
+        }.map(f32::to_bits)
+    }
+}
 
 pub(super) struct Swap {
     state: String,
@@ -316,6 +338,61 @@ impl Ui {
         self.tweens.contains_key(key)
     }
 
+    pub(super) fn pulse(&mut self, beat: Beat) {
+        let from = self.quads.len();
+        self.beat(beat);
+        self.swift |= matches!(beat, Beat::Dot(..));
+        self.pulses.push(Pulse { at: from..self.quads.len(), alpha: self.alpha, beat });
+    }
+
+    fn beat(&mut self, beat: Beat) {
+        match beat {
+            Beat::Orb(at, size) => self.ribbon(at, size, (self.clock * super::orb::SPEED % super::orb::LOOP) as f32),
+            Beat::Dot(mid, size, [r, g, b, a], filled) => {
+                let swell = ((self.clock / BREATH).fract() as f32 * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+                let size = size * (1.0 + swell * 0.18);
+                let halo = size * (1.5 + swell * 0.5);
+                self.fill(Rect::new(mid.x - halo * 0.5, mid.y - halo * 0.5, halo, halo), halo * 0.5, [r, g, b, 0.16 * (1.0 - swell * 0.5)]);
+                let rect = Rect::new((mid.x - size * 0.5).round(), (mid.y - size * 0.5).round(), size.round(), size.round());
+                if filled < 0.999 {
+                    self.outline(rect, size * 0.5, [r, g, b, a * (1.0 - filled)]);
+                }
+                if filled > 0.001 {
+                    self.fill(rect, size * 0.5, [r, g, b, a * filled]);
+                }
+            }
+        }
+    }
+
+    pub fn pulsing(&self) -> Option<bool> {
+        (self.swift || !self.pulses.is_empty()).then_some(self.swift)
+    }
+
+    pub fn replay(&mut self) -> std::ops::Range<usize> {
+        let (pulses, alpha, mut quads) = (std::mem::take(&mut self.pulses), self.alpha, std::mem::take(&mut self.quads));
+        for p in &pulses {
+            self.alpha = p.alpha;
+            self.beat(p.beat);
+            self.lighten_quads();
+            quads.iter_mut().skip(p.at.start).take(p.at.len()).zip(self.quads.drain(..)).for_each(|(to, q)| *to = q);
+        }
+        let changed = pulses.first().map_or(0, |p| p.at.start)..pulses.last().map_or(0, |p| p.at.end);
+        (self.pulses, self.alpha, self.quads) = (pulses, alpha, quads);
+        changed
+    }
+
+    pub(super) fn sweep(&self, line: &super::TextItem) -> impl Iterator<Item = (Rect, [u8; 4])> + use<> {
+        let (w, clip, [r, g, b, a], left) = (line.sweep, line.clip, line.color, line.pos.x.round());
+        let (centre, half) = (w * (3.0 * (self.clock / SHIMMER).fract() as f32 - 1.0), w * 0.4);
+        let step = (half * 2.0 / SHIMMER_CUTS as f32).ceil().max(1.0);
+        let from = (centre - half).max(0.0).floor();
+        (0..).map(move |i| from + i as f32 * step).take_while(move |x| *x < w.min(centre + half)).filter_map(move |x| {
+            let lit = 1.0 - ((x + step * 0.5 - centre).abs() / half).min(1.0);
+            let cut = Rect::new(left + x, clip.y, step, clip.h).intersect(&clip);
+            (cut.w > 0.0).then_some((cut, [r, g, b, (a as f32 * lit) as u8]))
+        })
+    }
+
     /// One line of what an agent is doing: a light sweeps over it while `moving`, and when `state`
     /// changes the old line leaves upward as the new one comes from below. Returns whether it was cut.
     pub fn thinking(&mut self, key: &str, state: &str, text: &str, row: Rect, size: f32, moving: bool, clip: Option<Rect>) -> bool {
@@ -340,21 +417,10 @@ impl Ui {
         self.text_in(&shown, row, size, if moving { FAINT } else { DIM }, Font::Text, clip);
         self.breathing |= age < SWAP + SWAP_GAP;
         if moving && !self.reduced && !self.contrast && alpha > 0.0 {
-            self.breathing = true;
-            let w = self.measure(&shown, size, Font::Text);
-            let view = clip.unwrap_or(Rect::new(0.0, 0.0, self.size.x, self.size.y));
-            let (centre, half) = (w * (3.0 * (now / SHIMMER).fract() - 1.0), w * 0.4);
-            let step = (half * 2.0 / SHIMMER_CUTS as f32).ceil().max(1.0);
-            let mut x = (centre - half).max(0.0).floor();
-            while x < w.min(centre + half) {
-                let lit = 1.0 - ((x + step * 0.5 - centre).abs() / half).min(1.0);
-                self.alpha = alpha * e * lit;
-                let cut = Rect::new(row.x.round() + x, view.y, step, view.h).intersect(&view);
-                if cut.w > 0.0 {
-                    self.text_in(&shown, row, size, TEXT, Font::Text, Some(cut));
-                }
-                x += step;
-            }
+            self.swift = true;
+            let (from, w) = (self.texts.len(), self.measure(&shown, size, Font::Text));
+            self.text_in(&shown, row, size, TEXT, Font::Text, clip);
+            self.texts[from..].iter_mut().for_each(|t| t.sweep = w);
         }
         self.alpha = alpha;
         shown != text
@@ -526,6 +592,39 @@ mod tests {
     }
 
     #[test]
+    fn a_replay_moves_the_pulses_just_as_a_new_frame_would() {
+        let draw = |light: f32, clock: f64| {
+            let mut ui = Ui::new();
+            ui.light = light;
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.clock = clock;
+            let spot = Rect::new(20.0, 20.0, 40.0, 40.0);
+            ui.fill(spot, 4.0, [0.2, 0.3, 0.4, 0.5]);
+            ui.orb(spot, 24.0);
+            ui.fill(spot, 4.0, [0.5, 0.3, 0.4, 0.5]);
+            ui.alpha = 0.5;
+            ui.pulse(Beat::Dot(Vec2::new(200.0, 50.0), 9.0, [0.1, 0.5, 0.9, 1.0], 0.4));
+            ui.alpha = 1.0;
+            ui.thinking("a", "work", "Working on it", Rect::new(10.0, 100.0, 300.0, 20.0), 13.0, true, None);
+            ui.fill(spot, 4.0, [0.9, 0.3, 0.4, 0.5]);
+            ui.lighten();
+            ui
+        };
+        for light in [0.0, 1.0] {
+            let (mut old, new) = (draw(light, 1.0), draw(light, 3.2));
+            let quads = |ui: &Ui| bytemuck::cast_slice::<_, u8>(&ui.quads).to_vec();
+            let swept = |ui: &Ui| ui.texts.iter().filter(|t| t.sweep > 0.0).flat_map(|t| ui.sweep(t)).map(|(r, c)| (r.x, r.w, c)).collect::<Vec<_>>();
+            assert_eq!(old.signature(), new.signature(), "the clock alone does not make a new look");
+            assert!(quads(&old) != quads(&new) && swept(&old) != swept(&new) && !swept(&new).is_empty());
+            old.clock = 3.2;
+            let changed = old.replay();
+            assert!(changed.start == 1 && changed.end == old.quads.len() - 1, "only the pulses are sent again: {changed:?}");
+            assert_eq!((quads(&old), swept(&old)), (quads(&new), swept(&new)));
+            assert_eq!(old.pulsing(), Some(true));
+        }
+    }
+
+    #[test]
     fn a_glide_settles_without_overshoot_and_restarts_from_where_it_is() {
         let mut g = Glide::new(0.0);
         let path: Vec<f32> = (0..40).map(|_| g.toward(2.0, 0.016)).collect();
@@ -683,9 +782,9 @@ mod tests {
         let mut ui = Ui::new();
         let mut draw = |time: f32, state: &str, text: &str, moving: bool| {
             ui.begin(glam::Vec2::new(800.0, 600.0), 1.0, 0.016);
-            ui.time = time;
+            (ui.time, ui.clock) = (time, time as f64);
             ui.thinking("a", state, text, Rect::new(10.0, 10.0, 300.0, 20.0), 13.0, moving, None);
-            let n = ui.texts.len();
+            let n = ui.texts.len() + ui.text_areas(true).2.len();
             ui.end();
             n
         };

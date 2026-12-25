@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- **Much less CPU while an agent works.** The shimmer and the moving dots are redrawn on their own, at the same frame rate, instead of laying out every open chat 60 times a second, or 240 after a key or mouse move.
+
 ## [0.7.1] - 2026-12-25
 
 - **Notices moved** from the line above the action bar to a small card at the top right, with Undo or Resume as buttons. Up to three stack up with the newest in front, and fan out into a list while the pointer is on them (#284).

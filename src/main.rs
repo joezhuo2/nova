@@ -441,6 +441,9 @@ struct State {
     demo: bool,
     hold: u32,
     last_frame: Instant,
+    last_drawn: Instant,
+    born: Instant,
+    stale: bool,
     due: Instant,
     last_input: Instant,
     trim_at: Option<Instant>,
@@ -3738,7 +3741,6 @@ impl State {
         self.scene.sync(&self.store);
         self.alert();
         self.advance_team();
-        self.window.request_redraw();
         if self.hidden {
             self.trim_at.get_or_insert(Instant::now() + TRIM_SETTLED);
         }
@@ -4991,13 +4993,40 @@ impl State {
         }
     }
 
+    fn pace(&self) -> (Instant, Option<Instant>) {
+        let typed = self.last_input.elapsed() < INPUT_ACTIVE;
+        let busy = !self.calling.is_empty() || !self.script.is_empty() || self.hold > 0 || self.dropping;
+        let covered = self.shell.covers_scene();
+        let close = !covered && self.scene.camera.home_ratio() < CLOSE_UP && !self.scene.reduced;
+        let moving = (self.scene.animating() && !covered) || self.ui.counting() || self.ui.breathing || self.ui.unsettled;
+        let (cap, pulsing) = (self.shell.config.frame_cap(), self.ui.pulsing());
+        let fast = if self.focused && self.scene.strands.len() < CROWD { ANIMATED_FRAME.max(self.display_frame) } else { BACKGROUND_ANIMATED };
+        let ambient = if self.focused { AMBIENT_FRAME } else { BACKGROUND_AMBIENT };
+        let still = self.renderer.calm() && !moving && !busy && !close && !self.stale;
+        let step = match cap {
+            _ if still && typed => BACKGROUND_ANIMATED,
+            _ if still => CALM_FRAME,
+            Some(_) => return (self.due, None),
+            None if busy || close || typed => self.display_frame,
+            None if moving || self.stale || pulsing == Some(true) => fast,
+            None => ambient,
+        };
+        let again = pulsing.filter(|_| still).map(|swift| self.last_drawn + cap.unwrap_or(if swift { fast } else { ambient }));
+        (self.last_frame + step, again)
+    }
+
     fn frame(&mut self, report: bool) {
         let start = Instant::now();
+        if self.pace().1.is_some() && self.pace().0 > start {
+            return self.replay(report);
+        }
+        self.stale = false;
         #[cfg(windows)]
         self.watch_sharing();
         let gap = (start - self.last_frame).as_secs_f32();
         let dt = gap.min(0.1);
-        self.last_frame = start;
+        let gap = (start - self.last_drawn).as_secs_f32();
+        (self.last_frame, self.last_drawn) = (start, start);
         if let Some(cap) = self.shell.config.frame_cap() {
             // frames start on a vsync after their due time, so pacing from due times rather than from the last frame keeps the average at the cap
             self.due = (self.due + cap).max(start + self.display_frame);
@@ -5037,6 +5066,7 @@ impl State {
         let (scale, size) = (self.window.scale_factor() as f32, self.renderer.size());
         let zoom = self.shell.zoom_for(size / (scale * self.text_scale));
         self.ui.begin(size, scale * self.text_scale * zoom, dt);
+        self.ui.clock = self.born.elapsed().as_secs_f64();
         if gap > UNSEEN {
             self.ui.forget_counts();
         }
@@ -5149,13 +5179,27 @@ impl State {
         if !report {
             return;
         }
+        self.count_frame(start, gap, waited, [polled - start, simulated - polled, built - simulated, built.elapsed().saturating_sub(waited)]);
+    }
+
+    fn replay(&mut self, report: bool) {
+        let start = Instant::now();
+        let gap = (start - std::mem::replace(&mut self.last_drawn, start)).as_secs_f32();
+        self.ui.clock = self.born.elapsed().as_secs_f64();
+        let waited = self.renderer.replay(&mut self.ui);
+        if report {
+            self.count_frame(start, gap, waited, [Duration::ZERO, Duration::ZERO, Duration::ZERO, start.elapsed().saturating_sub(waited)]);
+        }
+    }
+
+    fn count_frame(&mut self, start: Instant, gap: f32, waited: Duration, parts: [Duration; 4]) {
         let s = &mut self.stats;
         s.since.get_or_insert(start);
         s.frames += 1;
         let work = start.elapsed().saturating_sub(waited);
         s.work += work;
         s.each.push([work.as_secs_f32() * 1000.0, gap * 1000.0]);
-        for (part, spent) in s.parts.iter_mut().zip([polled - start, simulated - polled, built - simulated, built.elapsed().saturating_sub(waited)]) {
+        for (part, spent) in s.parts.iter_mut().zip(parts) {
             *part += spent;
         }
         if !self.script.iter().any(|s| s.starts_with("stats:")) && self.stats.since.is_some_and(|s| start - s >= Duration::from_secs(1)) {
@@ -5319,6 +5363,9 @@ impl ApplicationHandler<UserEvent> for App {
             script: std::mem::take(&mut self.args.script),
             hold: 0,
             last_frame: now,
+            last_drawn: now,
+            born: now,
+            stale: true,
             due: now,
             last_input: now,
             trim_at: Some(now + TRIM_SETTLED),
@@ -5429,6 +5476,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, el: &ActiveEventLoop, e: UserEvent) {
         let Some(s) = &mut self.state else { return };
+        s.stale = true;
         match e {
             UserEvent::Lines => s.pump(),
             UserEvent::Tray(TrayEvent::Quick) => s.open_quick(el),
@@ -5449,6 +5497,7 @@ impl ApplicationHandler<UserEvent> for App {
         if s.quick_event(id, &event) {
             return;
         }
+        s.stale |= !matches!(event, WindowEvent::RedrawRequested);
         s.access.process_event(&s.window, &event);
         if !matches!(event, WindowEvent::RedrawRequested | WindowEvent::Resized(_) | WindowEvent::Occluded(_)) {
             s.last_input = Instant::now();
@@ -5549,10 +5598,12 @@ impl ApplicationHandler<UserEvent> for App {
         let Some(s) = &mut self.state else { return };
         s.idle_update();
         if !s.calling.is_empty() {
+            s.stale = true;
             s.take_calls();
             s.advance();
         }
         if s.shell.team.wakes().is_some_and(|t| t <= Instant::now()) {
+            s.stale = true;
             s.advance_team();
         }
         let used = !s.calling.is_empty() || s.last_input.elapsed() < INPUT_ACTIVE || !s.script.is_empty() || s.hold > 0 || s.dropping;
@@ -5583,15 +5634,8 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         let now = Instant::now();
-        let close = s.scene.camera.home_ratio() < CLOSE_UP && !s.scene.reduced;
-        let active = used || close;
-        let next = match (s.shell.config.frame_cap(), active, (s.scene.animating() && !s.shell.covers_scene()) || s.ui.counting() || s.ui.breathing || s.ui.unsettled) {
-            (Some(_), ..) => s.due,
-            (None, true, _) => s.last_frame + s.display_frame,
-            (None, false, true) => s.last_frame + if s.focused && s.scene.strands.len() < CROWD { ANIMATED_FRAME.max(s.display_frame) } else { BACKGROUND_ANIMATED },
-            (None, false, false) if s.renderer.calm() => s.last_frame + CALM_FRAME,
-            (None, false, false) => s.last_frame + if s.focused { AMBIENT_FRAME } else { BACKGROUND_AMBIENT },
-        };
+        let (build, again) = s.pace();
+        let next = again.map_or(build, |t| t.min(build));
         if next <= now {
             s.window.request_redraw();
             el.set_control_flow(if s.calling.is_empty() { ControlFlow::Wait } else { ControlFlow::WaitUntil(now + CALLS_WAIT) });

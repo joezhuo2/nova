@@ -147,12 +147,19 @@ impl Ui {
         part(GROUND, PAPER, self.light)
     }
 
+    pub(super) fn lighten_quads(&mut self) {
+        let t = self.light;
+        if t > 0.0 {
+            self.quads.iter_mut().for_each(|q| q.lighten(t));
+        }
+    }
+
     pub fn lighten(&mut self) {
         let t = self.light;
         if t <= 0.0 {
             return;
         }
-        self.quads.iter_mut().for_each(|q| q.lighten(t));
+        self.lighten_quads();
         let mut last = ([0; 4], [0; 4]);
         for item in &mut self.texts {
             if item.color != last.0 {

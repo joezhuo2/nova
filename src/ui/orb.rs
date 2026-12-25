@@ -22,11 +22,13 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+use super::anim::Beat;
 use super::{Font, Rect, Ui};
 
 pub const ORB: &str = "\u{E000}";
 const BASE: f32 = 32.0;
-const SPEED: f32 = 2.7776;
+pub(super) const SPEED: f64 = 2.7776;
+pub(super) const LOOP: f64 = std::f64::consts::TAU * 10.0;
 const GHOSTS: usize = 15;
 const SEGS: usize = 27;
 const LANES: usize = 9;
@@ -36,7 +38,7 @@ const R_MIN: f32 = 0.3;
 const TILT: f32 = 0.3;
 const RIBBON_TILT: f32 = 0.55;
 
-struct Dot {
+pub(super) struct Dot {
     x: f32,
     y: f32,
     z: f32,
@@ -113,16 +115,27 @@ impl Ui {
     }
 
     pub fn orb_at(&mut self, at: Rect, size: f32, moving: bool) {
-        let t = if self.reduced || !moving { 0.6 } else { self.time * SPEED };
+        if self.reduced || !moving {
+            return self.ribbon(at, size, 0.6);
+        }
+        self.pulse(Beat::Orb(at, size));
+    }
+
+    pub(super) fn ribbon(&mut self, at: Rect, size: f32, t: f32) {
         let k = size / BASE;
         let (cx, cy) = (at.x + at.w * 0.5, at.y + at.h * 0.5);
-        for d in frame(t) {
+        if self.ribbon.0 != t {
+            self.ribbon = (t, frame(t));
+        }
+        let dots = std::mem::take(&mut self.ribbon.1);
+        for d in &dots {
             let r = d.r.max(R_MIN) * k;
             let g = 1.0 - d.white.clamp(0.0, 1.0);
             let x = cx + (d.x - BASE / 2.0) * k;
             let y = cy + (d.y - BASE / 2.0) * k;
             self.fill(Rect::new(x - r, y - r, r * 2.0, r * 2.0), r * 2.0, [g, g, g, d.a]);
         }
+        self.ribbon.1 = dots;
     }
 }
 

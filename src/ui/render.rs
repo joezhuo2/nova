@@ -1,7 +1,8 @@
 use super::{Quad, THUMB, THUMB_SLOTS, Ui};
-use crate::scene::render::pipeline;
+use crate::scene::render::{REPAINT, pipeline};
 use glam::Vec2;
 use glyphon::{Cache, Resolution, TextAtlas, TextRenderer, Viewport};
+use std::time::Instant;
 
 const QUADS: usize = 1024;
 
@@ -31,6 +32,8 @@ pub struct UiRenderer {
     viewport: Viewport,
     atlas: TextAtlas,
     text: TextRenderer,
+    swept: TextRenderer,
+    words: Option<(u64, Instant)>,
 }
 
 impl UiRenderer {
@@ -48,7 +51,7 @@ impl UiRenderer {
         };
         let cache = Cache::new(device);
         let mut atlas = TextAtlas::new(device, queue, &cache, format);
-        let text = TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None);
+        let [text, swept] = std::array::from_fn(|_| TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None));
         UiRenderer {
             pipe,
             globals: buffer("ui globals", 32, wgpu::BufferUsages::UNIFORM),
@@ -79,6 +82,8 @@ impl UiRenderer {
             viewport: Viewport::new(device, &cache),
             atlas,
             text,
+            swept,
+            words: None,
         }
     }
 
@@ -107,7 +112,7 @@ impl UiRenderer {
         self.backdrop = Some((backdrop.clone(), sharp.clone()));
     }
 
-    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ui: &mut Ui, size: Vec2) {
+    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ui: &mut Ui, size: Vec2, words: u64) {
         ui.lighten();
         let (w, h) = (size.x as u32, size.y as u32);
         self.snap = self.snap.take().filter(|s| ui.wipe.is_some() && (s.0.width(), s.0.height()) == (w, h));
@@ -157,8 +162,29 @@ impl UiRenderer {
             queue.write_buffer(&self.quads, 0, bytemuck::cast_slice(quads));
         }
         self.viewport.update(queue, Resolution { width: size.x as u32, height: size.y as u32 });
-        let (fonts, swash, areas) = ui.text_areas();
-        if let Err(e) = self.text.prepare(device, queue, fonts, &mut self.atlas, &self.viewport, areas, swash) {
+        if self.words.is_none_or(|w| w.0 != words || w.1.elapsed() >= REPAINT) {
+            self.atlas.trim();
+            let (fonts, swash, areas) = ui.text_areas(false);
+            let done = self.text.prepare(device, queue, fonts, &mut self.atlas, &self.viewport, areas, swash);
+            self.words = done.is_ok().then(|| (words, Instant::now()));
+            if let Err(e) = done {
+                eprintln!("text prepare failed: {e}");
+            }
+        }
+        self.sweep(device, queue, ui);
+    }
+
+    pub fn replay(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ui: &mut Ui) {
+        let at = ui.replay();
+        if !at.is_empty() {
+            queue.write_buffer(&self.quads, (at.start * size_of::<Quad>()) as u64, bytemuck::cast_slice(&ui.quads[at]));
+        }
+        self.sweep(device, queue, ui);
+    }
+
+    fn sweep(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ui: &mut Ui) {
+        let (fonts, swash, areas) = ui.text_areas(true);
+        if let Err(e) = self.swept.prepare(device, queue, fonts, &mut self.atlas, &self.viewport, areas, swash) {
             eprintln!("text prepare failed: {e}");
         }
     }
@@ -183,15 +209,16 @@ impl UiRenderer {
                 pass.draw(0..6, at..self.count);
             }
         }
-        if let Err(e) = self.text.render(&self.atlas, &self.viewport, pass) {
-            eprintln!("text render failed: {e}");
+        for text in [&self.text, &self.swept] {
+            if let Err(e) = text.render(&self.atlas, &self.viewport, pass) {
+                eprintln!("text render failed: {e}");
+            }
         }
         if let Some((_, bind)) = self.snap.as_ref().filter(|_| self.wipe) {
             pass.set_pipeline(&self.pipe);
             pass.set_bind_group(0, bind, &[]);
             pass.draw(0..6, self.count..self.count + 1);
         }
-        self.atlas.trim();
     }
 
     pub fn snapshot(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat, (width, height): (u32, u32)) -> Option<wgpu::TextureView> {
