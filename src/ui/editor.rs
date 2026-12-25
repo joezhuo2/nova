@@ -95,7 +95,8 @@ pub struct FileView {
     pub locked: bool,
     cells: Option<String>,
     scroll: super::Scroll,
-    pub rewrite: Option<fn(&str, &str) -> String>,
+    pub rewrite: Option<fn(&Path, &str, &str) -> Result<String, String>>,
+    dress: Option<Dress>,
     md: bool,
     pub source: bool,
     pub at: Option<u32>,
@@ -103,6 +104,8 @@ pub struct FileView {
     preview: Option<String>,
     pill: super::anim::Rubber,
 }
+
+type Dress = Box<dyn Fn(&str) -> String>;
 
 fn rendered(text: &str) -> String {
     match text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---\n")) {
@@ -115,7 +118,7 @@ impl FileView {
     pub fn open(ui: &mut Ui, input: usize, key: String, path: PathBuf) -> Self {
         let far = crate::remote::local(&path).is_none();
         let md = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
-        let mut f = FileView { key, path, input, body: Body::Loading, stamp: None, seen: ui.time, edited: false, newer: false, asking: false, focus: false, fresh: true, loading: None, far, saving: None, locked: false, cells: None, scroll: super::Scroll::default(), rewrite: None, md, source: !md, at: None, mark: None, preview: None, pill: super::anim::Rubber::new(0.0) };
+        let mut f = FileView { key, path, input, body: Body::Loading, stamp: None, seen: ui.time, edited: false, newer: false, asking: false, focus: false, fresh: true, loading: None, far, saving: None, locked: false, cells: None, scroll: super::Scroll::default(), rewrite: None, dress: None, md, source: !md, at: None, mark: None, preview: None, pill: super::anim::Rubber::new(0.0) };
         f.load(true);
         f
     }
@@ -162,22 +165,31 @@ impl FileView {
         }
     }
 
+    pub fn dress(&mut self, with: Option<Dress>) {
+        (self.dress, self.preview) = (with, None);
+    }
+
     pub fn name(&self) -> String {
         self.path.file_name().map_or(self.path.display().to_string(), |n| n.to_string_lossy().into_owned())
     }
 
     pub fn save(&mut self, ui: &mut Ui, over: bool) -> Option<Event> {
         let Body::Text { crlf, bom, .. } = self.body else { return None };
+        if let (Some(rewrite), false, Body::Text { text: old, .. }) = (self.rewrite, self.far, &self.body) {
+            let text = match rewrite(&self.path, old, &ui.inputs[self.input].text()) {
+                Ok(text) => text,
+                Err(e) => return Some(Event::Notice(false, e)),
+            };
+            ui.inputs[self.input].set_file(&text, "md", true);
+            (self.body, self.stamp, self.edited, self.newer, self.asking, self.preview) = (Body::Text { text, crlf: false, bom: false }, stamp(&self.path), false, false, false, None);
+            return Some(Event::Notice(true, format!("Saved {}", self.name())));
+        }
         if !self.far && !over && stamp(&self.path) != self.stamp {
             (self.asking, self.newer) = (true, true);
             return None;
         }
-        let mut text = ui.inputs[self.input].text();
+        let text = ui.inputs[self.input].text();
         self.preview = None;
-        if let (Some(rewrite), Body::Text { text: old, .. }) = (self.rewrite, &self.body) {
-            text = rewrite(old, &text);
-            ui.inputs[self.input].set_file(&text, "md", true);
-        }
         if self.far {
             let (tx, rx) = std::sync::mpsc::channel();
             let (path, known, bytes) = (self.path.clone(), self.stamp, encode(&text, crlf, bom));
@@ -326,7 +338,8 @@ impl FileView {
             (self.source, self.preview) = (true, None);
         }
         if self.md && !self.source && self.preview.is_none() {
-            self.preview = Some(rendered(&ui.inputs[self.input].text()));
+            let text = ui.inputs[self.input].text();
+            self.preview = Some(rendered(&self.dress.as_ref().map_or(text.clone(), |d| d(&text))));
         }
         if let Some((cells, what)) = self.cells.as_ref().map(|c| (c, "notebook cells")).or(self.preview.as_ref().map(|p| (p, "preview"))) {
             let (inset, wrap) = (ui.px(8.0), body.w - ui.px(16.0));

@@ -349,6 +349,7 @@ struct Session<F, W> {
     squeezing: bool,
     windows: super::limits::Limits,
     limited: bool,
+    heard: crate::context::Heard,
 }
 
 const LIMIT_SAID: [&str; 4] = ["usage limit", "exhausted your", "quota exceeded", "quota exhausted"];
@@ -412,6 +413,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             squeezing: false,
             windows: Vec::new(),
             limited: false,
+            heard: Default::default(),
         }
     }
 
@@ -595,13 +597,23 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         let mut prompt = vec![json!({"type": "text", "text": content.as_str().or(content[0]["text"].as_str()).unwrap_or_default()})];
         let images = content.as_array().into_iter().flatten().filter(|b| self.images && b["type"] == "image");
         prompt.extend(images.map(|b| json!({"type": "image", "mimeType": b["source"]["media_type"], "data": b["source"]["data"]})));
+        let images = prompt.len() - 1;
         let told = self.told();
         if self.turns == 0 && self.p.id != "codex" && self.p.id != MAKER.id && !told.is_empty() {
             prompt.insert(0, json!({"type": "text", "text": told}));
         }
+        if let Some(known) = self.recall(content.as_str().or(content[0]["text"].as_str()).unwrap_or_default()) {
+            prompt.insert(prompt.len() - images, json!({"type": "text", "text": known}));
+        }
         (self.busy, self.turn, self.turns) = (true, Instant::now(), self.turns + 1);
         self.init();
         self.call("prompt", "session/prompt", json!({"sessionId": self.sid, "prompt": prompt}));
+    }
+
+    fn recall(&mut self, asked: &str) -> Option<String> {
+        let dir = crate::calls::memory(&self.mcp).filter(|_| self.p.id != MAKER.id)?;
+        let limit = if self.early > 0 { self.size * u64::from(self.early) / 100 } else { self.size };
+        crate::context::before_prompt(&dir, &mut self.heard, asked, (self.used, limit), crate::context::now())
     }
 
     fn squeeze(&mut self) -> bool {
@@ -749,6 +761,9 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
             ("compact", _) => {
                 (self.busy, self.squeezing) = (false, false);
                 let failed = error.or((r["success"] == false).then(|| r["error"].as_str().unwrap_or("no reason given")));
+                if failed.is_none() {
+                    self.heard.compacted();
+                }
                 self.line(match failed {
                     Some(e) => json!({"type": "system", "subtype": "status", "status": null, "compact_result": "failed", "compact_error": e}),
                     None => json!({"type": "system", "subtype": "compact_boundary", "compact_metadata": {"trigger": "auto", "pre_tokens": self.used}}),
@@ -777,10 +792,13 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
         }
         if u["rawInput"].is_object() {
             t.input = u["rawInput"].clone();
+            self.heard.wrote(&t.input);
+            self.heard.wrote(&t.input["arguments"]);
         }
         if let Some(path) = u["locations"][0]["path"].as_str().filter(|_| matches!(t.name, "Read" | "Edit" | "Delete") && t.input["file_path"].is_null()) {
             t.input["file_path"] = path.into();
         }
+        self.heard.touched(t.input["file_path"].as_str().unwrap_or_default());
         let status = u["status"].as_str().unwrap_or("pending");
         let done = matches!(status, "completed" | "failed");
         if status == "pending" || (t.said && !done) {
@@ -1061,6 +1079,28 @@ mod tests {
         let said: Vec<(&str, bool)> = a.messages.iter().map(|m| (m.text.as_str(), m.thinking)).collect();
         assert_eq!(said, [("hm", true), ("done", false)]);
         assert_eq!(a.steps.iter().map(|s| (s.tool.as_str(), s.arg.as_str())).collect::<Vec<_>>(), [("Bash", "echo pong")]);
+    }
+
+    #[test]
+    fn a_message_carries_the_shared_memory_as_its_own_block_after_the_users_words() {
+        let dir = std::env::temp_dir().join(format!("nova-acp-memory-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        crate::context::add(&dir, "failed", "Port 80 is taken", "high", "m", 1).unwrap();
+        for model in ["kiro:x", "codex:x"] {
+            let (p, bare) = provider(model).unwrap();
+            let lines = Mutex::new(Vec::new());
+            let mut s = Session::new(p, "chat", Vec::new(), |_: &str, l: Option<Value>| lines.lock().unwrap().extend(l), Path::new("C:/work"), bare, "manual", None);
+            s.mcp = json!([{"name": crate::calls::NAME, "env": [{"name": crate::context::ENV, "value": dir.display().to_string()}]}]);
+            (s.ready, s.sid) = (true, "S".into());
+            s.nova(&json!({"type": "user", "message": {"content": [{"type": "text", "text": "open the port"}]}}));
+            let out: Vec<Value> = String::from_utf8_lossy(&s.out).lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+            let sent = out.iter().find_map(|m| m["params"]["prompt"].as_array().or(m["params"]["input"].as_array())).unwrap();
+            let said: Vec<&str> = sent.iter().filter_map(|b| b["text"].as_str()).collect();
+            let at = said.iter().position(|t| *t == "open the port").unwrap();
+            assert!(said[at + 1].contains("failed#1") && crate::context::typed(said[at + 1]).is_empty(), "{model}: {said:?}");
+            assert!(!lines.lock().unwrap().iter().any(|l| l.to_string().contains("failed#1")), "the chat never shows it");
+        }
+        _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
