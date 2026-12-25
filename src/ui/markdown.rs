@@ -24,6 +24,7 @@ const IMAGE_HEIGHT: f32 = 360.0;
 const SLOT: &str = "\u{FFFC}";
 const LINK: usize = usize::MAX;
 const STRIKE: usize = LINK - 1;
+const BOTH: usize = LINK - 2;
 const ELLIPSIS: &str = "…";
 const SUPER: (&str, &str) = ("0123456789+-=()nixyabcdefghjklmoprstuvwzT", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱˣʸᵃᵇᶜᵈᵉᶠᵍʰʲᵏˡᵐᵒᵖʳˢᵗᵘᵛʷᶻᵀ");
 const SUB: (&str, &str) = ("0123456789+-=()aehijklmnoprstuvx", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ");
@@ -76,7 +77,7 @@ impl Style {
     fn attrs(self, size: f32) -> Attrs<'static> {
         let mut a = attrs(if self.code { Font::Mono } else { Font::Text });
         if self.link > 0 {
-            a = a.metadata(LINK);
+            a = a.metadata(if self.strike { BOTH } else { LINK });
         } else if self.strike {
             a = a.metadata(STRIKE);
         }
@@ -400,6 +401,7 @@ pub fn parse_links(src: &str) -> (Vec<Piece>, Vec<String>) {
                 Tag::Image { dest_url, .. } if b.table.is_none() => image = Some((dest_url.to_string(), String::new())),
                 Tag::Strong => style.bold = true,
                 Tag::Emphasis => style.italic = true,
+                Tag::Strikethrough if b.table.is_some() => b.push("~~", style),
                 Tag::Strikethrough => style.strike = true,
                 Tag::BlockQuote(_) => (quotes, style.italic) = (quotes + 1, true),
                 Tag::Paragraph if quotes > 0 && (listed < quotes || b.runs.is_empty() || b.pending > 0) => b.push("▎ ", style),
@@ -450,6 +452,7 @@ pub fn parse_links(src: &str) -> (Vec<Piece>, Vec<String>) {
                 }
                 TagEnd::Strong => style.bold = style.level > 0,
                 TagEnd::Emphasis => style.italic = quotes > 0,
+                TagEnd::Strikethrough if b.table.is_some() => b.push("~~", style),
                 TagEnd::Strikethrough => style.strike = false,
                 TagEnd::BlockQuote(_) => {
                     quotes -= 1;
@@ -668,11 +671,12 @@ impl Ui {
     }
 
     fn underline(&mut self, key: TextKey, pos: Vec2, clip: Rect, mark: usize, tone: [f32; 4]) {
+        let marked = |m: usize| m == mark || m == BOTH;
         let (drop, thick) = (self.px(2.0), self.px(1.0).max(1.0));
         let lines: Vec<Rect> = self.cache[&key]
             .buffer
             .layout_runs()
-            .flat_map(|r| r.glyphs.chunk_by(|a, b| (a.metadata == mark) == (b.metadata == mark)).filter(|g| g[0].metadata == mark).map(move |g| (g, r.line_y)))
+            .flat_map(|r| r.glyphs.chunk_by(|a, b| marked(a.metadata) == marked(b.metadata)).filter(|g| marked(g[0].metadata)).map(move |g| (g, r.line_y)))
             .map(|(g, base)| {
                 let last = &g[g.len() - 1];
                 let drop = if mark == STRIKE { -0.3 * last.font_size } else { drop };
@@ -811,7 +815,7 @@ impl Ui {
                             self.underline(key, Vec2::new(pos.x, y), clip, STRIKE, ink(color));
                             let real = privacy::on().then(|| runs.iter().map(|r| r.0.as_str()).collect::<String>());
                             self.select(key, extent, Vec2::new(pos.x, y), color, clip, real.as_deref());
-                            let slots: Vec<(usize, f32, f32)> = self.cache[&key].buffer.layout_runs().flat_map(|r| r.glyphs.iter().filter(|g| (1..STRIKE).contains(&g.metadata)).map(move |g| (g.metadata - 1, g.x, r.line_y))).collect();
+                            let slots: Vec<(usize, f32, f32)> = self.cache[&key].buffer.layout_runs().flat_map(|r| r.glyphs.iter().filter(|g| (1..BOTH).contains(&g.metadata)).map(move |g| (g.metadata - 1, g.x, r.line_y))).collect();
                             for (n, x, base) in slots {
                                 let tex = maths[n];
                                 let at = Rect::new((pos.x + x - tex.meta[1]).round(), (y + base - tex.meta[0]).round(), tex.w as f32, tex.h as f32);
