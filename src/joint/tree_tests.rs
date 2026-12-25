@@ -29,9 +29,9 @@ fn commit(dir: &Path, file: &str, text: &str) -> String {
 fn repo() -> (Scratch, PathBuf) {
     let base = std::env::temp_dir().join(format!("nova-joint-{}", crate::agents::driver::uuid()));
     std::fs::create_dir_all(base.join("repo")).unwrap();
-    let base = Scratch(crate::config::home_of(&base));
-    let root = base.0.join("repo");
-    git(&root, &["init", "-q", "-b", "main"]);
+    git(&base.join("repo"), &["init", "-q", "-b", "main"]);
+    let root: PathBuf = Path::new(&git(&base.join("repo"), &["rev-parse", "--show-toplevel"])).components().collect();
+    let base = Scratch(root.parent().unwrap().into());
     for (k, v) in [("user.name", "Test"), ("user.email", "test@localhost"), ("commit.gpgSign", "false"), ("core.autocrlf", "false")] {
         git(&root, &["config", k, v]);
     }
@@ -187,6 +187,6 @@ fn an_overlap_is_found_in_the_function_both_changed() {
 #[test]
 fn a_test_command_that_never_ends_is_stopped() {
     let dir = std::env::temp_dir();
-    let (ok, said) = shell(&dir, if cfg!(windows) { "ping -n 60 127.0.0.1" } else { "sleep 60" }, Duration::from_millis(400));
-    assert!(!ok && said.contains("Nova stopped it"));
+    let (ok, said) = shell(&dir, if cfg!(windows) { "waitfor /t 60 NovaNeverSent" } else { "sleep 60" }, Duration::from_millis(400));
+    assert!(!ok && said.contains("Nova stopped it"), "{said}");
 }
