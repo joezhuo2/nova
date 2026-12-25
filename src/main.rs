@@ -33,6 +33,7 @@ mod sites;
 mod memory;
 mod instructions;
 mod issue;
+mod joint;
 mod goal;
 mod local;
 mod make;
@@ -1308,6 +1309,7 @@ impl State {
                 a.dirs.clone_from(d);
             }
         }
+        self.joint_tend();
         self.pilot();
         self.advance();
         self.refresh_usage();
@@ -1391,9 +1393,13 @@ impl State {
     fn pilot(&mut self) {
         let store = &self.store;
         let live: Vec<(String, PathBuf, bool, String)> = self.drivers.iter().filter_map(|d| store.get(&d.id)).filter(|a| a.parent.is_none() && agents::acp::provider(&a.model).is_none()).map(|a| (a.id.clone(), a.folder.clone(), !a.busy() && a.pending_permission.is_none() && !self.shell.config.paused(&a.id), a.model.clone())).collect();
-        let s = &mut self.shell;
-        for d in s.pilot.tick(&live, &mut s.repos, &s.config) {
+        let gates = self.gates();
+        self.tell_passed();
+        let (store, s) = (&self.store, &mut self.shell);
+        let waits = |id: &str, head: &str| store.get(id).and_then(|a| gates.iter().map(|g| g.waits(&a.home, head)).collect::<Option<Vec<_>>>()).map(|w| w.concat());
+        for d in s.pilot.tick(&live, &mut s.repos, &s.config, &waits) {
             match d {
+                pr::Do::Ask(id, n, sha, open) => self.ask_merge(&id, n, &sha, &open),
                 pr::Do::Send(id, text, act) if self.drivers.iter().any(|d| d.id == id) => self.work(&id, &text, act),
                 pr::Do::Send(..) => {}
                 pr::Do::Say(id, text) => self.store.apply(&id, AgentEvent::Text(Message { user: false, text, thinking: false, id: None, ..Default::default() })),
@@ -1431,6 +1437,7 @@ impl State {
             }
         }
         goals_fired(&self.shell.goals, &mut fired);
+        self.joint_turns(&fired);
         let told = self.report(&fired);
         let news: HashMap<String, (toast::Kind, [String; 2])> = fired.iter().filter_map(|(id, _)| self.shell.goals.get_mut(id)?.news().map(|(kind, what, why)| (id.clone(), (kind, [what.into(), toast::clean(why, 2, 180)])))).collect();
         let (c, now) = (&self.shell.config, SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
@@ -1514,6 +1521,7 @@ impl State {
         for (caller, list, unchecked) in due {
             _ = self.send_own(&caller, &calls::reports(&list, &unchecked), true);
         }
+        self.joint_notes();
     }
 
     fn free(&self, id: &str) -> bool {
@@ -1537,6 +1545,7 @@ impl State {
             s.from.get_or_insert_with(|| from.into());
         }
         self.hear(from);
+        self.shell.joint.follow(from, to);
         self.store.house(from, to);
         if let Some(caller) = self.store.called.get(from).cloned() {
             self.store.called.insert(to.into(), caller);
@@ -1575,6 +1584,9 @@ impl State {
             self.reports.retain(|r| r.chat != id);
             self.owed.remove(id);
             self.drivers.retain(|d| d.id != id);
+            if let Some(a) = self.store.get(id) {
+                self.shell.joint.remember(id, &a.folder);
+            }
         }
     }
 
@@ -2591,6 +2603,8 @@ impl State {
                 return None;
             }
         };
+        let own = c.worktree && !self.demo && !make::is(&c.model) && agents::acp::provider(&c.model).is_some();
+        let folder = own.then(|| joint::tree::plan(&folder, &agents::named(prompt))).flatten().unwrap_or(folder);
         let home = config::home_of(&folder);
         let dirs = c.dirs_for(&home);
         let c = Config { add_dirs: dirs, ..c };
@@ -2788,6 +2802,7 @@ impl State {
                 self.hear(&chat);
                 self.store.get(&chat).map(calls::reply).ok_or_else(|| format!("Chat {chat} is gone from Nova"))
             }
+            t if joint::is(t) => return self.joint_call(c),
             t => Err(format!("{t} is not a Nova tool")),
         };
         _ = c.reply.send(said);
@@ -2810,6 +2825,7 @@ impl State {
         let given = |k: &str| args[k].as_str().map(str::trim).filter(|s| !s.is_empty());
         let rule = workflows::routed(&self.shell.config, workflows::Act::NewChat, &text).filter(|_| given("model").is_none()).cloned();
         let role = calls::handed(args)?;
+        let hard = given("difficulty").map(joint::difficulty).transpose()?;
         let checked = match given("check") {
             Some(id) if self.store.called.get(id).is_none_or(|by| by != caller) => return Err(format!("{id} is not a chat you started: use an id start_chat gave you")),
             Some(id) => Some(self.store.get(id).ok_or_else(|| format!("Chat {id} is gone from Nova"))?),
@@ -2854,11 +2870,12 @@ impl State {
             return Err(format!("{} is not a folder", folder.display()));
         }
         let worktree = if checked.is_some() { Some(false) } else { args["worktree"].as_bool() };
-        if worktree == Some(true) && (agents::acp::provider(&model).is_some() || !folder.join(".git").exists()) {
-            return Err("Only a Claude chat whose folder is the root of a git repository can run in a worktree".into());
+        if worktree == Some(true) && (make::is(&model) || !folder.join(".git").exists()) {
+            return Err("Only a chat whose folder is the root of a git repository can run in a worktree".into());
         }
         let about = checked.map(|t| calls::check_title(self.shell.config.project_of(&t.id).and_then(|p| p.threads.iter().find(|x| x.id == t.id)).map_or(&t.title, |x| &x.title)));
         let role = role.unwrap_or(if checked.is_some() { "review" } else { "" });
+        let advice = hard.and_then(|h| self.suggested(&c, h)).map_or(String::new(), |s| format!(" For a task like this Nova suggests {s}. It is only a suggestion; the chat stays on {model}."));
         let config = Config { folder: Some(folder.clone()), model: model.clone(), mode: mode.clone(), worktree: worktree.unwrap_or(c.worktree), role: role.into(), ..c };
         let id = match self.demo {
             true => self.pretend(config, &text),
@@ -2886,7 +2903,7 @@ impl State {
         self.scene.sync(&self.store);
         let ruled = rule.map_or(String::new(), |r| format!(" (picked by the workflow rule {})", r.name));
         let worn = roles::role(role).map_or(String::new(), |r| format!(" with the {} specialization", r.name));
-        let said = format!("Started chat {id} on {model}{working}{worn}{ruled} in {} with permission mode {mode}. Nova messages you when it finishes, fails or needs the user.", folder.display());
+        let said = format!("Started chat {id} on {model}{working}{worn}{ruled} in {} with permission mode {mode}. Nova messages you when it finishes, fails or needs the user.{advice}", self.store.get(&id).map_or(folder, |a| a.folder.clone()).display());
         Ok((id, said))
     }
 
@@ -2929,12 +2946,14 @@ impl State {
             (Some(a), _) => Some(format!("- {id}: {} ({})", a.title, a.status.label())),
             (None, t) => t.map(|t| format!("- {id}: {} (idle)", t.title)),
         }).collect();
+        let advice: Vec<String> = ["easy", "medium", "hard"].iter().enumerate().filter_map(|(i, d)| Some(format!("- {d}: {}", self.suggested(c, i as u8)?))).collect();
         let mode = calls::mode(None, &own.1, &c.mode).unwrap_or_default();
         let working = c.mode_on().map_or(config::NO_MODE, |i| config::WORK_MODES[i].1);
         format!(
-            "Models (default {}):\n{}\n\nAccounts, each for its own provider's models only:\n{}\n\nFolders:\n{}\n\nChats you started ({} open, at most {}):\n{}\n\nModes for work_mode (default {working}): fast, persistent, eco, feather, none\n\nA chat you start gets permission mode {mode} at most and cannot call other chats.",
+            "Models (default {}):\n{}\n\nSuggested by difficulty and what is left of each plan, never switched for you:\n{}\n\nAccounts, each for its own provider's models only:\n{}\n\nFolders:\n{}\n\nChats you started ({} open, at most {}):\n{}\n\nModes for work_mode (default {working}): fast, persistent, eco, feather, none\n\nA chat you start gets permission mode {mode} at most and cannot call other chats.",
             c.model,
             models.join("\n"),
+            if advice.is_empty() { "- none".into() } else { advice.join("\n") },
             accounts.join("\n"),
             folders.join("\n"),
             self.open_calls(caller),

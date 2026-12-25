@@ -114,6 +114,15 @@ As built in M6:
 - Keyboard: Alt+N and Alt+Shift+N cycle strands (the hover card follows the selection), Tab and Shift+Tab move the focus ring, Enter opens the selected strand or a new prompt, Escape clears the selection, F6 moves focus into the bottom bar (Left and Right walk the pickers, Enter or Space opens one, Escape or F6 leaves). Script steps `click:<label>` (press the access node whose label contains the text) and keys `F6`, `ArrowLeft`, `ArrowRight` exercise this.
 - Release build: `windows_subsystem = "windows"`, with the parent's console attached when Nova gets arguments; `claude` is started with `CREATE_NO_WINDOW`. `build.rs` embeds `assets/nova.ico` with `winresource`. `installer/nova.iss` (Inno Setup, per-user) and `.github/workflows/ci.yml` (pushes and pull requests: test, build, installer; on `main` it publishes a release when `Cargo.toml` names a version that has no tag yet, with that version's `CHANGELOG.md` section as the notes). `src/update.rs` reads the latest release with the system `curl.exe`, downloads the installer and runs it silently outside Nova's job object; the installer starts Nova again.
 
+## Coordinator tools
+
+- `joint.rs` holds the tools `join_threads`, `clean_up` and `allow_merge` (coordinators only) and `heavy` and `edit_files` (every chat with Nova's tools). `calls.rs` lists them, and `fn call` hands them to `joint_call`. Git work and the queue run on threads; results come back through `joint::Shared` and a wake of the event loop. A call that takes longer than 10 minutes answers "still runs" and the result follows as a message.
+- `joint/tree.rs` makes worktrees for providers other than Claude (`plan` picks the path, `grow` runs on the driver's thread before the CLI starts), joins threads, and checks and removes finished worktrees. Work counts as merged when its tip is an ancestor of main, when `git cherry` finds every commit or the whole branch as one patch, or when merging it would leave main's tree as it is. Removal checks again, renames the folder first (which fails while a program uses it), forgets the worktree, deletes the branch only at the checked commit, then deletes the folder without following links.
+- `joint/overlap.rs` compares two worktrees with `git diff -U0` from their merge base and matches the function names in the hunk headers, with git's own language patterns. A header that names a whole block, such as `impl`, counts only when the lines are close.
+- `joint/queue.rs` keeps the queue in `%APPDATA%/nova/joint/heavy.json` behind a file lock. Each window holds a lock on its own `.live` file, so a crashed window's places are dropped by the next one that looks. Only a window with a waiting chat looks again, every 2 seconds.
+- `%APPDATA%/nova/joint/told.json` remembers which warnings and passed commits were told, and the worktree of each resolved thread.
+- `pr.rs`: `gate` holds auto-merge back while `Gate::waits` names open threads for the branch and no OK for that commit was given.
+
 ## Frame pacing
 
 - Interaction or working agents: display refresh rate.
