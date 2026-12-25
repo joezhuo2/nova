@@ -6,7 +6,7 @@ use super::quote;
 use super::editor::{self, FileView};
 use super::inspect::{self, Tip};
 use super::{run_box, term_view};
-use super::{ACTION_FILL, CLOSE_HOVER, DIM, Font, HOVER, KEY_HOVER, Key, LINE, Menu, PALETTE, RED, Rect, SELECTED, Scroll, TEXT, Ui, veil, blend, ease, CONTENT_W, ROUND, ROUND_CARD, ROUND_TIP, ROW, ROW_HEAD, ROW_LIST, S12, S16, S24, S32, S4, S8};
+use super::{ACTION_FILL, CLOSE_HOVER, DIM, Font, HOVER, KEY_HOVER, Key, LINE, Menu, PALETTE, RED, Rect, SELECTED, Scroll, TEXT, Ui, veil, blend, ease, CONTENT_W, ROUND, ROUND_CARD, ROW, ROW_HEAD, ROW_LIST, S12, S16, S24, S32, S4, S8};
 use accesskit::Role;
 use crate::agents::diff::{self, Hunk};
 use crate::agents::git::{self, Cache, Ci, DiffSource, Files, Refs};
@@ -50,6 +50,8 @@ pub mod dashboard;
 pub mod projects;
 #[path = "role_menu.rs"]
 mod role_menu;
+#[path = "toasts.rs"]
+mod toasts;
 #[path = "context_card.rs"]
 mod context_card;
 #[path = "files_card.rs"]
@@ -195,8 +197,6 @@ const FEEDBACK: &str = "\u{ED15}";
 pub(super) const CROSS: &str = "\u{E711}";
 pub(super) const STOP_ICON: &str = "\u{E71A}";
 const RECHECK_SECS: f32 = 3.0;
-const NOTICE_SECS: f32 = 3.0;
-const NOTICE_FADE: f32 = 0.4;
 const NOTED: usize = 200;
 const PROMPTS: usize = 100;
 const DRAFT_SECS: f32 = 1.0;
@@ -737,6 +737,7 @@ pub struct Shell {
     ending: Vec<(usize, crate::voice::Dictation)>,
     talk: Option<Talk>,
     notice_at: (String, f32),
+    toasts: toasts::Toasts,
     usage_open: bool,
     choice: usize,
     span: f32,
@@ -2275,6 +2276,7 @@ impl Shell {
             ending: Vec::new(),
             talk: None,
             notice_at: (String::new(), 0.0),
+            toasts: toasts::Toasts::default(),
             usage_open: false,
             choice: 0,
             span: 0.0,
@@ -3198,17 +3200,17 @@ impl Shell {
         ui.input.keys.clear();
         let all = Rect::new(0.0, 0.0, ui.size.x, ui.size.y);
         ui.fill(all, 0.0, veil(super::SCRIM, 0.5));
-        let (w, h, pad) = (ui.px(640.0).min(ui.size.x - ui.px(24.0)), ui.px(392.0), ui.px(S24));
+        let (w, h, pad) = (ui.px(560.0).min(ui.size.x - ui.px(24.0)), ui.px(368.0), ui.px(S24));
         let card = Rect::new(((ui.size.x - w) * 0.5).round(), ((ui.size.y - h) * 0.5).round(), w, h);
         ui.popup(card, ui.px(ROUND_CARD), 1.0);
         ui.occlude(card);
         ui.hits.push(all);
-        ui.text("Choose a layout", Vec2::new(card.x + pad, card.y + ui.px(24.0)), ui.px(20.0), TEXT, Font::Title, None);
-        ui.text("Both have every feature. You can change this in Settings > Visual.", Vec2::new(card.x + pad, card.y + ui.px(58.0)), ui.px(13.0), DIM, Font::Text, Some(card));
+        ui.text("Choose a layout", Vec2::new(card.x + pad, card.y + ui.px(24.0)), ui.px(16.0), TEXT, Font::Title, None);
+        ui.text("You can change this in Settings > Visual.", Vec2::new(card.x + pad, card.y + ui.px(48.0)), ui.px(13.0), DIM, Font::Text, Some(card));
         let (gap, small) = (ui.px(16.0), ui.px(12.0));
         let tw = ((w - pad * 2.0 - gap) * 0.5).round();
         for (i, (_, name, about)) in LAYOUTS.into_iter().enumerate() {
-            let t = Rect::new(card.x + pad + (tw + gap) * i as f32, card.y + ui.px(96.0), tw, ui.px(168.0));
+            let t = Rect::new(card.x + pad + (tw + gap) * i as f32, card.y + ui.px(84.0), tw, ui.px(152.0));
             let reach = Rect { h: t.h + ui.px(56.0), ..t };
             if ui.clicked(reach) {
                 self.choice = i;
@@ -3250,27 +3252,23 @@ impl Shell {
             let on = self.choice == i;
             let edge = Rect::new(t.x - ui.px(3.0), t.y - ui.px(3.0), t.w + ui.px(6.0), t.h + ui.px(6.0));
             if on {
-                ui.outline(edge, ui.px(13.0), super::RING);
+                ui.outline(edge, ui.px(13.0), super::PICKED);
+                let r = Rect::new(t.x + t.w - ui.px(28.0), t.y + ui.px(8.0), ui.px(20.0), ui.px(20.0));
+                ui.fill(r, ui.px(10.0), ACTION_FILL);
+                let (tick, small) = (inspect::status_icon(crate::agents::Status::Done), ui.px(10.0));
+                let iw = ui.measure(tick, small, Font::Icon);
+                ui.text_in(tick, Rect { x: (r.x + (r.w - iw) * 0.5).round(), ..r }, small, TEXT, Font::Icon, None);
             } else if ui.hovered(reach) {
                 ui.outline(edge, ui.px(13.0), super::EDGE_HOVER);
             }
             let y = t.y + t.h + ui.px(12.0);
-            let named = ui.text(name, Vec2::new(t.x, y), ui.px(14.0), TEXT, Font::Text, None);
-            if i == 0 {
-                let chip = Rect::new(t.x + named + ui.px(8.0), y - ui.px(1.0), ui.measure("Recommended", ui.px(11.0), Font::Text) + ui.px(S16), ui.px(20.0));
-                ui.fill(chip, ui.px(10.0), super::KEY);
-                ui.text_in("Recommended", Rect { x: chip.x + ui.px(S8), ..chip }, ui.px(11.0), DIM, Font::Text, None);
-            }
+            ui.text(name, Vec2::new(t.x, y), ui.px(14.0), TEXT, Font::Text, None);
             ui.text(about, Vec2::new(t.x, y + ui.px(S24)), small, DIM, Font::Text, Some(card));
-            ui.describe(format!("layout:{}", LAYOUTS[i].0), Role::Button, format!("{name} layout{}: {about}{}", if i == 0 { ", recommended" } else { "" }, if on { ", selected" } else { "" }), reach);
+            ui.describe(format!("layout:{}", LAYOUTS[i].0), Role::Button, format!("{name} layout: {about}{}", if on { ", selected" } else { "" }), reach);
         }
         let label = format!("Continue with {}", LAYOUTS[self.choice].1);
-        let bw = ui.measure(&label, ui.px(13.0), Font::Text) + ui.px(S32);
-        let button = Rect::new(card.x + card.w - pad - bw, card.y + card.h - ui.px(S24) - ui.px(32.0), bw, ui.px(32.0));
-        ui.fill(button, ui.px(ROUND), ACTION_FILL);
-        done |= ui.button(button);
-        ui.text_in(&label, Rect { x: button.x + ui.px(S16), ..button }, ui.px(13.0), TEXT, Font::Text, None);
-        ui.text_in("Arrow keys choose, Enter continues", Rect { x: card.x + pad, ..button }, small, DIM, Font::Text, None);
+        let button = Rect::new(card.x + pad, card.y + card.h - pad - ui.px(ROW), card.w - pad * 2.0, ui.px(ROW));
+        done |= leave_card::wide_button(ui, button, "Continue", true);
         ui.describe("layout-continue", Role::Button, format!("{label}, Enter"), button);
         self.config.layout = LAYOUTS[self.choice].0.into();
         if done {
@@ -7406,93 +7404,6 @@ impl Shell {
         action
     }
 
-    fn notices(&mut self, ui: &mut Ui) -> Option<Action> {
-        let (size, lift) = (ui.px(13.0), self.field.map_or(ui.floor, |f| f.0.y));
-        if self.notice.as_ref().is_some_and(|n| *n != self.notice_at.0) {
-            self.notice_at = (self.notice.clone().unwrap_or_default(), ui.time);
-        }
-        let age = ui.time - self.notice_at.1;
-        let mut action = None;
-        if age > NOTICE_SECS + NOTICE_FADE {
-            (self.notice, self.notice_ok, self.notice_at.0, self.undo) = (None, false, String::new(), None);
-        }
-        if let Some(notice) = self.notice.clone() {
-            let fade = 1.0 - ((age - NOTICE_SECS) / NOTICE_FADE).clamp(0.0, 1.0);
-            let warn = [ULTRA_WARN, AUTO_ULTRA].contains(&notice.as_str());
-            let (icon, tone) = if warn { (MAX_WARNING, super::AMBER) } else if self.notice_ok { (inspect::status_icon(crate::agents::Status::Done), TEXT) } else { (CROSS, RED) };
-            let loading = self.notice_ok && notice.ends_with('…');
-            let iw = if loading { ui.px(22.0) } else { ui.measure(icon, size, Font::Icon) + ui.px(8.0) };
-            let undo = self.undo.as_ref().is_some_and(|u| u.0 == notice);
-            let uw = if undo { ui.measure("Undo", size, Font::Label) + ui.px(16.0) } else { 0.0 };
-            let (line, room) = ((size * LINE).round(), (self.span - uw - iw - ui.px(S32) * 2.0).max(1.0));
-            let wide = ui.measure(&notice, size, Font::Text);
-            let (w, h) = if wide > room { (room + iw, ui.wrapped_height(&notice, size, room).max(line)) } else { (wide + iw, line) };
-            let at = Rect::new(((self.span - w - uw) * 0.5).round(), lift - ui.px(28.0) - (h - line), w, h);
-            let a = |c: [u8; 4]| [c[0], c[1], c[2], (c[3] as f32 * fade) as u8];
-            if ui.flat > 0.0 {
-                let pill = Rect::new(at.x - ui.px(S12), at.y - ui.px(4.0), w + uw + ui.px(S24), at.h + ui.px(8.0));
-                ui.popup(pill, ui.px(ROUND_TIP), fade * ui.flat);
-                ui.occlude(pill);
-            }
-            if loading {
-                let solid = ui.alpha;
-                ui.alpha *= fade;
-                ui.row_orb(at, None);
-                ui.alpha = solid;
-            } else {
-                ui.text(icon, Vec2::new(at.x, at.y + ui.px(2.0)), size, a(tone), Font::Icon, None);
-            }
-            let (from, color) = (Vec2::new(at.x + iw, at.y), a(if self.notice_ok { TEXT } else { RED }));
-            if wide > room {
-                ui.wrapped(&notice, from, size, color, Font::Text, room, None);
-            } else {
-                ui.text(&notice, from, size, color, Font::Text, None);
-            }
-            ui.describe("notice", Role::Alert, notice.clone(), at);
-            if undo {
-                let r = Rect::new(at.x + w + ui.px(4.0), at.y - ui.px(2.0), uw, at.h + ui.px(4.0));
-                ui.hits.push(r);
-                ui.fill(r, ui.px(ROUND), veil(super::KEY, super::KEY[3] * fade));
-                let clicked = ui.button(r);
-                ui.text_in("Undo", Rect { x: r.x + ui.px(8.0), ..r }, size, a(TEXT), Font::Label, None);
-                ui.describe("undo", Role::Button, format!("Undo: {notice}, Ctrl+Z"), r);
-                ui.hint(r, "Undo (Ctrl+Z)");
-                if clicked {
-                    action = self.take_back(ui);
-                }
-            }
-        }
-        if let Some(offer) = self.resume_offer.clone() {
-            let row = (size * LINE).round();
-            let buttons = [("Resume", "resume-chats", "Enter"), ("Dismiss", "dismiss-resume", "Esc")];
-            let widths = buttons.map(|b| ui.measure(b.0, size, Font::Label) + ui.px(16.0));
-            let w = ui.measure(&offer, size, Font::Text);
-            let at = Rect::new(((self.span - w - widths.iter().sum::<f32>() - ui.px(4.0)) * 0.5).round(), lift - ui.px(28.0) - if self.notice.is_some() { row + ui.px(S12) } else { 0.0 }, w, row);
-            if ui.flat > 0.0 {
-                let pill = Rect::new(at.x - ui.px(S12), at.y - ui.px(4.0), w + widths.iter().sum::<f32>() + ui.px(S24 + S4), at.h + ui.px(8.0));
-                ui.popup(pill, ui.px(ROUND_TIP), ui.flat);
-                ui.occlude(pill);
-            }
-            ui.text(&offer, Vec2::new(at.x, at.y), size, TEXT, Font::Text, None);
-            ui.describe("resume-offer", Role::Alert, offer.clone(), at);
-            let mut x = at.x + w + ui.px(4.0);
-            for ((label, key, keys), bw) in buttons.into_iter().zip(widths) {
-                let r = Rect::new(x, at.y - ui.px(2.0), bw, at.h + ui.px(4.0));
-                ui.hits.push(r);
-                let clicked = ui.button(r);
-                ui.text_in(label, Rect { x: r.x + ui.px(8.0), ..r }, size, if key == "resume-chats" { TEXT } else { DIM }, Font::Label, None);
-                let tip = if key == "resume-chats" { format!("Start the interrupted chats again where they were ({keys})") } else { format!("Leave them stopped ({keys})") };
-                ui.describe(key, Role::Button, format!("{label}: {tip}"), r);
-                ui.hint(r, &tip);
-                if clicked {
-                    action = Some(Action::Interrupted(key == "resume-chats"));
-                }
-                x += bw;
-            }
-        }
-        action
-    }
-
     fn bar(&mut self, ui: &mut Ui, (usage, limits, names): (Option<Usage>, &BTreeMap<String, Limits>, &BTreeMap<String, String>), now: u64, (target, ran, mute): (Option<&Agent>, Option<(String, String)>, bool), signed_out: bool, tasks: usize, needs: &[(String, String)]) -> Option<Action> {
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(ROW_HEAD), ui.px(S8), ui.px(S4));
         let (sets, ends) = rolled_sets(ui, "ring", &self.config.providers, (usage, limits, names), now);
@@ -8034,7 +7945,7 @@ impl Shell {
         let ask = match card {
             _ if !fixes.is_empty() => handoff_ui::fix_spots(ui, &fixes, across).2,
             Some(q) => ask::height(ui, q, &self.asked, if shown && !solo { chat_w(goal, 1.0) } else { w - pad * 2.0 }, list) + ui.px(8.0),
-            None => agent.and_then(|a| a.pending_permission.as_ref()).map_or(ask, |p| inspect::ask_height(ui, p, ask)),
+            None => agent.and_then(|a| a.pending_permission.as_ref()).map_or(ask, |p| inspect::ask_height(ui, p) + ui.px(S8)),
         };
         let body = if p.card() { history } else { agent.map_or(0.0, |a| history + if a.pending_permission.is_some() || failed(a) { ask } else { 0.0 }) };
         let here = p.aim.clone().unwrap_or_default();
@@ -8214,8 +8125,21 @@ impl Shell {
             }
             let (working, orb) = (a.status == crate::agents::Status::Working, ui.px(18.0));
             let status_x = right - if working { orb } else { ui.measure(status, small, Font::Icon) };
-            let title = Rect { x, w: status_x - ui.px(S16) - x, ..row };
             let big = ui.px(14.0);
+            let mut left = x;
+            let mode = self.moded.get(&a.id).and_then(|m| crate::config::WORK_MODES.iter().find(|w| w.1 == m)).map(|m| (mode_icon(m.1), DIM, format!("{} mode is on for this chat", m.0)));
+            let role = role_menu::worn(self.role_of(&a.id)).map(|(icon, name)| (icon, role_menu::tone(&a.model), format!("This chat's specialization is {name}")));
+            for (key, worn) in [("mode", mode), ("role", role)] {
+                let room = (ui.px(S24) * bezier(EASE, ui.transition(&format!("head-{key}:{}", a.id), worn.is_some(), BASE))).round();
+                if let Some((icon, tone, tip)) = worn {
+                    let at = Rect { x: left, w: ui.px(S16), ..row };
+                    ui.text_in(icon, at, big, tone, Font::Icon, Some(Rect { w: room, ..at }));
+                    ui.hint(at, &tip);
+                    ui.describe(format!("head-{key}"), Role::Label, tip, at);
+                }
+                left += room;
+            }
+            let title = Rect { x: left, w: (status_x - ui.px(S16) - left).max(0.0), ..row };
             let full = &*privacy::chat(&a.id, a.title.lines().next().unwrap_or_default());
             let shown = ui.fit(full, big, Font::Title, if folded { title.w * 0.45 } else { title.w });
             ui.text_in(&shown, title, big, TEXT, Font::Title, Some(title));
@@ -8616,7 +8540,7 @@ impl Shell {
                     action = self.step(ui, p.input, q, &a.id, s, &typed).or(action);
                 }
             } else if let Some(ask_for) = &a.pending_permission {
-                let answer = inspect::permission(ui, ask_for, Rect::new(x, y, inner_w, ask), self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")], &mut self.always);
+                let answer = inspect::permission(ui, ask_for, Rect::new(x, y, inner_w, ask - ui.px(S8)), self.pressing(&a.id), [self.config.key("allow"), self.config.key("deny")], &mut self.always);
                 self.pressed = answer.map(|allow| (a.id.clone(), allow, 0.0)).or(self.pressed.take());
             } else if failed(a) {
                 let size = ui.px(13.0);
@@ -8664,9 +8588,7 @@ impl Shell {
                 ui.alpha *= (1.0 - p.expand_t * 2.0).max(0.0);
                 ui.orb_at(Rect::new(x - ui.px(2.0), row.y + ((full - orb) * 0.5).round(), orb, orb), orb, working);
                 let line = Rect { x: x + orb + ui.px(4.0), w: inner_w - orb - ui.px(4.0), h: full, ..row };
-                let shown = ui.fit(text, size, Font::Text, line.w);
-                ui.text_in(&shown, line, size, DIM, Font::Text, Some(row));
-                if shown != text {
+                if ui.thinking(&format!("now:{}", a.id), text, text, line, size, working, Some(row)) {
                     ui.hint(row, text);
                 }
                 ui.describe("now", Role::Label, format!("{}: {text}", if working { "Working on" } else { "Last step" }), row);
@@ -11523,7 +11445,7 @@ mod tests {
         shell.open_aimed(&mut ui, "a".into());
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
         let allow = ui.access.iter().find(|a| a.key == "allow").map(|a| a.rect).unwrap();
-        assert!(allow.w < 40.0 && !ui.quads.iter().any(|q| q.extra[0] == 1.0), "an icon button with no words, and no beam while it waits");
+        assert!(allow.w > 40.0 && !ui.quads.iter().any(|q| q.extra[0] == 1.0), "a button with its word, and no beam while it waits");
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(allow.x + allow.w * 0.5, allow.y + allow.h * 0.5)), true);
         assert!(frame_with(&mut ui, &mut shell, Vec::new(), &store, true).is_none(), "the press plays first");
         let answer = (0..30).find_map(|_| frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
@@ -11708,6 +11630,41 @@ mod tests {
         drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true));
         let at = ui.access.iter().find(|n| n.key == "notice").unwrap().rect;
         assert!(at.x >= 16.0 && at.x + at.w <= ui.size.x - 16.0 && at.h > 30.0, "a long one wraps inside the window");
+        assert!(at.x > ui.size.x * 0.5 && at.y < ui.size.y * 0.5, "at the top right");
+        ui.input.cursor = Some(Vec2::new(at.x + 4.0, at.y + 4.0));
+        (0..300).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        assert!(shell.notice.is_some(), "it stays under the pointer");
+        ui.input.cursor = None;
+        for said in ["one", "two", "three", "four"] {
+            (shell.notice_ok, shell.notice) = (true, Some(said.into()));
+            (0..20).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        }
+        let place = |ui: &Ui, key: &str| ui.access.iter().find(|n| n.key == key).map(|n| (n.label.clone(), n.rect.y));
+        let (front, behind) = (place(&ui, "notice").unwrap(), place(&ui, "notice:1").unwrap());
+        assert!(front.0 == "four" && behind.0 == "three" && place(&ui, "notice:3").is_none(), "three at most, the newest in front");
+        assert!(front.1 - behind.1 < 20.0, "the older ones peek out above it: {front:?} {behind:?}");
+        let at = ui.access.iter().find(|n| n.key == "notice").unwrap().rect;
+        ui.input.cursor = Some(Vec2::new(at.x + 4.0, at.y + 4.0));
+        (0..60).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        assert!(place(&ui, "notice").unwrap().1 - place(&ui, "notice:1").unwrap().1 > 40.0, "and fan out under the pointer");
+    }
+
+    #[test]
+    fn a_chat_header_shows_its_mode_and_specialization_before_the_title() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "m".into(), mode: "auto".into() });
+        shell.open_aimed(&mut ui, "a".into());
+        let head = |ui: &Ui, key: &str| ui.access.iter().find(|n| n.key == key).map(|n| (n.rect.x, n.label.clone()));
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert!(head(&ui, "head-mode").is_none() && head(&ui, "head-role").is_none());
+        shell.moded.insert("a".into(), "eco".into());
+        let id = crate::roles::ROLES[1].id;
+        shell.roled.insert("a".into(), (id.into(), String::new()));
+        (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
+        let (mode, role) = (head(&ui, "head-mode").unwrap(), head(&ui, "head-role").unwrap());
+        assert!(mode.0 < role.0 && mode.1.starts_with("Eco") && role.1.ends_with(crate::roles::ROLES[1].name));
     }
 
     #[test]
@@ -17349,7 +17306,7 @@ mod tests {
         let mut shell = Shell::new(&mut ui, Config { first_run: true, ..Config::default() });
         frame(&mut ui, &mut shell, Vec::new());
         let said = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone()).unwrap_or_default();
-        assert!(said(&ui, "layout:orbit").contains("recommended") && said(&ui, "layout:orbit").ends_with("selected") && !said(&ui, "layout:console").ends_with("selected"));
+        assert!(said(&ui, "layout:orbit").ends_with("selected") && !said(&ui, "layout:console").ends_with("selected"));
         frame(&mut ui, &mut shell, vec![Key::Text("/".into())]);
         assert!(!shell.prompt_open(), "nothing under the choice hears the keys");
         frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::ArrowRight)]);
@@ -17752,9 +17709,8 @@ mod tests {
         shell.ask_leave(&mut ui, true);
         assert!(shell.wants_keys());
         settle(&mut ui, &mut shell, &store);
-        assert!(label(&ui, "leave:title").unwrap().starts_with("6 agents are still running"));
-        assert_eq!(label(&ui, "leave:agent:4").as_deref(), Some("and 2 more"));
-        assert_eq!(label(&ui, "leave:yes").as_deref(), Some("Update anyway"));
+        assert!(label(&ui, "leave:title").unwrap().starts_with("Update Nova? Stops 6 agents"));
+        assert_eq!(label(&ui, "leave:yes").as_deref(), Some("Update"));
         assert!(frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true).is_none(), "Enter alone stops no agent");
         frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+K".into())], &store, true);
         assert!(label(&ui, "palette-search").is_none() && label(&ui, "leave:yes").is_some(), "hotkeys wait for the answer");
@@ -17770,7 +17726,7 @@ mod tests {
         shell.ask_leave(&mut ui, true);
         (0..6).for_each(|i| store.apply(&format!("a{i}"), AgentEvent::Status(Status::Waiting)));
         settle(&mut ui, &mut shell, &store);
-        assert_eq!(label(&ui, "leave:yes").as_deref(), Some("Update"), "the card follows agents that finish");
+        assert!(label(&ui, "leave:title").unwrap().contains("have finished"), "the card follows agents that finish");
     }
 
     #[test]

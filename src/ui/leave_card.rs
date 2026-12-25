@@ -1,15 +1,23 @@
 use super::*;
 
-const SHOWN: usize = 4;
-
 pub(super) struct Leave {
     update: bool,
     closing: bool,
 }
 
+pub(super) fn wide_button(ui: &mut Ui, r: Rect, label: &str, primary: bool) -> bool {
+    let size = ui.px(13.0);
+    ui.fill(r, ui.px(ROUND), if primary { ACTION_FILL } else { super::super::KEY });
+    let clicked = ui.button(r);
+    let w = ui.measure(label, size, Font::Text);
+    ui.text_in(label, Rect { x: (r.x + (r.w - w) * 0.5).round(), ..r }, size, TEXT, Font::Text, None);
+    clicked
+}
+
 impl Shell {
     pub fn ask_leave(&mut self, ui: &mut Ui, update: bool) {
         ui.ring = None;
+        ui.transition("leave", false, BASE);
         self.leave = Some(Leave { update, closing: false });
     }
 
@@ -24,50 +32,48 @@ impl Shell {
         let demo = self.repos.demo.is_some();
         let busy: Vec<&Agent> = v.store.agents.iter().filter(|a| a.busy() && a.parent.is_none() && (demo || (v.live)(&a.id))).collect();
         let verb = if leave.update { "Update" } else { "Quit" };
-        let title = ui.counted("leave", [busy.len() as f64], |[n]| match n as usize {
-            0 => "Your agents have finished".to_string(),
-            1 => "1 agent is still running".to_string(),
-            n => format!("{n} agents are still running"),
+        let title = format!("{verb} Nova?");
+        let about = ui.counted("leave", [busy.len() as f64], |[n]| {
+            let agents = if n as usize == 1 { "1 agent".to_string() } else { format!("{n} agents") };
+            match (n as usize, leave.update) {
+                (0, _) => "Your agents have finished.".to_string(),
+                (_, true) => format!("Stops {agents}, then opens again."),
+                (_, false) => format!("This stops {agents}."),
+            }
         });
-        let about = match (leave.update, busy.len()) {
-            (true, 0) => "Nova updates, then opens again.",
-            (true, 1) => "Updating stops it, then Nova opens again.",
-            (true, _) => "Updating stops them, then Nova opens again.",
-            (false, 0) => "Nothing is left to stop.",
-            (false, 1) => "Quitting Nova stops it.",
-            (false, _) => "Quitting Nova stops them.",
-        };
-        let yes = if busy.is_empty() { verb.to_string() } else { format!("{verb} anyway") };
-        let mut names: Vec<String> = busy.iter().take(SHOWN).map(|a| if a.title.is_empty() { "Untitled agent".into() } else { crate::privacy::agent(a).into_owned() }).collect();
-        if busy.len() > SHOWN {
-            names.push(ui.counted("leave:more", [(busy.len() - SHOWN) as f64], |[n]| format!("and {n} more")));
-        }
 
-        let (pad, size, row, gap) = (ui.px(S24), ui.px(13.0), ui.px(ROW_LIST), ui.px(S8));
-        let w = (ui.size.x - ui.px(24.0)).min(ui.px(400.0));
-        let list = if names.is_empty() { 0.0 } else { names.len() as f32 * row + gap * 2.0 };
-        let h = pad * 2.0 + ui.px(24.0) + ui.px(S24) + list + gap * 2.0 + ui.px(ROW);
-        let r = Rect::new(((ui.size.x - w) * 0.5).round(), ((ui.size.y - h) * 0.5 - (1.0 - e) * ui.px(8.0)).round(), w, h);
+        let (pad, size, gap) = (ui.px(S24), ui.px(13.0), ui.px(S8));
+        let (glow, line, high) = (ui.px(S32), ui.px(S24), ui.px(ROW));
+        let w = (ui.size.x - ui.px(S24)).min(ui.px(288.0));
+        let h = pad * 2.0 + glow + ui.px(S12) + line * 2.0 + ui.px(S24) + high * 2.0 + gap;
+        let r = Rect::new(((ui.size.x - w) * 0.5).round(), ((ui.size.y - h) * 0.5 + (1.0 - e) * ui.px(8.0)).round(), w, h);
         let alpha = ui.alpha;
-        ui.panel(r, ui.px(ROUND_CARD), e);
+        ui.fill(Rect::new(0.0, 0.0, ui.size.x, ui.size.y), 0.0, veil(super::super::SCRIM, 0.5 * e));
+        ui.popup(r, ui.px(ROUND_CARD), e);
         ui.occlude(r);
         ui.hits.push(Rect::new(0.0, 0.0, ui.size.x, ui.size.y));
         ui.alpha *= e;
         let first = ui.access.len();
-        let inner = Rect::new(r.x + pad, r.y + pad, r.w - pad * 2.0, ui.px(24.0));
-        ui.text_in(&title, inner, ui.px(16.0), TEXT, Font::Text, Some(r));
-        ui.describe("leave:title", Role::Label, format!("{title}. {about}"), inner);
-        ui.text_in(about, Rect { y: inner.y + inner.h, h: ui.px(22.0), ..inner }, size, DIM, Font::Text, Some(r));
-        let mut y = inner.y + inner.h + ui.px(S24) + gap;
-        for (i, name) in names.iter().enumerate() {
-            let line = Rect { y, h: row, ..inner };
-            ui.text_in(name, line, size, if i < SHOWN { TEXT } else { DIM }, Font::Text, Some(line));
-            ui.describe(format!("leave:agent:{i}"), Role::Label, name.clone(), line);
-            y += row;
+        let inner = Rect::new(r.x + pad, r.y + pad, r.w - pad * 2.0, line);
+        for step in (0..=12).rev() {
+            let d = ui.px(5.0 + step as f32);
+            let tint = if step == 0 { super::super::ORBIT_CORE } else { veil(super::super::ORBIT_GLOW, 0.03) };
+            ui.fill(Rect::new(r.x + r.w * 0.5 - d, inner.y + glow * 0.5 - d, d * 2.0, d * 2.0), d, tint);
         }
-        let bottom = r.y + r.h - pad - ui.px(ROW);
-        let (go, sure) = super::super::ask::button(ui, r.x + r.w - pad, bottom, &yes, true, "leave:yes");
-        let (_, not) = super::super::ask::button(ui, go.x - gap, bottom, "Not now", false, "leave:no");
+        let mut y = inner.y + glow + ui.px(S12);
+        for (text, size, tone, font) in [(&title, ui.px(16.0), TEXT, Font::Title), (&about, size, DIM, Font::Text)] {
+            let wide = ui.measure(text, size, font);
+            ui.text_in(text, Rect { x: (r.x + (r.w - wide) * 0.5).round(), y, ..inner }, size, tone, font, Some(r));
+            y += line;
+        }
+        ui.describe("leave:title", Role::Label, format!("{title} {about}"), Rect { y: inner.y + glow + ui.px(S12), h: line * 2.0, ..inner });
+        y += ui.px(S24);
+        let go = Rect { y, h: high, ..inner };
+        let sure = wide_button(ui, go, verb, true);
+        ui.describe("leave:yes", Role::Button, verb, go);
+        let stay = Rect { y: y + high + gap, ..go };
+        let not = wide_button(ui, stay, "Not now", false);
+        ui.describe("leave:no", Role::Button, "Not now", stay);
         ui.alpha = alpha;
         if live {
             ui.scope(first, true);

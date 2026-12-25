@@ -6,6 +6,15 @@ const ICONS: [&str; ROLES.len()] = ["\u{EB3C}", "\u{EBE8}", "\u{EC4A}", VIEW, SH
 const LEAD_TIP: &str = "Splits what you ask into threads and keeps you updated.";
 const NO_PROJECT: &str = "A coordinator works in a project: pick a project's folder on the bar, or add one in More > Code > Projects";
 
+pub(super) fn worn(id: &str) -> Option<(&'static str, &'static str)> {
+    ROLES.iter().position(|r| r.id == id).map(|i| (ICONS[i], ROLES[i].name))
+}
+
+pub(super) fn tone(model: &str) -> [u8; 4] {
+    let [_, red, green, blue] = model_rgb(model).to_be_bytes();
+    [red, green, blue, 255]
+}
+
 #[derive(Default)]
 pub(super) struct Wearer {
     chat: Option<(String, String)>,
@@ -83,8 +92,7 @@ impl Shell {
         let clicked = ui.round_button(r, round);
         let on = ROLES.iter().position(|x| x.id == self.role_on());
         let model = self.wearer.chat.as_ref().map_or_else(|| self.setting(Pick::Model, target), |c| c.1.clone());
-        let [_, red, green, blue] = model_rgb(&model).to_be_bytes();
-        let tone = if on.is_some() { [red, green, blue, 255] } else if self.roles_menu.is_some() { TEXT } else { DIM };
+        let tone = if on.is_some() { tone(&model) } else if self.roles_menu.is_some() { TEXT } else { DIM };
         ui.press_icon("bar:role", r, on.map_or(ROLE, |i| ICONS[i]), size, tone);
         let tip = match (&self.wearer.chat, on.map(|i| ROLES[i].name)) {
             (Some(_), Some(on)) => format!("This chat's specialization is {on}. A change applies from your next message"),

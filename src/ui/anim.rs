@@ -1,5 +1,5 @@
 use super::bar::{PIN, PINNED};
-use super::{DIM, Font, MOTE, OFF_EDGE, ON, ON_MARK, Rect, TEXT, Ui, veil, blend};
+use super::{DIM, FAINT, Font, MOTE, OFF_EDGE, ON, ON_MARK, Rect, TEXT, Ui, veil, blend};
 use glam::Vec2;
 
 pub const EASE: [f32; 4] = [0.2, 0.8, 0.2, 1.0];
@@ -44,6 +44,21 @@ impl Count {
         let whole = to.fract() == 0.0 && self.to.fract() == 0.0;
         *self = Count { from: self.at(), to, t: if secs > 0.0 { 0.0 } else { 1.0 }, secs, whole, changed: now, used: true };
     }
+}
+
+const SHIMMER: f32 = 2.0;
+const SHIMMER_CUTS: usize = 24;
+const SWAP: f32 = 0.15;
+const SWAP_GAP: f32 = 0.05;
+const SWAP_FAR: f32 = 8.0;
+const EASE_BOTH: [f32; 4] = [0.42, 0.0, 0.58, 1.0];
+
+pub(super) struct Swap {
+    state: String,
+    text: String,
+    old: String,
+    since: f32,
+    pub(super) used: bool,
 }
 
 pub struct Mote {
@@ -299,6 +314,50 @@ impl Ui {
 
     pub fn moving(&self, key: &str) -> bool {
         self.tweens.contains_key(key)
+    }
+
+    /// One line of what an agent is doing: a light sweeps over it while `moving`, and when `state`
+    /// changes the old line leaves upward as the new one comes from below. Returns whether it was cut.
+    pub fn thinking(&mut self, key: &str, state: &str, text: &str, row: Rect, size: f32, moving: bool, clip: Option<Rect>) -> bool {
+        let (now, shown) = (self.time, self.fit(text, size, Font::Text, row.w));
+        let swap = self.swaps.entry(key.to_string()).or_insert_with(|| Swap { state: state.into(), text: shown.clone(), old: String::new(), since: f32::NEG_INFINITY, used: true });
+        if swap.state != state {
+            (swap.state, swap.old, swap.since) = (state.into(), std::mem::take(&mut swap.text), now);
+        }
+        swap.text.clone_from(&shown);
+        swap.used = true;
+        let age = if self.reduced { SWAP + SWAP_GAP } else { now - swap.since };
+        let old = if age < SWAP { swap.old.clone() } else { String::new() };
+        let (alpha, far) = (self.alpha, self.px(SWAP_FAR));
+        if !old.is_empty() {
+            let e = bezier(EASE_BOTH, age / SWAP);
+            self.alpha = alpha * (1.0 - e);
+            self.text_in(&old, Rect { y: row.y - far * e, ..row }, size, DIM, Font::Text, clip);
+        }
+        let e = bezier(EASE_BOTH, ((age - SWAP_GAP) / SWAP).clamp(0.0, 1.0));
+        let row = Rect { y: row.y + far * (1.0 - e), ..row };
+        self.alpha = alpha * e;
+        self.text_in(&shown, row, size, if moving { FAINT } else { DIM }, Font::Text, clip);
+        self.breathing |= age < SWAP + SWAP_GAP;
+        if moving && !self.reduced && !self.contrast && alpha > 0.0 {
+            self.breathing = true;
+            let w = self.measure(&shown, size, Font::Text);
+            let view = clip.unwrap_or(Rect::new(0.0, 0.0, self.size.x, self.size.y));
+            let (centre, half) = (w * (3.0 * (now / SHIMMER).fract() - 1.0), w * 0.4);
+            let step = (half * 2.0 / SHIMMER_CUTS as f32).ceil().max(1.0);
+            let mut x = (centre - half).max(0.0).floor();
+            while x < w.min(centre + half) {
+                let lit = 1.0 - ((x + step * 0.5 - centre).abs() / half).min(1.0);
+                self.alpha = alpha * e * lit;
+                let cut = Rect::new(row.x.round() + x, view.y, step, view.h).intersect(&view);
+                if cut.w > 0.0 {
+                    self.text_in(&shown, row, size, TEXT, Font::Text, Some(cut));
+                }
+                x += step;
+            }
+        }
+        self.alpha = alpha;
+        shown != text
     }
 
     /// Progress of `key` toward `on`, moving at 1/`secs` per second and reversing from where it is.
@@ -617,6 +676,24 @@ mod tests {
         let (a, b) = (ui.collapse("f", true), ui.collapse("f", true));
         let back = ui.collapse("f", false);
         assert!(back < b && b - back <= a + 1e-3, "turning back moves no faster than a fold starts: {a} {b} {back}");
+    }
+
+    #[test]
+    fn a_thinking_line_swaps_when_its_state_changes_and_shimmers_only_while_moving() {
+        let mut ui = Ui::new();
+        let mut draw = |time: f32, state: &str, text: &str, moving: bool| {
+            ui.begin(glam::Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.time = time;
+            ui.thinking("a", state, text, Rect::new(10.0, 10.0, 300.0, 20.0), 13.0, moving, None);
+            let n = ui.texts.len();
+            ui.end();
+            n
+        };
+        assert_eq!(draw(1.0, "Thinking", "Thinking 1s", false), 1);
+        assert_eq!(draw(2.0, "Thinking", "Thinking 2s", false), 1, "the clock alone does not swap the line");
+        assert_eq!(draw(3.0, "Writing", "Writing 3s", false), 2, "the old line leaves as the new one comes");
+        assert_eq!(draw(3.5, "Writing", "Writing 3s", false), 1);
+        assert!(draw(5.0, "Writing", "Writing 5s", true) > 5, "the light is drawn over the line");
     }
 
     #[test]
