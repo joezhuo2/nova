@@ -5134,7 +5134,7 @@ impl State {
             self.framed = self.ui.lit();
             platform::frame_color(platform::hwnd(&self.window), self.framed);
         }
-        self.shell.previews.place(&self.ui);
+        self.shell.previews.place(&self.ui, false);
         self.shell.apps.place(&self.ui, &self.shell.previews);
         self.ask_pages();
         self.act(action);
@@ -5630,12 +5630,13 @@ impl ApplicationHandler<UserEvent> for App {
             s.release();
             s.continue_reset();
             s.advance();
+            s.shell.previews.place(&s.ui, true);
             if s.shell.goals.values().any(goal::Goal::loud) {
                 s.alert();
             }
             let resets = s.shell.config.continue_on_reset && !s.resets.is_empty();
             let idle = !resets && !s.shell.goals.values().any(goal::Goal::is_due) && s.shell.config.schedules.is_empty() && s.held.is_empty() && !(s.installs_updates() && update::ready());
-            let next = s.trim_at.into_iter().chain(s.shell.team.wakes()).chain((!idle).then(|| Instant::now() + HIDDEN_CHECK)).min();
+            let next = s.trim_at.into_iter().chain(s.shell.team.wakes()).chain(s.shell.previews.due()).chain((!idle).then(|| Instant::now() + HIDDEN_CHECK)).min();
             el.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
             s.quick.pace(el);
             return;

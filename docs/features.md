@@ -684,7 +684,9 @@ rows stay, and so does the thinking orb.
   window becomes a tab, and so does a sign-in popup, which closes itself
   again. A tab you leave is paused, and only the last three stay in memory:
   an older one loads again when you return, without its back history or text
-  you had typed. Sign-ins last over a restart of Nova.
+  you had typed. After 15 minutes out of sight any tab, the agent's too, leaves
+  memory the same way, unless you typed in it. Sign-ins last over a restart of
+  Nova.
   The agent works in a tab of its own, marked with a dot and "Agent". It never
   switches your tab or takes your cursor, and a ring on the page shows what it
   clicks or fills. It gets

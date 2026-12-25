@@ -19,6 +19,8 @@ const MOST_LINE: usize = 4000;
 pub const MOST_TABS: usize = 8;
 #[cfg(windows)]
 const RESTING: usize = 3;
+#[cfg(windows)]
+const SLEEP: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 pub const ASK: &str = "nova-site-";
 pub const RUNTIME: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
 pub const NEEDS_WINDOWS: &str = "The live preview needs Windows: it is an embedded Edge WebView2";
@@ -285,6 +287,10 @@ impl Tab {
     }
 
     fn go(&mut self, to: Go) {
+        if self.asleep && matches!(to, Go::Reload | Go::Back) {
+            return self.rouse();
+        }
+        self.asleep = false;
         if let (Go::Reload, Some(f)) = (&to, self.file.clone().filter(|f| !crate::artifacts::native(f))) {
             return self.open_file(&f, self.line);
         }
@@ -574,14 +580,14 @@ impl Previews {
         }
     }
 
-    pub fn place(&mut self, ui: &Ui) {
+    pub fn place(&mut self, ui: &Ui, hidden: bool) {
         #[cfg(windows)]
         {
             self.clock += 1;
-            let mut resting = Vec::new();
+            let (mut resting, mut spent) = (Vec::new(), Vec::new());
             for (id, page) in &mut self.pages {
                 for tab in &mut page.tabs {
-                    let spot = ui.natives.iter().find(|n| n.0 == tab.key());
+                    let spot = ui.natives.iter().find(|n| !hidden && n.0 == tab.key());
                     if spot.is_some() {
                         tab.seen = self.clock;
                     }
@@ -589,17 +595,23 @@ impl Previews {
                     tab.view.place(at);
                     let used = page.busy && (tab.agent || page.shared == Some(tab.id));
                     let idle = spot.is_none() && !used && !tab.state.borrow().loading;
-                    if idle && tab.view.rest() && !tab.agent && !tab.held() {
+                    if !idle || !tab.view.rest() || tab.held() {
+                        continue;
+                    }
+                    if tab.pinned.1["pins"].as_array().is_none_or(Vec::is_empty) && tab.view.spent(&self.host) {
+                        spent.push((tab.seen, id.clone(), tab.id));
+                    } else if !tab.agent && !hidden {
                         resting.push((tab.seen, id.clone(), tab.id));
                     }
                 }
             }
             resting.sort_unstable();
             let spare = resting.len().saturating_sub(RESTING);
-            for (_, id, tab) in resting.drain(..spare) {
+            for (_, id, tab) in resting.drain(..spare).chain(spent) {
                 if let Some(t) = self.page(&id).tabs.iter_mut().find(|t| t.id == tab) {
                     (t.view, t.asleep) = (Default::default(), true);
                     t.state.borrow_mut().turned();
+                    self.host.renew();
                 }
             }
             if ui.input.pressed {
@@ -607,7 +619,14 @@ impl Previews {
             }
         }
         self.tick();
-        let _ = ui;
+        let _ = (ui, hidden);
+    }
+
+    pub fn due(&self) -> Option<std::time::Instant> {
+        #[cfg(windows)]
+        return self.pages.values().flat_map(|p| &p.tabs).filter_map(|t| t.view.due()).filter(|t| *t > std::time::Instant::now()).min();
+        #[cfg(not(windows))]
+        None
     }
 
     pub fn rouse(&mut self, id: &str) {
@@ -722,6 +741,7 @@ impl Previews {
             let (looks, mut args) = (self.looks.clone(), told(&job.call.args, &url));
             args["act"] = job.call.tool.trim_start_matches("preview_").into();
             let Some(tab) = self.page(&job.call.caller.clone()).tabs.iter_mut().find(|t| t.agent) else { return };
+            tab.rouse();
             tab.view.todo.push(win::Do::Look("look", args, Box::new(move |said| looks.borrow_mut().push((job, site, url, said)))));
             self.tick();
         }
@@ -819,7 +839,7 @@ impl Previews {
             match (allow, ask.act) {
                 (false, act) => {
                     #[cfg(windows)]
-                    if let Some(tab) = self.page(&chat).tabs.iter_mut().find(|t| t.agent && act.is_some()) {
+                    if let Some(tab) = self.page(&chat).tabs.iter_mut().find(|t| t.agent && !t.asleep && act.is_some()) {
                         tab.view.todo.push(win::Do::Look("clear", Value::Null, Box::new(|_| {})));
                     }
                     #[cfg(not(windows))]
@@ -1063,15 +1083,16 @@ pub fn console_line(event: &str, p: &Value) -> String {
 
 #[cfg(windows)]
 pub mod win {
-    use super::{DATA, Go, State, console_line};
+    use super::{DATA, Go, SLEEP, State, console_line};
     use crate::calls::Reply;
     use crate::ui::Rect;
     use serde_json::{Value, json};
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::path::PathBuf;
     use std::rc::Rc;
     use std::result::Result;
     use std::sync::Arc;
+    use std::time::Instant;
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use webview2_com::*;
     use windows::Win32::Foundation::{HWND, RECT};
@@ -1079,6 +1100,7 @@ pub mod win {
     use windows::core::{BOOL, Interface, PCWSTR, PWSTR};
 
     const TRIES: u8 = 8;
+    const TYPED: &str = "[...document.querySelectorAll('input,textarea,select,[contenteditable]')].some(e => e.isContentEditable ? e.textContent : e.type == 'hidden' ? false : e.type == 'checkbox' || e.type == 'radio' ? e.checked != e.defaultChecked : e.options ? [...e.options].some(o => o.selected != o.defaultSelected) && e.selectedIndex > 0 : e.value != e.defaultValue)";
     const SCRIPT: &str = include_str!("preview.js");
     const WATCH: &str = include_str!("preview_watch.js");
     const MARK: &str = include_str!("preview_mark.js");
@@ -1147,6 +1169,8 @@ pub mod win {
         live: Option<(ICoreWebView2Controller, ICoreWebView2)>,
         shown: Option<(Rect, bool)>,
         resting: bool,
+        since: Option<Instant>,
+        typed: Option<Rc<Cell<Option<bool>>>>,
         listening: bool,
     }
 
@@ -1255,6 +1279,13 @@ pub mod win {
                 if f != hwnd.0 && IsChild(hwnd.0, f) != 0 {
                     SetFocus(hwnd.0);
                 }
+            }
+        }
+
+        pub fn renew(&self) {
+            let mut env = self.env.borrow_mut();
+            if matches!(*env, Env::Ready(_)) {
+                *env = Env::Idle;
             }
         }
 
@@ -1737,10 +1768,39 @@ pub mod win {
                 return false;
             }
             if !self.resting {
-                self.resting = true;
+                (self.resting, self.since, self.typed) = (true, Some(Instant::now()), None);
                 _ = w.cast::<ICoreWebView2_3>().and_then(|w| unsafe { w.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())))) });
             }
             true
+        }
+
+        pub fn due(&self) -> Option<Instant> {
+            self.since.filter(|_| self.resting && self.typed.is_none()).map(|t| t + SLEEP)
+        }
+
+        pub fn spent(&mut self, host: &Host) -> bool {
+            let Some((_, w)) = &self.live else { return false };
+            if let Some(typed) = &self.typed {
+                if typed.get() == Some(true) {
+                    self.resting = false;
+                }
+                return typed.get() == Some(false);
+            }
+            if self.due().is_none_or(|t| t > Instant::now()) {
+                return false;
+            }
+            let (typed, wake) = (Rc::new(Cell::new(None)), host.wake());
+            self.typed = Some(typed.clone());
+            _ = w.cast::<ICoreWebView2_3>().and_then(|w| unsafe { w.Resume() });
+            let done = ExecuteScriptCompletedHandler::create(Box::new(move |_, v| {
+                typed.set(Some(v != "false"));
+                wake();
+                Ok(())
+            }));
+            if unsafe { w.ExecuteScript(PCWSTR(wide(TYPED).as_ptr()), &done) }.is_err() {
+                self.resting = false;
+            }
+            false
         }
 
         pub fn place(&mut self, at: Option<Rect>) {
