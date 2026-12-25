@@ -5,6 +5,7 @@
 - **Much less CPU while an agent works.** The shimmer and the moving dots are redrawn on their own, at the same frame rate, instead of laying out every open chat 60 times a second, or 240 after a key or mouse move.
 - **Long chats lay out faster**, and typing, scrolling and streaming redraw with less work.
 - **Less memory with long chats open.** Text far from the part you see is let go after 20 seconds and prepared again when you scroll back.
+- **A window hidden behind others** no longer draws animations.
 
 ## [0.7.1] - 2026-12-25
 

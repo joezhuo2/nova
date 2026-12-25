@@ -245,6 +245,49 @@ pub fn login_starts_hidden() {
     }
 }
 
+pub fn covered(hwnd: HWND) -> bool {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+    use windows_sys::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgnIndirect, DeleteObject, GetMonitorInfoW, GetWindowRgnBox, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, NULLREGION, RGN_AND, RGN_DIFF};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GW_HWNDPREV, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, IsZoomed, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TRANSPARENT};
+    let cloaked = |w| {
+        let mut on = 0u32;
+        unsafe { DwmGetWindowAttribute(w, DWMWA_CLOAKED as u32, (&raw mut on).cast(), 4) == 0 && on != 0 }
+    };
+    let bounds = |w| {
+        let mut r = RECT::default();
+        (unsafe { DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS as u32, (&raw mut r).cast(), size_of::<RECT>() as u32) } == 0).then_some(r)
+    };
+    if cloaked(hwnd) {
+        return true;
+    }
+    let Some(own) = bounds(hwnd) else { return false };
+    unsafe {
+        let mut seen = vec![CreateRectRgnIndirect(&own)];
+        let mut cut = |r: &RECT, how| {
+            seen.push(CreateRectRgnIndirect(r));
+            CombineRgn(seen[0], seen[0], seen[seen.len() - 1], how) == NULLREGION
+        };
+        let mut gone = false;
+        if IsZoomed(hwnd) != 0 {
+            let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..std::mem::zeroed() };
+            if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut m) != 0 {
+                gone = cut(&m.rcMonitor, RGN_AND);
+            }
+        }
+        let mut above = GetWindow(hwnd, GW_HWNDPREV);
+        while !gone && !above.is_null() {
+            let see_through = GetWindowLongPtrW(above, GWL_EXSTYLE) as u32 & (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP) != 0;
+            if !see_through && IsWindowVisible(above) != 0 && IsIconic(above) == 0 && !cloaked(above) && GetWindowRgnBox(above, &mut RECT::default()) == 0 {
+                gone = bounds(above).is_some_and(|r| cut(&r, RGN_DIFF));
+            }
+            above = GetWindow(above, GW_HWNDPREV);
+        }
+        seen.into_iter().for_each(|r| _ = DeleteObject(r));
+        gone
+    }
+}
+
 pub fn cursor_in(hwnd: HWND) -> Option<glam::Vec2> {
     let mut p = POINT { x: 0, y: 0 };
     let ok = unsafe { GetCursorPos(&mut p) != 0 && ScreenToClient(hwnd, &mut p) != 0 };

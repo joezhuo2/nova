@@ -444,6 +444,8 @@ struct State {
     last_drawn: Instant,
     born: Instant,
     stale: bool,
+    covered: bool,
+    checked: Instant,
     due: Instant,
     last_input: Instant,
     trim_at: Option<Instant>,
@@ -5003,6 +5005,9 @@ impl State {
         let fast = if self.focused && self.scene.strands.len() < CROWD { ANIMATED_FRAME.max(self.display_frame) } else { BACKGROUND_ANIMATED };
         let ambient = if self.focused { AMBIENT_FRAME } else { BACKGROUND_AMBIENT };
         let still = self.renderer.calm() && !moving && !busy && !close && !self.stale;
+        if self.covered && !busy {
+            return (self.last_frame + CALM_FRAME, None);
+        }
         let step = match cap {
             _ if still && typed => BACKGROUND_ANIMATED,
             _ if still => CALM_FRAME,
@@ -5366,6 +5371,8 @@ impl ApplicationHandler<UserEvent> for App {
             last_drawn: now,
             born: now,
             stale: true,
+            covered: false,
+            checked: now,
             due: now,
             last_input: now,
             trim_at: Some(now + TRIM_SETTLED),
@@ -5634,6 +5641,9 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         let now = Instant::now();
+        if s.focused || now >= s.checked + CALM_FRAME {
+            (s.covered, s.checked) = (!s.focused && platform::covered(platform::hwnd(&s.window)), now);
+        }
         let (build, again) = s.pace();
         let next = again.map_or(build, |t| t.min(build));
         if next <= now {
