@@ -19,8 +19,9 @@ pub(super) enum Act {
     TakeBack,
 }
 
-pub(super) fn count(states: &States) -> String {
-    format!("in {} of {} CLIs", states.iter().filter(|s| s.1.has()).count(), states.len())
+pub(super) fn count(ui: &mut Ui, key: &str, states: &States) -> String {
+    let has = states.iter().filter(|s| s.1.has()).count();
+    ui.counted(&format!("shared:{key}"), [has as f64, states.len() as f64], |[has, all]| format!("in {has} of {all} CLIs"))
 }
 
 pub(super) fn detail(states: &States) -> String {

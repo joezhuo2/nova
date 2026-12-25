@@ -262,7 +262,7 @@ impl Shell {
             .collect();
         let note = match &error {
             Some(e) => format!("Titles and states could not be read: {e}"),
-            None => inspect::plural(rows.len(), "pull request or issue").replace("or issues", "and issues").replace("request and", "requests and"),
+            None => ui.counted("source:count", [rows.len() as f64], |[n]| inspect::plural(n as usize, "pull request or issue").replace("or issues", "and issues").replace("request and", "requests and")),
         };
         let none = if loaded { NONE } else { "Looking for pull requests and issues…" };
         let note = if rows.is_empty() { "Pull requests and issues" } else { &note };

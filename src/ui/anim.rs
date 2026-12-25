@@ -17,11 +17,34 @@ fn count_ease(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
+// changes closer together than this share one count, so a value that never rests is not drawn more often than it changes
+const RAPID: f32 = 0.25;
+const TICK: f64 = 90.0;
+
 pub(super) struct Count {
     from: f64,
     to: f64,
     t: f32,
+    secs: f32,
+    whole: bool,
+    changed: f32,
     pub(super) used: bool,
+}
+
+impl Count {
+    fn new(at: f64) -> Self {
+        Count { from: at, to: at, t: 1.0, secs: COUNT, whole: at.fract() == 0.0, changed: f32::NEG_INFINITY, used: true }
+    }
+
+    fn at(&self) -> f64 {
+        if self.t >= 1.0 { self.to } else { self.from + (self.to - self.from) * count_ease(self.t) as f64 }
+    }
+
+    fn aim(&mut self, to: f64, now: f32) {
+        let secs = if now - self.changed < RAPID { self.secs * (1.0 - self.t) } else { COUNT };
+        let whole = to.fract() == 0.0 && self.to.fract() == 0.0;
+        *self = Count { from: self.at(), to, t: if secs > 0.0 { 0.0 } else { 1.0 }, secs, whole, changed: now, used: true };
+    }
 }
 
 pub struct Mote {
@@ -148,17 +171,109 @@ pub fn bezier([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
 
 impl Ui {
     pub fn count(&mut self, key: &str, to: f64) -> f64 {
-        let step = if self.reduced { 1.0 } else { self.dt / COUNT };
+        self.counter(key, to).at()
+    }
+
+    fn counter(&mut self, key: &str, to: f64) -> &Count {
         if !self.counts.contains_key(key) {
-            self.counts.insert(key.to_string(), Count { from: to, to, t: 1.0, used: true });
+            self.counts.insert(key.to_string(), Count::new(to));
         }
-        let Some(c) = self.counts.get_mut(key) else { return to };
-        let at = c.from + (c.to - c.from) * count_ease(c.t) as f64;
+        let c = self.counts.get_mut(key).expect("just put in");
         if c.to != to {
-            *c = Count { from: at, to, t: 0.0, used: true };
+            c.aim(to, self.time);
         }
-        (c.t, c.used) = ((c.t + step).min(1.0), true);
-        if c.t >= 1.0 { c.to } else { c.from + (c.to - c.from) * count_ease(c.t) as f64 }
+        (c.t, c.used) = (if self.reduced || c.t >= 1.0 { 1.0 } else { (c.t + self.dt / c.secs).min(1.0) }, true);
+        c
+    }
+
+    pub fn count_n(&mut self, key: &str, to: usize) -> usize {
+        self.count(key, to as f64).round() as usize
+    }
+
+    pub fn counted<const N: usize>(&mut self, key: &str, to: [f64; N], say: impl Fn([f64; N]) -> String) -> String {
+        self.counted_in(key, to, say).0
+    }
+
+    pub fn counted_in<const N: usize>(&mut self, key: &str, to: [f64; N], say: impl Fn([f64; N]) -> String) -> (String, String) {
+        let (mut shown, mut from, mut moving) = (to, to, false);
+        for i in 0..N {
+            let c = self.counter(&format!("{key}#{i}"), to[i]);
+            if c.t < 1.0 {
+                let step = |v: f64| if c.whole { v.round() } else { v };
+                (shown[i], from[i], moving) = (step(c.at()), step(c.from), true);
+            }
+        }
+        let text = say(shown);
+        if !moving {
+            return (text.clone(), text);
+        }
+        let end = say(to);
+        self.settles(&text, &end);
+        let room = [say(from), end, text.clone()].into_iter().max_by_key(|t| t.chars().count()).unwrap_or_default();
+        (text, room)
+    }
+
+    pub fn tally(&mut self, key: &str, n: usize, word: &str) -> String {
+        self.counted(key, [n as f64], |[n]| super::inspect::plural(n as usize, word))
+    }
+
+    pub fn counted_text(&mut self, key: &str, text: &str) -> String {
+        let mut parts: Vec<(&str, bool)> = Vec::new();
+        let mut from = 0;
+        for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
+            let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+            let number = c.is_ascii_digit() || c == '.' && digit(text[..i].chars().next_back()) && digit(text[i + 1..].chars().next()) && !text[from..i].contains('.');
+            if i > from && (i == text.len() || number != digit(text[from..].chars().next())) {
+                parts.push((&text[from..i], digit(text[from..].chars().next())));
+                from = i;
+            }
+        }
+        let shape: String = parts.iter().map(|p| if p.1 { "0" } else { p.0 }).collect();
+        let shown: String = parts.iter().enumerate().map(|(i, &(part, number))| match part.parse::<f64>() {
+            Ok(n) if number => format!("{:.*}", part.split_once('.').map_or(0, |d| d.1.len()), self.count(&format!("{key}:{shape}:{i}"), n)),
+            _ => part.to_string(),
+        }).collect();
+        self.settles(&shown, text);
+        shown
+    }
+
+    pub fn settles(&mut self, shown: &str, end: &str) {
+        if shown != end {
+            self.settling.push((shown.to_string(), end.to_string()));
+        }
+    }
+
+    pub(super) fn settled(&self, text: &str) -> Option<String> {
+        let mut out = None;
+        for (shown, end) in &self.settling {
+            let now: &str = out.as_deref().unwrap_or(text);
+            let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+            let at = now.match_indices(shown.as_str()).map(|m| m.0).find(|&i| {
+                !(word(now[..i].chars().next_back()) && word(shown.chars().next())) && !(word(now[i + shown.len()..].chars().next()) && word(shown.chars().next_back()))
+            });
+            if let Some(i) = at {
+                out = Some([&now[..i], end, &now[i + shown.len()..]].concat());
+            }
+        }
+        out
+    }
+
+    pub fn count_from(&self, key: &str, to: f64) -> f64 {
+        self.counts.get(key).filter(|c| c.t < 1.0).map_or(to, |c| c.from)
+    }
+
+    pub fn count_until(&mut self, key: &str, at: u64, now: u64) -> u64 {
+        if let Some(c) = self.counts.get_mut(key) {
+            let near = c.t >= 1.0 && (c.to - at as f64).abs() < TICK;
+            if near || c.to < now as f64 {
+                *c = Count::new(if near { at } else { now.min(at) } as f64);
+            }
+        }
+        self.count(key, at as f64).round() as u64
+    }
+
+    pub fn forget_counts(&mut self) {
+        self.counts.clear();
     }
 
     pub fn counting(&self) -> bool {
@@ -392,6 +507,91 @@ mod tests {
         let at = |e| { let r = stretched(&spans, e); (r.x, r.w) };
         assert_eq!((at([0.0, 1.0]), at([2.0, 2.0])), ((0.0, 102.0), (104.0, 30.0)));
         assert_eq!([covered([0.0, 1.0], 0), covered([0.0, 1.0], 1), covered([0.0, 1.0], 2), covered([0.5, 0.5], 1)], [1.0, 1.0, 0.0, 0.5]);
+    }
+
+    fn frame(ui: &mut Ui, dt: f32) {
+        ui.end();
+        ui.begin(Vec2::splat(400.0), 1.0, dt);
+    }
+
+    #[test]
+    fn a_count_starts_still_eases_over_its_time_and_ends_exact() {
+        let mut ui = Ui::new();
+        frame(&mut ui, 0.05);
+        let say = |[n]: [f64; 1]| super::super::inspect::count(n as u64);
+        assert_eq!((ui.counted("a", [980.0], say).as_str(), ui.counting()), ("980", false), "the first draw shows the number at once");
+        let mut seen = Vec::new();
+        while { frame(&mut ui, 0.05); seen.push(ui.counted("a", [1200.0], say)); ui.counting() } {
+            assert!(seen.len() < 20);
+        }
+        assert!((12..=13).contains(&seen.len()) && seen.iter().any(|t| t == "1.1k") && seen.last().unwrap() == "1.2k", "{seen:?}");
+        frame(&mut ui, 0.05);
+        assert_eq!((ui.count("b", 0.3), ui.counted("a", [1200.0], say).as_str(), ui.counting()), (0.3, "1.2k", false), "nothing asks for frames once it is there");
+        assert_eq!(ui.counted("c", [980.0], say), "980", "another place starts at its own number");
+        frame(&mut ui, 0.05);
+        frame(&mut ui, 0.05);
+        assert_eq!((ui.counts.len(), ui.count("a", 5.0)), (0, 5.0), "a number no longer drawn is forgotten");
+    }
+
+    #[test]
+    fn a_count_turns_from_where_it_is_and_jumps_with_reduced_motion() {
+        let mut ui = Ui::new();
+        let at = |ui: &mut Ui, to: f64| { frame(ui, 0.1); ui.count("a", to) };
+        at(&mut ui, 0.0);
+        let up = (0..4).map(|_| at(&mut ui, 100.0)).last().unwrap();
+        let back = at(&mut ui, 0.0);
+        assert!(up > 90.0 && back < up && back > up * 0.5, "{up} {back}");
+        ui.reduced = true;
+        assert_eq!((at(&mut ui, 40.0), ui.counting()), (40.0, false));
+    }
+
+    #[test]
+    fn a_number_that_never_rests_stops_counting_after_one_count() {
+        let mut ui = Ui::new();
+        frame(&mut ui, 0.1);
+        ui.count("a", 0.0);
+        let moving: Vec<bool> = (1..20).map(|n| { frame(&mut ui, 0.1); ui.count("a", n as f64); ui.counting() }).collect();
+        assert!(moving[0] && !moving[8..].contains(&true), "{moving:?}");
+        assert_eq!(ui.count("a", 19.0), 19.0);
+    }
+
+    #[test]
+    fn a_moving_count_reads_out_its_end_and_keeps_the_wider_room() {
+        let mut ui = Ui::new();
+        for n in [9usize, 9, 12] {
+            frame(&mut ui, 0.1);
+            let (text, room) = ui.counted_in("a", [n as f64], |[n]| super::super::inspect::plural(n as usize, "file"));
+            assert!(n == 9 || (text != "12 files" && room.len() == "12 files".len()), "{text} {room}");
+            ui.describe("a", accesskit::Role::Label, format!("Changed, {text}, 109 files"), Rect::default());
+        }
+        ui.end();
+        assert_eq!(ui.access[0].label, "Changed, 12 files, 109 files");
+    }
+
+    #[test]
+    fn a_written_figure_counts_only_while_its_units_stay() {
+        let mut ui = Ui::new();
+        for text in ["3.9 GHz · 61 °C", "3.9 GHz · 61 °C"] {
+            frame(&mut ui, 0.1);
+            assert_eq!(ui.counted_text("cpu", text), text);
+        }
+        frame(&mut ui, 0.1);
+        let mid = ui.counted_text("cpu", "2.1 GHz · 81 °C");
+        assert!(mid.ends_with(" °C") && mid.contains(" GHz · ") && mid != "2.1 GHz · 81 °C", "{mid}");
+        frame(&mut ui, 0.1);
+        assert_eq!(ui.counted_text("cpu", "800 MHz · 81 °C"), "800 MHz · 81 °C");
+    }
+
+    #[test]
+    fn a_countdown_counts_when_its_end_moves_and_not_as_it_ticks() {
+        let mut ui = Ui::new();
+        frame(&mut ui, 0.1);
+        assert_eq!(ui.count_until("r", 5000, 1000), 5000);
+        frame(&mut ui, 0.1);
+        assert_eq!((ui.count_until("r", 5001, 1001), ui.counting()), (5001, false), "a second of jitter is no change");
+        frame(&mut ui, 0.1);
+        let mid = ui.count_until("r", 23000, 5002);
+        assert!(mid > 5002 && mid < 23000 && ui.counting(), "a passed end counts up from now: {mid}");
     }
 
     #[test]

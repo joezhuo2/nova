@@ -285,7 +285,7 @@ impl Card {
             }
         }
 
-        let roll = |ui: &mut Ui, key: &str, n: u64| ui.count(&format!("usage:{key}"), n as f64).round() as u64;
+        let roll = |ui: &mut Ui, key: &str, n: u64| ui.count(&format!("usage:{range:?}:{key}"), n as f64).round() as u64;
         let said = |[sessions, messages, tokens, read, done]: [u64; 5]| match scanning {
             Some((_, total)) if waiting && total > 0 => format!("Reading transcripts: {} of {} files…", exact(done), exact(total as u64)),
             Some(_) if waiting => "Looking for transcripts…".to_string(),

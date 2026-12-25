@@ -87,12 +87,12 @@ fn demo() -> Vec<Tree> {
     vec![tree(0, "rate-limit", "feat/rate-limit", 3, 4, false), tree(0, "flaky-checkout", "fix/flaky-checkout", 50, 0, false), tree(1, "sidebar", "feat/sidebar", 1600, 1, true)]
 }
 
-fn state(t: &Tree, removing: bool) -> String {
+fn state(ui: &mut Ui, t: &Tree, removing: bool) -> String {
     match t.changed {
         _ if removing => "Removing…".into(),
         _ if t.gone => "Folder is gone".into(),
         Some(0) => "No changes".into(),
-        Some(n) => format!("{} not committed", inspect::plural(n, "change")),
+        Some(n) => format!("{} not committed", ui.tally(&format!("worktree:{}", t.path.display()), n, "change")),
         None => "Git could not read it".into(),
     }
 }
@@ -140,7 +140,7 @@ impl Shell {
             }
             let gone = removing.contains(&t.path);
             let used = chat(t).map(title).unwrap_or_default();
-            let about = [state(t, gone).as_str(), &project, &crate::privacy::branch(&t.branch), if t.locked { "Locked" } else { "" }, &used].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            let about = [state(ui, t, gone).as_str(), &project, &crate::privacy::branch(&t.branch), if t.locked { "Locked" } else { "" }, &used].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
             let mut chips = Vec::new();
             if !t.gone && !gone {
                 chips.push((FOLDER_ICON, "Open folder", "Shows the worktree's folder"));
@@ -151,7 +151,7 @@ impl Shell {
             }
             lines.push(Line { key: key(t), text: name, about, side: since(now, t.at), tip: crate::privacy::place(&t.path), chips, sort, ..Line::default() });
         }
-        let note = if trees.is_empty() { "Worktrees".to_string() } else { inspect::plural(trees.len(), "worktree") };
+        let note = if trees.is_empty() { "Worktrees".to_string() } else { ui.tally("worktrees:count", trees.len(), "worktree") };
         let none = if asked && !busy { NONE } else { "Looking for worktrees…" };
         let press = listed(ui, p, area, focused, "worktrees", (&note, busy), &HEADS, &mut self.code.sorts[1], &lines, none);
         let Some(Press::Chip(i, word)) = press else { return };

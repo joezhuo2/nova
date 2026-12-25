@@ -12,6 +12,11 @@ and every shortcut is in [hotkeys.md](hotkeys.md).
   unknown), and length shows how much of the context window is used. Settings >
   Visual has a colour row for each model in the model list.
 - **Activity**: a bright pulse runs along the strand on each tool call.
+- **Numbers count**: a number that changes while you look at it counts to its
+  new value in about half a second: usage and limits, context and tokens, cost
+  and time estimates, tool, file, line and result counts, badges, the
+  dashboard, usage history, system figures and settings. Opening a chat, a
+  card or another period shows its numbers at once.
 - **Tip label**: a short title, without the paths of the files attached to
   the first message, and a status: `working`, `waiting`,
   `needs permission`, `done` or `error`. A chat started in a work mode (Fast,
@@ -1160,8 +1165,8 @@ rows stay, and so does the thinking orb.
   sections are listed on the left, their rows on the right. The search field at
   the top (`Ctrl+F`) filters the rows of every section.
 - **Visual**:
-  - **Reduce motion** holds the strands still and drops the decorative
-    animation. It follows the Windows animation setting until you change it.
+  - **Reduce motion** holds the strands still, drops the decorative
+    animation and shows a changed number at once instead of counting to it. It follows the Windows animation setting until you change it.
   - **Frame rate** caps how often Nova draws: 15, 30, 60, 120 or 240 fps, or
     **Adaptive** (the default), which draws at 60 fps while agents work, 15 fps
     while nothing moves, and at the display rate while you interact or zoom in
