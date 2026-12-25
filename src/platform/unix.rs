@@ -166,6 +166,10 @@ pub fn toggle_launch_at_login() {}
 
 pub fn login_starts_hidden() {}
 
+pub fn covered(_: &Window) -> bool {
+    false
+}
+
 pub fn cursor_in(_: &Window) -> Option<glam::Vec2> {
     None
 }

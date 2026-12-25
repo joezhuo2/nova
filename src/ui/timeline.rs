@@ -1,3 +1,4 @@
+use super::anim::Beat;
 use super::{AMBER, DIM, FAINT, RED, Rect, TEXT, Ui};
 use crate::agents::{Agent, Status};
 use crate::goal::{Goal, State, Verdict};
@@ -6,7 +7,6 @@ use accesskit::Role;
 const DOT: f32 = 9.0;
 const MAX_TRACK: f32 = 380.0;
 const MAX_PITCH: f32 = 44.0;
-const BREATH: f32 = 3.4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Dot {
@@ -181,9 +181,7 @@ pub fn draw(ui: &mut Ui, a: &Agent, goal: Option<&Goal>, row: Rect, open: &mut b
         let enter = ui.count(&format!("{}:e", item.key), 1.0) as f32;
         centres.push(x);
         let breathe = item.dot == Dot::Active && working && !ui.reduced;
-        let swell = if breathe { (ui.time * std::f32::consts::TAU / BREATH).sin() * 0.5 + 0.5 } else { 0.0 };
-        ui.breathing |= breathe;
-        let size = d * scale * (1.0 + swell * 0.18) * (0.4 + 0.6 * enter);
+        let size = d * scale * (0.4 + 0.6 * enter);
         let c = (left + x.max(0.0), row.y + row.h * 0.5);
         let rect = Rect::new((c.0 - size * 0.5).round(), (c.1 - size * 0.5).round(), size.round(), size.round());
         let colour = [r / 255.0, g / 255.0, b / 255.0, al / 255.0];
@@ -195,14 +193,12 @@ pub fn draw(ui: &mut Ui, a: &Agent, goal: Option<&Goal>, row: Rect, open: &mut b
             }
         }
         before = Some((c.0, size, item.list, item.dot));
-        if item.dot == Dot::Active && breathe {
-            let halo = size * (1.5 + swell * 0.5);
-            ui.fill(Rect::new(c.0 - halo * 0.5, c.1 - halo * 0.5, halo, halo), halo * 0.5, [colour[0], colour[1], colour[2], 0.16 * (1.0 - swell * 0.5)]);
-        }
-        if filled < 0.999 {
+        if breathe {
+            ui.pulse(Beat::Dot(glam::Vec2::new(c.0, c.1), size, colour, filled));
+        } else if filled < 0.999 {
             ui.outline(rect, size * 0.5, [colour[0], colour[1], colour[2], colour[3] * (1.0 - filled)]);
         }
-        if filled > 0.001 {
+        if !breathe && filled > 0.001 {
             ui.fill(rect, size * 0.5, [colour[0], colour[1], colour[2], colour[3] * filled]);
         }
         let hit = Rect::new(c.0 - d, row.y, d * 2.0, row.h);

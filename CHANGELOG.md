@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.2] - 2026-12-25
+
+- **Much less CPU while an agent works.** The shimmer and the moving dots are redrawn on their own, at the same frame rate, instead of laying out every open chat 60 times a second, or 240 after a key or mouse move.
+- **Long chats lay out faster**, and typing, scrolling and streaming redraw with less work.
+- **Less memory with long chats open.** Text far from the part you see is let go after 20 seconds and prepared again when you scroll back.
+- **A window hidden behind others** no longer draws animations.
+- **A preview out of sight for 15 minutes is closed**, which frees the memory of its browser, and loads again when you or the agent return to it. A page with something typed in it stays open.
+
 ## [0.7.1] - 2026-12-25
 
 - **Notices moved** from the line above the action bar to a small card at the top right, with Undo or Resume as buttons. Up to three stack up with the newest in front, and fan out into a list while the pointer is on them (#284).

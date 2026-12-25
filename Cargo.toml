@@ -1,6 +1,6 @@
 [package]
 name = "nova"
-version = "0.7.1"
+version = "0.7.2"
 edition = "2024"
 description = "Native visual client for Claude Code"
 license = "MIT"
@@ -30,6 +30,7 @@ vte = "0.15"
 toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse", "display"] }
 toml_edit = { version = "0.25.19", default-features = false, features = ["parse", "display"] }
 ttf-parser = "0.25"
+foldhash = "0.2"
 wgpu = "30"
 winit = "0.30"
 

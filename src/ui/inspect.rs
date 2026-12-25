@@ -2,13 +2,13 @@ use super::bar::{effort_label, model_label, remaining, CLOCK, REPAIR};
 use super::markdown;
 use super::anim::{bezier, EASE, FAST};
 use super::quote;
-use super::{ACTION_FILL, ADD_BG, ADD_ON, ADDED, AMBER, BUBBLE, DEL_BG, DEL_ON, DIM, FAINT, FLOAT, Font, HAIR, HOVER, KEY, LINE, MINE, NOTE, RED, REMOVED, Rect, Scroll, TEXT, Ui, veil, ROUND, ROUND_CARD, ROUND_TIP, ROW_LIST, S12, S16, S24, S32, S4, S8};
+use super::{Keyed, ACTION_FILL, ADD_BG, ADD_ON, ADDED, AMBER, BUBBLE, DEL_BG, DEL_ON, DIM, FAINT, FLOAT, Font, HAIR, HOVER, KEY, LINE, MINE, NOTE, RED, REMOVED, Rect, Scroll, TEXT, Ui, veil, ROUND, ROUND_CARD, ROUND_TIP, ROW_LIST, S12, S16, S24, S32, S4, S8};
 use crate::agents::diff::Hunk;
 use crate::agents::{Agent, Permission, Status, Step, Touched};
 use glam::Vec2;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 
 pub const TABS: [&str; 6] = ["Messages", "Tool calls", "Files", "Diff", "Terminal", "Preview"];
@@ -878,7 +878,7 @@ fn notebook_hunks(path: &str, hunks: &[Hunk], whole: Option<&[String]>) -> Optio
     if !path.ends_with(".ipynb") {
         return None;
     }
-    let mut h = DefaultHasher::new();
+    let mut h = super::hasher();
     (path, whole.map(<[String]>::len)).hash(&mut h);
     hunks.iter().for_each(|k| (k.old_start, k.new_start, &k.lines).hash(&mut h));
     NOTEBOOK_DIFFS.with_borrow_mut(|cache| {
@@ -1244,7 +1244,7 @@ pub fn file_tree(ui: &mut Ui, id: &str, files: &[(&str, &[Hunk])], whose: &dyn F
 }
 
 fn hash_of(what: impl Hash) -> u64 {
-    let mut h = DefaultHasher::new();
+    let mut h = super::hasher();
     what.hash(&mut h);
     h.finish()
 }
@@ -1263,7 +1263,7 @@ fn step_place(s: &Step) -> u64 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn tool_runs(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open: &mut HashSet<u64>, folds: &mut HashMap<u64, f32>, at: Rect, view: Option<Rect>, now: u64) -> f32 {
+fn tool_runs(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open: &mut HashSet<u64>, folds: &mut Keyed<f32>, at: Rect, view: Option<Rect>, now: u64) -> f32 {
     let (files, tools): (Vec<_>, Vec<_>) = steps.iter().copied().partition(|s| s.1.change.is_some());
     let mut h = 0.0;
     for (part, id) in [(tools, id), (files, hash_of((id, "files")))].into_iter().filter(|p| !p.0.is_empty()) {
@@ -1273,21 +1273,25 @@ fn tool_runs(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open
 }
 
 #[allow(clippy::too_many_arguments)]
-fn tool_run(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open: &mut HashSet<u64>, folds: &mut HashMap<u64, f32>, at: Rect, view: Option<Rect>, now: u64) -> f32 {
+fn tool_run(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open: &mut HashSet<u64>, folds: &mut Keyed<f32>, at: Rect, view: Option<Rect>, now: u64) -> f32 {
     let (size, gap) = (ui.px(13.0), ui.px(6.0));
     let line = (size * LINE).round();
     let row = line + ui.px(4.0);
+    let older = steps.len().saturating_sub(RUN_SHOWN);
+    let keys: Vec<u64> = steps.iter().map(|(_, s)| hash_of((&s.id, s.at, &s.tool, &s.arg))).collect();
+    for k in keys.iter().copied().chain([id]) {
+        folds.entry(k).or_insert_with(|| ui.fold(k, open.contains(&k)));
+    }
+    if view.is_none() && keys.iter().all(|k| folds[k] == 0.0) {
+        let head = if older > 0 { row } else { 0.0 };
+        return head + older as f32 * row * folds[&id] + (steps.len() - older) as f32 * row;
+    }
     let tools = steps.iter().map(|s| ui.measure(&s.1.tool, size, Font::Text)).fold(0.0, f32::max).min(at.w * 0.3);
     let x = at.x + ui.px(S16);
     let text_x = x + tools + ui.px(S12);
     let room = (at.x + at.w - text_x).max(1.0);
     let full = (at.x + at.w - x).max(1.0);
     let cut: Vec<bool> = steps.iter().map(|s| ui.measure(&s.1.tool, size, Font::Text) > tools + 0.5).collect();
-    let older = steps.len().saturating_sub(RUN_SHOWN);
-    let keys: Vec<u64> = steps.iter().map(|(_, s)| hash_of((&s.id, s.at, &s.tool, &s.arg))).collect();
-    for k in keys.iter().copied().chain([id]) {
-        folds.entry(k).or_insert_with(|| ui.collapse(&format!("run:{k}"), open.contains(&k)));
-    }
     let heights: Vec<f32> = steps
         .iter()
         .zip(&keys)
@@ -1467,7 +1471,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     let ui_pad = ui.px(S32);
     let shown = |path: &str| Path::new(path).strip_prefix(&a.folder).map_or(path.to_string(), |p| p.display().to_string());
     let key = |text: &str| {
-        let mut h = DefaultHasher::new();
+        let mut h = super::hasher();
         text.hash(&mut h);
         h.finish()
     };
@@ -1512,7 +1516,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     }
     let run_id = |i: usize| hash_of(("run", &a.id, a.past.len() + i));
     let run_at = |x: f32, y: f32| Rect::new(x, y, view.w - ui_pad, 0.0);
-    let mut run_folds = HashMap::new();
+    let mut run_folds = Keyed::default();
     let run_h: Vec<f32> = runs.iter().enumerate().map(|(i, r)| if r.is_empty() { 0.0 } else { tool_runs(ui, &a.folder, r, run_id(i), open, &mut run_folds, run_at(view.x, 0.0), None, now) + gap }).collect();
     let before = run_h.first().copied().unwrap_or(0.0);
     let (tile, tile_gap) = (ui.px(96.0), ui.px(8.0));
@@ -1553,7 +1557,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         Some(s) => step_place(s),
         None => hash_of(("message", &a.id, a.past.len() + i)),
     };
-    let folds: Vec<f32> = if tab == 0 { a.messages.iter().map(|m| if m.thinking { ui.collapse(&format!("thinking-fold:{}", key(&m.text)), open.contains(&key(&m.text))) } else { 0.0 }).collect() } else { Vec::new() };
+    let folds: Vec<f32> = if tab == 0 { a.messages.iter().map(|m| if m.thinking { let k = key(&m.text); ui.fold(hash_of(("thinking", k)), open.contains(&k)) } else { 0.0 }).collect() } else { Vec::new() };
     let mut own = vec![0.0; rows.len()];
     let mut cuts: Vec<Option<f32>> = vec![None; rows.len()];
     let (list, past) = (hash_of(("rows", &a.id, tab)), if tab == 0 { a.past.len() } else { 0 });
@@ -1995,7 +1999,7 @@ pub fn team(ui: &mut Ui, a: &Agent, agents: &[Agent], now: u64, scroll: &mut Scr
     let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(28.0));
     let view = ui.well(card);
     let key = |i: usize, title: &str| {
-        let mut h = DefaultHasher::new();
+        let mut h = super::hasher();
         format!("phase:{i}:{title}").hash(&mut h);
         h.finish()
     };
@@ -2550,6 +2554,27 @@ mod tests {
         assert!(asking.contains(deny));
         let (_, answer) = card(&mut ui_at(deny, true), store.get("a").unwrap(), &Touched::of(store.get("a").unwrap()), 0, Vec2::new(100.0, 100.0), None, KEYS, &mut false);
         assert_eq!(answer, Some(false));
+    }
+
+    #[test]
+    fn closed_tool_calls_are_as_tall_unmeasured_as_drawn() {
+        let mut ui = Ui::new();
+        let steps: Vec<Step> = (0..7).map(|n| Step { tool: "Bash".into(), arg: format!("run {n} ").repeat(40), id: format!("t{n}"), detail: "why".into(), ..Default::default() }).collect();
+        let mut open = HashSet::new();
+        for (len, shown) in [(2, false), (7, false), (7, true)] {
+            let part: Vec<(usize, &Step)> = steps[..len].iter().enumerate().collect();
+            for _ in 0..3 {
+                ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.05);
+                if shown {
+                    open.insert(9);
+                }
+                let (at, mut folds) = (Rect::new(0.0, 0.0, 600.0, 0.0), Keyed::default());
+                let quick = tool_run(&mut ui, Path::new("."), &part, 9, &mut open, &mut folds, at, None, 0);
+                let drawn = tool_run(&mut ui, Path::new("."), &part, 9, &mut open, &mut folds, at, Some(Rect::new(0.0, 0.0, 800.0, 600.0)), 0);
+                assert!((quick - drawn).abs() < 0.01 && quick > 0.0, "{len} {shown}: {quick} vs {drawn}");
+                ui.end();
+            }
+        }
     }
 
     #[test]

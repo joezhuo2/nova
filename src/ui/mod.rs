@@ -41,7 +41,7 @@ use glyphon::{Attrs,Buffer, Color, Cursor, Family, FontSystem, Metrics, Shaping,
 use crate::privacy;
 use input::TextInput;
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use winit::keyboard::{ModifiersState, NamedKey};
 
 const BEAM_SECONDS: f32 = 3.0;
@@ -53,6 +53,7 @@ const HINT_WARM: f32 = 0.5;
 const HINT_FADE: f32 = 0.12;
 const FADE_STEPS: usize = 8;
 const FREED: usize = 16;
+const KEPT: f64 = 20.0;
 const FREE_BUDGET: std::time::Duration = std::time::Duration::from_millis(1);
 const SCROLL_RATE: f32 = 5.0;
 pub const LINE: f32 = 1.3;
@@ -247,6 +248,7 @@ pub struct Quad {
 }
 
 type TextKey = u64;
+pub type Keyed<V> = HashMap<TextKey, V, foldhash::fast::RandomState>;
 
 pub const THUMB: u32 = 128;
 pub const THUMB_SLOTS: usize = 16;
@@ -280,6 +282,7 @@ struct Tall {
     keys: Vec<TextKey>,
     doc: Option<TextKey>,
     used: bool,
+    near: f64,
     pictured: Option<u64>,
 }
 
@@ -295,6 +298,7 @@ struct TextItem {
     pos: Vec2,
     clip: Rect,
     color: [u8; 4],
+    sweep: f32,
 }
 
 struct Grid {
@@ -361,6 +365,10 @@ pub struct Ui {
     pub scale: f32,
     pub dt: f32,
     pub time: f32,
+    pub clock: f64,
+    pulses: Vec<anim::Pulse>,
+    swift: bool,
+    ribbon: (f32, Vec<orb::Dot>),
     pub inputs: Vec<TextInput>,
     pub access: Vec<Access>,
     pub ring: Option<String>,
@@ -394,9 +402,10 @@ pub struct Ui {
     menus: Vec<Rect>,
     open_menus: Vec<Rect>,
     held: Vec<Rect>,
-    docs: HashMap<TextKey, (std::rc::Rc<(Vec<markdown::Piece>, Vec<String>)>, bool)>,
-    heights: HashMap<TextKey, Tall>,
-    last: HashMap<TextKey, TextKey>,
+    docs: Keyed<(std::rc::Rc<(Vec<markdown::Piece>, Vec<String>)>, bool)>,
+    heights: Keyed<Tall>,
+    last: Keyed<TextKey>,
+    folds: Keyed<(f32, bool)>,
     laid: std::time::Duration,
     lay_budget: std::time::Duration,
     pub unsettled: bool,
@@ -446,7 +455,7 @@ pub struct Ui {
     grid: Option<Grid>,
     fonts: FontSystem,
     swash: SwashCache,
-    cache: HashMap<TextKey, Cached>,
+    cache: Keyed<Cached>,
     quads: Vec<Quad>,
     texts: Vec<TextItem>,
     hits: Vec<Rect>,
@@ -541,8 +550,13 @@ fn find_spans(text: &str, query: &str) -> Vec<(usize, usize)> {
     spans
 }
 
+fn hasher() -> impl Hasher {
+    static SEED: std::sync::LazyLock<foldhash::quality::RandomState> = std::sync::LazyLock::new(Default::default);
+    SEED.build_hasher()
+}
+
 fn hash_of(what: impl Hash) -> TextKey {
-    let mut hasher = DefaultHasher::new();
+    let mut hasher = hasher();
     what.hash(&mut hasher);
     hasher.finish()
 }
@@ -620,6 +634,10 @@ impl Ui {
             scale: 1.0,
             dt: 0.0,
             time: 0.0,
+            clock: 0.0,
+            pulses: Vec::new(),
+            swift: false,
+            ribbon: (f32::NAN, Vec::new()),
             inputs: Vec::new(),
             access: Vec::new(),
             ring: None,
@@ -651,9 +669,10 @@ impl Ui {
             menus: Vec::new(),
             open_menus: Vec::new(),
             held: Vec::new(),
-            docs: HashMap::new(),
-            heights: HashMap::new(),
-            last: HashMap::new(),
+            docs: Keyed::default(),
+            heights: Keyed::default(),
+            last: Keyed::default(),
+            folds: Keyed::default(),
             laid: std::time::Duration::ZERO,
             lay_budget: if cfg!(test) { std::time::Duration::MAX } else { std::time::Duration::from_millis(2) },
             unsettled: false,
@@ -699,7 +718,7 @@ impl Ui {
             grid: None,
             fonts,
             swash: SwashCache::new(),
-            cache: HashMap::new(),
+            cache: Keyed::default(),
             quads: Vec::new(),
             texts: Vec::new(),
             hits: Vec::new(),
@@ -715,7 +734,9 @@ impl Ui {
     pub fn begin(&mut self, size: Vec2, scale: f32, dt: f32) {
         (self.size, self.scale, self.dt) = (size, scale, dt);
         self.time += dt;
-        self.breathing = false;
+        self.clock += dt as f64;
+        self.pulses.clear();
+        (self.breathing, self.swift) = (false, false);
         (self.unsettled, self.laid) = (false, std::time::Duration::ZERO);
         if self.input.pressed && !self.input.cursor.is_some_and(|p| self.open_menus.iter().any(|m| m.contains(p))) {
             self.selection = None;
@@ -932,6 +953,7 @@ impl Ui {
             self.last.retain(|_, k| self.cache.contains_key(k) || self.heights.contains_key(k));
         }
         self.tweens.retain(|_, t| std::mem::take(&mut t.1));
+        self.folds.retain(|_, t| std::mem::take(&mut t.1));
         self.swaps.retain(|_, s| std::mem::take(&mut s.used));
         self.counts.retain(|_, c| std::mem::take(&mut c.used));
         self.media.trim(self.time);
@@ -952,13 +974,13 @@ impl Ui {
 
     fn push_text(&mut self, src: Src, pos: Vec2, clip: Rect, color: [u8; 4]) {
         if self.cover.is_empty() {
-            return self.texts.push(TextItem { src, pos, clip, color });
+            return self.texts.push(TextItem { src, pos, clip, color, sweep: 0.0 });
         }
         let mut parts = vec![clip];
         for c in self.cover.iter().filter(|c| c.overlaps(&clip)) {
             parts = parts.iter().flat_map(|r| r.minus(c)).collect();
         }
-        self.texts.extend(parts.into_iter().map(|clip| TextItem { src, pos, clip, color }));
+        self.texts.extend(parts.into_iter().map(|clip| TextItem { src, pos, clip, color, sweep: 0.0 }));
     }
 
     fn solid(&self, c: [f32; 4]) -> [f32; 4] {
@@ -1076,9 +1098,15 @@ impl Ui {
         (key, size)
     }
 
-    fn remembered(&mut self, memo: TextKey) -> Option<f32> {
+    fn remembered(&mut self, memo: TextKey, near: bool) -> Option<f32> {
         let t = self.heights.get_mut(&memo)?;
         t.used = true;
+        if near {
+            t.near = self.clock;
+        }
+        if self.clock - t.near > KEPT {
+            return Some(t.h);
+        }
         t.keys.iter().for_each(|k| _ = self.cache.get_mut(k).map(|c| c.used = true));
         t.doc.and_then(|d| self.docs.get_mut(&d)).into_iter().for_each(|d| d.1 = true);
         Some(t.h)
@@ -1089,11 +1117,11 @@ impl Ui {
         let marks = if rich { self.run_marks() } else { Vec::new() };
         let memo = hash_of((text_key, wrap.to_bits(), self.lit(), marks, privacy::stamp()));
         if self.heights.get(&memo).is_some_and(|t| t.pictured.is_none_or(|at| at == self.media.changed)) {
-            return self.remembered(memo).unwrap_or_default();
+            return self.remembered(memo, near).unwrap_or_default();
         }
         if !near && self.laid >= self.lay_budget {
             self.unsettled = true;
-            let old = self.last.get(&text_key).copied().and_then(|k| self.remembered(k));
+            let old = self.last.get(&text_key).copied().and_then(|k| self.remembered(k, near));
             return old.unwrap_or_else(|| text.lines().map(|l| (l.len() as f32 * size * 0.5 / wrap.max(size)).ceil().max(1.0)).sum::<f32>() * (size * LINE).round());
         }
         let start = std::time::Instant::now();
@@ -1105,7 +1133,7 @@ impl Ui {
             (extent.y, vec![key], None)
         };
         self.laid = self.laid.saturating_add(start.elapsed());
-        self.heights.insert(memo, Tall { h, keys, doc, used: true, pictured: (self.media.looks != looks).then_some(self.media.changed) });
+        self.heights.insert(memo, Tall { h, keys, doc, used: true, near: self.clock, pictured: (self.media.looks != looks).then_some(self.media.changed) });
         self.last.insert(text_key, memo);
         h
     }
@@ -1433,7 +1461,9 @@ impl Ui {
             slices.push((Rect { y: view.y + from, h, ..view }, 1.0 - above * gone));
             slices.push((Rect { y: view.y + view.h - from - h, h, ..view }, 1.0 - below * gone));
         }
-        for t in std::mem::take(&mut self.texts) {
+        let texts = std::mem::take(&mut self.texts);
+        self.texts.reserve(texts.len() + slices.len() * 2);
+        for t in texts {
             let tall = match t.src {
                 Src::Label(key) => self.cache.get(&key).map_or(0.0, |c| c.size.y),
                 Src::Input(_) => 0.0,
@@ -1760,16 +1790,28 @@ impl Ui {
         picked
     }
 
-    pub fn signature(&self) -> Option<u64> {
+    pub fn signature(&self) -> (Option<u64>, u64) {
+        let words = self.words(|t| t.sweep == 0.0);
         if self.snap || self.wipe.is_some() || !self.media.uploads.is_empty() || !self.media.dropped.is_empty() || !self.thumbs.pending.is_empty() {
-            return None;
+            return (None, words);
         }
-        let mut h = DefaultHasher::new();
+        let mut h = hasher();
+        let mut from = 0;
+        for p in &self.pulses {
+            h.write(bytemuck::cast_slice(&self.quads[from..p.at.start]));
+            (p.at.len(), p.bits()).hash(&mut h);
+            from = p.at.end;
+        }
+        h.write(bytemuck::cast_slice(&self.quads[from..]));
+        (&self.textured, words, self.words(|t| t.sweep > 0.0)).hash(&mut h);
+        (Some(h.finish()), words)
+    }
+
+    fn words(&self, pick: impl Fn(&&TextItem) -> bool) -> u64 {
+        let mut h = hasher();
         [self.size.x, self.size.y, self.scale, self.flat, self.light].map(f32::to_bits).hash(&mut h);
-        h.write(bytemuck::cast_slice(&self.quads));
-        self.textured.hash(&mut h);
-        for t in &self.texts {
-            [t.pos.x, t.pos.y, t.clip.x, t.clip.y, t.clip.w, t.clip.h].map(f32::to_bits).hash(&mut h);
+        for t in self.texts.iter().filter(pick) {
+            [t.pos.x, t.pos.y, t.clip.x, t.clip.y, t.clip.w, t.clip.h, t.sweep].map(f32::to_bits).hash(&mut h);
             t.color.hash(&mut h);
             match t.src {
                 Src::Label(key) => key.hash(&mut h),
@@ -1781,7 +1823,7 @@ impl Ui {
                 }
             }
         }
-        Some(h.finish())
+        h.finish()
     }
 
     #[cfg(test)]
@@ -1793,10 +1835,13 @@ impl Ui {
         }).collect()
     }
 
-    pub fn text_areas(&mut self) -> (&mut FontSystem, &mut SwashCache, Vec<TextArea<'_>>) {
+    pub fn text_areas(&mut self, swept: bool) -> (&mut FontSystem, &mut SwashCache, Vec<TextArea<'_>>) {
+        let slices: Vec<TextItem> = self.texts.iter().filter(|t| swept && t.sweep > 0.0).flat_map(|t| self.sweep(t).map(|(clip, color)| TextItem { clip, color, ..*t })).collect();
         let Ui { fonts, swash, texts, cache, inputs, .. } = self;
         let areas = texts
             .iter()
+            .filter(|t| !swept && t.sweep == 0.0)
+            .chain(&slices)
             .filter_map(|t| {
                 let buffer = match &t.src {
                     Src::Label(key) => &cache.get(key)?.buffer,
@@ -1830,7 +1875,7 @@ mod tests {
             ui.light = light;
             ui.fill(Rect::new(x, 10.0, 40.0, 20.0), 4.0, HOVER);
             ui.text(text, Vec2::new(20.0, 40.0), 13.0, TEXT, Font::Text, None);
-            let look = ui.signature().unwrap();
+            let look = ui.signature().0.unwrap();
             ui.end();
             look
         };
@@ -1838,7 +1883,7 @@ mod tests {
         assert_eq!(first, look("7s ago", 10.0, 0.0));
         assert!([look("8s ago", 10.0, 0.0), look("7s ago", 11.0, 0.0), look("7s ago", 10.0, 1.0)].iter().all(|l| *l != first));
         ui.wipe = Some((Vec2::ZERO, 1.0));
-        assert_eq!(ui.signature(), None, "a frame with more to it than quads and text is always drawn");
+        assert_eq!(ui.signature().0, None, "a frame with more to it than quads and text is always drawn");
     }
 
     #[test]
