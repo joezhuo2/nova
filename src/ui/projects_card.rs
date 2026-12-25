@@ -44,6 +44,8 @@ enum Do {
     Resolve(String, bool),
     Folder,
     Unfolder(usize),
+    Notes,
+    NoNotes,
 }
 
 fn icon(act: &Do) -> Option<&'static str> {
@@ -346,6 +348,11 @@ impl Shell {
                     }
                     let chips = vec![("Add", Do::Folder, "Pick another folder that new chats in this project can read and edit")];
                     rows.push(Row { chips, ..line("project-folder-add", "Add a folder to this project…", TEXT) });
+                    let (text, chips) = match &pr.notes {
+                        Some(f) => (format!("Long-term notes: {}", crate::privacy::place(f)), vec![("Change", Do::Notes, "Pick another folder of Markdown notes for this project"), ("Remove", Do::NoNotes, "This project uses the notes folder from Settings again; the notes stay")]),
+                        None => ("Long-term notes: the folder from Settings".to_string(), vec![("Choose", Do::Notes, "Pick a folder of Markdown notes only this project's chats search and read")]),
+                    };
+                    rows.push(Row { chips, ..line("project-notes", text, TEXT) });
                 }
                 DESIGN => self.project_design(ui, p, i, view, focused),
                 _ => rows = self.thread_rows(ui, v, &pr),
@@ -534,6 +541,14 @@ impl Shell {
             Some(Do::Pause) => action = p.folder.clone().map(Action::Pause),
             Some(Do::Resolve(id, on)) => action = Some(Action::Resolve(id, on)),
             Some(Do::Folder) => action = p.folder.clone().map(Action::ProjectFolder),
+            Some(Do::Notes) => action = p.folder.clone().map(|f| Action::NotesFolder(Some(f))),
+            Some(Do::NoNotes) => {
+                if let Some(i) = open {
+                    self.config.projects[i].notes = None;
+                    self.notes_moved();
+                    say(self, true, "This project uses the notes folder from Settings".into());
+                }
+            }
             Some(Do::Unfolder(k)) => {
                 if let Some(i) = open {
                     let gone = self.config.projects[i].folders.remove(k);

@@ -580,16 +580,22 @@ pub fn recount(hub: &Counts, dir: &Path, every: Duration) -> Option<Arc<Uses>> {
 }
 
 pub fn search(dir: &Path, query: &str, kind: Option<&str>, now: u64) -> Result<String, String> {
+    search_by(dir, query, kind, now, crate::meaning::rank)
+}
+
+fn search_by(dir: &Path, query: &str, kind: Option<&str>, now: u64, rank: impl FnOnce(&str, &[String]) -> Option<Vec<f32>>) -> Result<String, String> {
     let kind = kind.map(known).transpose()?;
     let words: Vec<String> = query.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 1).map(String::from).collect();
+    let kinds = KINDS.iter().map(|k| k.0).filter(|k| kind.is_none_or(|x| x == *k));
+    let all: Vec<_> = kinds.flat_map(|k| entries(dir, k).into_iter().enumerate().map(move |(i, e)| (k, i + 1, e))).collect();
+    let near = Some(all.iter().map(|(_, _, e)| e.text.clone()).collect::<Vec<_>>()).filter(|t| !words.is_empty() && !t.is_empty()).and_then(|t| rank(query, &t)).unwrap_or_default();
     let mut hits = Vec::new();
-    for k in KINDS.iter().map(|k| k.0).filter(|k| kind.is_none_or(|x| x == *k)) {
-        for (i, e) in entries(dir, k).into_iter().enumerate() {
-            let hay = format!("{k} {} {}", e.text, e.evidence.source.as_deref().unwrap_or_default()).to_lowercase();
-            let score = words.iter().filter(|w| hay.contains(w.as_str())).count();
-            if words.is_empty() || score > 0 {
-                hits.push((score, k, i + 1, e));
-            }
+    for (at, (k, n, e)) in all.into_iter().enumerate() {
+        let hay = format!("{k} {} {}", e.text, e.evidence.source.as_deref().unwrap_or_default()).to_lowercase();
+        let found = words.iter().filter(|w| hay.contains(w.as_str())).count();
+        let near = near.get(at).copied().unwrap_or(0.0).max(0.0);
+        if words.is_empty() || found > 0 || near >= crate::meaning::NEAR {
+            hits.push((((found as f32 / words.len().max(1) as f32 + near) * 1000.0) as u32, k, n, e));
         }
     }
     hits.sort_by_key(|(score, _, _, e)| (e.retired.is_some(), e.model != HUMAN, Reverse(*score), Reverse(e.at.unwrap_or(0))));
@@ -1636,5 +1642,19 @@ mod tests {
         assert_eq!(pick(false, Some(folder.join("x")), &folder, Some("chat")), None);
         assert!(!folder.join(".nova").exists() && !folder.join(".git").join("info").exists());
         _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn search_finds_by_meaning_when_no_word_matches() {
+        let dir = std::env::temp_dir().join(format!("nova-context-near-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        for text in ["The cloud login expires after an hour", "Icons use the feather set"] {
+            add(&dir, "facts", text, "high", "m", 100).unwrap();
+        }
+        let near = |_: &str, t: &[String]| Some(t.iter().map(|t| if t.contains("login") { 0.8 } else { 0.1 }).collect());
+        let by_meaning = search_by(&dir, "authentication timeout", None, 200, near).unwrap();
+        assert!(by_meaning.contains("expires") && !by_meaning.contains("feather"), "{by_meaning}");
+        assert!(search_by(&dir, "authentication timeout", None, 200, |_, _| None).unwrap().starts_with("No entries match"));
+        _ = std::fs::remove_dir_all(&dir);
     }
 }

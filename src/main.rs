@@ -31,6 +31,7 @@ mod scene;
 mod setup;
 mod simulator;
 mod sites;
+mod meaning;
 mod memory;
 mod instructions;
 mod issue;
@@ -48,6 +49,7 @@ mod toast;
 mod ui;
 mod update;
 mod usage;
+mod vault;
 mod doctor;
 mod notes;
 mod voice;
@@ -2944,6 +2946,7 @@ impl State {
         let timed = self.shell.config.estimates;
         let on = |video| !make::usable(&self.shell.config.providers, video).is_empty();
         s.makes = [(make::IMAGE, on(false)), (make::VIDEO, on(true))].iter().filter(|m| m.1).map(|m| m.0).collect::<Vec<_>>().join(" ");
+        s.notes = !self.demo && self.shell.config.notes_for(from.unwrap_or_default(), folder).is_some();
         args.extend(s.args(&token, calls, self.shell.config.computer && cfg!(windows) && !self.demo, timed, task.as_deref().map(|t| (t, called)), role.as_deref()));
         if timed {
             calls::tell_time(args);
@@ -2998,6 +3001,24 @@ impl State {
         std::thread::spawn(move || _ = c.reply.send(computer::run(&c.tool, &c.args)));
     }
 
+    fn notes_of(&self, id: &str) -> Option<vault::Place> {
+        self.shell.config.notes_for(id, &self.store.get(id)?.home).filter(|_| !self.demo)
+    }
+
+    fn notes(&mut self, c: calls::Call) {
+        let Some(place) = self.notes_of(&c.caller) else {
+            _ = c.reply.send(Err("The user has not chosen a notes folder".into()));
+            return;
+        };
+        let title = self.store.get(&c.caller).map(|a| a.title.clone()).unwrap_or_default();
+        let who = vault::Asker { id: c.caller, title, mask: privacy::mask(), auto: self.shell.config.notes_auto };
+        let (hub, proxy) = (self.shell.vault.clone(), self.proxy.clone());
+        std::thread::spawn(move || {
+            _ = c.reply.send(vault::call(&hub, &place, &who, &c.tool, &c.args));
+            _ = proxy.send_event(UserEvent::Lines);
+        });
+    }
+
     fn make(&mut self, c: calls::Call) {
         let video = c.tool == make::VIDEO;
         let picked = make::pick(c.args["model"].as_str(), &make::usable(&self.shell.config.providers, video), if video { "a video" } else { "a picture" });
@@ -3048,9 +3069,13 @@ impl State {
                     return;
                 }
             },
+            t if t.starts_with(vault::PREFIX) => match self.denied(&c) {
+                Some(why) => Err(why),
+                None => return self.notes(c),
+            },
             _ if sends && self.shell.config.paused(&c.caller) => Err("The user paused this project: stop here until they resume it".into()),
             "list_targets" => Ok(self.targets(&c.caller)),
-            goal::TOOL => self.shell.goals.get_mut(&c.caller).ok_or_else(|| "The user set no goal for this chat".to_string()).and_then(|g| g.report(&c.args)),
+            goal::TOOL => self.shell.goals.get_mut(&c.caller).ok_or_else(|| "The user set no goal for this chat".to_string()).and_then(|g| g.report(&c.args)).map(|said| if c.args["state"] == "met" && self.notes_of(&c.caller).is_some() { format!("{said} {}", vault::KEEP) } else { said }),
             team::RESULT => return self.thread_result(c),
             team::TASKS => self.task_list(&c.caller, &c.args),
             calls::TIME => calls::estimate(&mut self.store, &c.caller, &c.args, context::now()),
@@ -3072,7 +3097,8 @@ impl State {
                 let ready = folder.map_or(String::new(), |f| self.shell.team.fresh(&f));
                 self.shell.team.save();
                 let tidy = self.project_memory(&c.caller).or_else(|| self.store.task(&c.caller).cloned()).and_then(|dir| context::tidy(&dir));
-                Ok(format!("Resolved chat {chat}; send_message opens it again. {ready} {}", tidy.unwrap_or_default()).trim_end().into())
+                let keep = self.notes_of(&c.caller).map_or("", |_| vault::KEEP);
+                Ok(format!("Resolved chat {chat}; send_message opens it again. {ready} {} {keep}", tidy.unwrap_or_default()).trim_end().into())
             }
             "send_message" | "read_reply" if self.store.get(&chat).is_none() => Err(format!("Chat {chat} is being read from disk: try again in a few seconds. If this repeats, it is gone, so start a new one")),
             "send_message" => calls::prompt(c.args["prompt"].as_str().unwrap_or_default()).and_then(|text| Ok((text, calls::handed(&c.args)?))).and_then(|(text, role)| {
@@ -3944,6 +3970,19 @@ impl State {
             Some(Action::ProjectFolder(folder)) => {
                 if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
                     self.shell.add_project_folder(&folder, dir);
+                }
+                (self.ui.input.down, self.dragging) = (false, false);
+            }
+            Some(Action::NotesFolder(project)) => {
+                if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
+                    self.shell.choose_notes(project.as_deref(), dir);
+                }
+                (self.ui.input.down, self.dragging) = (false, false);
+            }
+            Some(Action::NotesNever) => {
+                let from = self.shell.config.notes_places().into_iter().next().map(|p| p.root).unwrap_or_default();
+                if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).set_directory(from).pick_folder() {
+                    self.shell.never_notes(dir);
                 }
                 (self.ui.input.down, self.dragging) = (false, false);
             }

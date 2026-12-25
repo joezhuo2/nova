@@ -63,6 +63,7 @@ pub struct Server {
     pub calls: mpsc::Receiver<Call>,
     pub makes: String,
     pub thread: bool,
+    pub notes: bool,
     stop: Arc<AtomicBool>,
 }
 
@@ -85,7 +86,7 @@ impl Server {
                 std::thread::spawn(move || serve(stream, &known, &tx, &*wake));
             }
         });
-        Ok(Server { port, tokens, calls, makes: String::new(), thread: false, stop })
+        Ok(Server { port, tokens, calls, makes: String::new(), thread: false, notes: false, stop })
     }
 
     pub fn token(&self) -> String {
@@ -126,10 +127,16 @@ impl Server {
         if self.thread {
             env[crate::team::ENV] = "1".into();
         }
+        if self.notes {
+            env[crate::vault::ENV] = "1".into();
+        }
         let own = [(self.thread, crate::team::RESULT), (role.is_some(), crate::team::TASKS)].into_iter().filter(|t| t.0).map(|t| format!("--allowedTools={OURS}{}", t.1));
         let server = json!({"type": "stdio", "command": exe, "args": ["--mcp"], "env": env});
         let mut args = vec!["--mcp-config".into(), json!({"mcpServers": {NAME: server}}).to_string(), format!("--allowedTools={OURS}{}", crate::preview::DRAFT), format!("--allowedTools={OURS}{}", crate::goal::TOOL), format!("--allowedTools={OURS}{}", crate::joint::HEAVY), format!("--allowedTools={OURS}{}", crate::joint::EDIT)];
         args.extend(own);
+        if self.notes {
+            args.extend(crate::vault::tools().as_array().into_iter().flatten().filter_map(|t| Some(format!("--allowedTools={OURS}{}", t["name"].as_str()?))));
+        }
         args
     }
 }
@@ -150,7 +157,7 @@ fn serve(stream: TcpStream, tokens: &Mutex<HashMap<String, (String, bool)>>, tx:
     let Ok(v) = serde_json::from_str::<Value>(&line) else { return };
     let caller = v["token"].as_str().and_then(|t| tokens.lock().unwrap_or_else(|e| e.into_inner()).get(t).cloned());
     let (tool, args) = (v["tool"].as_str().unwrap_or_default().to_string(), v["args"].clone());
-    let Some(caller) = caller.filter(|c| c.1 || tool.starts_with("preview_") || tool.starts_with(crate::computer::PREFIX) || tool.starts_with(crate::simulator::PREFIX) || tool == TIME || tool == crate::goal::TOOL || tool == crate::team::RESULT || crate::joint::open(&tool) || makes(&tool)).map(|c| c.0) else {
+    let Some(caller) = caller.filter(|c| c.1 || tool.starts_with("preview_") || tool.starts_with(crate::computer::PREFIX) || tool.starts_with(crate::simulator::PREFIX) || tool == TIME || tool == crate::goal::TOOL || tool.starts_with(crate::vault::PREFIX) || tool == crate::team::RESULT || crate::joint::open(&tool) || makes(&tool)).map(|c| c.0) else {
         _ = writeln!(&stream, "{}", json!({"error": "This chat can no longer call other chats"}));
         return;
     };
@@ -164,7 +171,7 @@ fn serve(stream: TcpStream, tokens: &Mutex<HashMap<String, (String, bool)>>, tx:
         })
     };
     let wait = if tool == "read_reply" { wait_of(&args) } else { 0 };
-    let mut said = ask(args.clone(), if makes(&tool) { crate::make::WAIT + 60 } else if wait > 0 { wait } else if tool == crate::team::RESULT { 60 } else if tool.starts_with(crate::simulator::PREFIX) { crate::simulator::WITHIN } else if crate::joint::slow(&tool) { MOST_WAIT } else { 15 });
+    let mut said = ask(args.clone(), if makes(&tool) { crate::make::WAIT + 60 } else if wait > 0 { wait } else if tool == crate::team::RESULT { 60 } else if tool.starts_with(crate::simulator::PREFIX) { crate::simulator::WITHIN } else if tool.starts_with(crate::vault::PREFIX) { crate::vault::WITHIN } else if crate::joint::slow(&tool) { MOST_WAIT } else { 15 });
     if crate::joint::slow(&tool) && said.as_ref().is_err_and(|e| e.starts_with("Nova did not answer")) {
         said = Ok("It still runs. Nova messages you with the result, so do not call it again".into());
     }
@@ -355,6 +362,9 @@ pub fn answer(msg: &Value, calls: bool, computer: bool, timed: bool, context: Op
             }
             if let (Some(list), true) = (all.as_array_mut(), timed) {
                 list.push(time_tool());
+            }
+            if let (Some(list), true) = (all.as_array_mut(), std::env::var_os(crate::vault::ENV).is_some()) {
+                list.extend(crate::vault::tools().as_array().into_iter().flatten().cloned());
             }
             if let (Some(list), Ok(on)) = (all.as_array_mut(), std::env::var(MAKES)) {
                 list.extend(crate::make::tools().as_array().into_iter().flatten().filter(|t| on.split(' ').any(|w| t["name"] == w)).cloned());

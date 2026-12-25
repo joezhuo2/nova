@@ -32,6 +32,10 @@ use winit::keyboard::NamedKey;
 
 #[path = "memory_card.rs"]
 mod memory_card;
+#[path = "vault_card.rs"]
+mod vault_card;
+#[path = "vault_rows.rs"]
+mod vault_rows;
 #[path = "skills_card.rs"]
 mod skills;
 #[path = "help_card.rs"]
@@ -476,6 +480,7 @@ const GROUPS: [Group; 3] = [
             ("memory", memory_card::NOTES, "Memory"),
             ("cloud", CLOUD, "Cloud session"),
             ("import", CHATS, "Import sessions"),
+            ("vault", vault_card::BOOK, "Notes"),
         ],
     },
 ];
@@ -530,6 +535,7 @@ struct SettingRows {
     away: Vec<remote_rows::Row>,
     rules: Vec<standard_rows::Row>,
     designs: Vec<design_rows::Row>,
+    vaults: Vec<vault_rows::Row>,
     items: usize,
     known: usize,
     logins: Vec<login_rows::Row>,
@@ -670,6 +676,8 @@ pub enum Action {
     AddProject,
     ProjectParent,
     ProjectFolder(PathBuf),
+    NotesFolder(Option<PathBuf>),
+    NotesNever,
     Coordinate(PathBuf),
     Lead(PathBuf, String),
     Promote(String),
@@ -929,6 +937,9 @@ pub struct Shell {
     memory_at: f32,
     context_counts: crate::context::Counts,
     context_dressed: Option<(PathBuf, Arc<crate::context::Uses>)>,
+    pub vault: crate::vault::Shared,
+    vault_input: usize,
+    vault_view: vault_card::Card,
     transcript_paths: Cache<String, Option<PathBuf>>,
     pub costs: crate::cost::Costs,
     planning: Option<(String, String, std::sync::mpsc::Receiver<Option<crate::agents::undo::Plan>>)>,
@@ -1208,6 +1219,7 @@ struct Panel {
     pull: bool,
     issue: bool,
     worktrees: bool,
+    vault: bool,
     parked: Vec<Panel>,
     rail: Rubber,
     from: Option<String>,
@@ -1284,6 +1296,7 @@ impl Panel {
             (self.workflows, "workflows"),
             (self.source, "source"),
             (self.worktrees, "worktrees"),
+            (self.vault, "vault"),
             (self.remotes, "remotes"),
             (self.history, "history"),
             (self.system, "system"),
@@ -2456,6 +2469,9 @@ impl Shell {
             memory_at: 0.0,
             context_counts: Default::default(),
             context_dressed: None,
+            vault: crate::vault::open(crate::config::dir().filter(|_| !cfg!(test) && !crate::config::DEMO.load(std::sync::atomic::Ordering::Relaxed)).map(|d| d.join("notes-proposals.json"))),
+            vault_input: ui.new_input(),
+            vault_view: Default::default(),
             transcript_paths: Cache::default(),
             costs: Default::default(),
             planning: None,
@@ -3389,11 +3405,17 @@ impl Shell {
         let tabs = GROUPS[g].tabs;
         self.group_at[g] = at;
         let rolled = ui.count_n("rail:tasks", tasks);
+        let waiting = crate::vault::lock(&self.vault).waiting.len();
+        let proposed = ui.count_n("rail:vault", waiting);
         let row = |(&(id, icon, name), key): (&(&'static str, &'static str, &'static str), &str)| {
-            let (tag, said) = if id == "tasks" && tasks > 0 { (rolled.to_string(), format!("{name}, {tasks} running")) } else { (String::new(), name.to_string()) };
-            RailRow { icon, name: name.into(), tag, key: format!("group-tab:{id}"), tip: format!("{said}, {}", self.config.key(key)) }
+            let (tag, said) = match id {
+                "tasks" if tasks > 0 => (rolled.to_string(), format!("{name}, {tasks} running")),
+                "vault" if waiting > 0 => (proposed.to_string(), format!("{name}, {waiting} proposed")),
+                _ => (String::new(), name.to_string()),
+            };
+            RailRow { icon, name: name.into(), tag, key: format!("group-tab:{id}"), tip: [said.as_str(), self.config.key(key)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ") }
         };
-        let rows: Vec<RailRow> = tabs.iter().zip(TAB_KEYS).map(row).collect();
+        let rows: Vec<RailRow> = tabs.iter().zip(TAB_KEYS.into_iter().chain(std::iter::repeat(""))).map(row).collect();
         let widest = tabs.iter().map(|t| ui.measure(t.2, ui.px(13.0), Font::Text)).fold(0.0, f32::max) + ui.px(S24 + S32);
         let side = Rect { w: widest.max(ui.px(RAIL_W)).min(area.w * 0.4).round(), ..area };
         let pill = p.rail.toward(at as f32, ui.motion_dt());
@@ -4297,6 +4319,7 @@ impl Shell {
 
     pub fn build(&mut self, ui: &mut Ui, mut v: View) -> Option<Action> {
         self.guard(v.store);
+        self.vault_news();
         let mut action = None;
         let asked = (self.config.first_run || ui.viewer.is_some()).then(|| (std::mem::take(&mut ui.input.keys), ui.input.cursor.take(), std::mem::take(&mut ui.input.pressed)));
         if let Some((id, allow, t)) = self.pressed.take() {
@@ -6891,7 +6914,7 @@ impl Shell {
             (format!("{} Session list\tEvery chat Nova knows: search, group, star and archive them · {}", super::sessions::TOGGLE, self.config.key("sessions")), "sessions"),
             group(LIBRARY, "Skills, plugins and connectors, the documents and pages your agents made, permission rules and Claude Code settings"),
             group(MANAGE, &format!("Background tasks, scheduled prompts, usage history, how busy the computer is, installation and your devices · {}{running}", crate::setup::lock(&self.setup).hint())),
-            group(CODING, "Projects, the pull requests and issues your agents worked on, worktrees, workflows, memory, cloud sessions and older sessions to import"),
+            group(CODING, "Projects, the pull requests and issues your agents worked on, worktrees, workflows, memory, long-term notes, cloud sessions and older sessions to import"),
             (format!("{VIEW} Dashboard\tUsage, agents that need you, background tasks, scheduled prompts and more at a glance"), "dashboard"),
             (super::RULE.to_string(), ""),
             (format!("{} Release notes\tWhat changed in each version of Nova and of Claude Code", help::NOTES), "notes"),
@@ -6916,6 +6939,7 @@ impl Shell {
             "import" => "Import previous sessions: pick older ones of every provider you have on to bring back into Nova, to read or continue them".into(),
             "devices" => "Your other computers, phones and simulators: which are on, and what is in them".into(),
             "memory" => "The CLAUDE.md files and auto memory Claude reads at the start of every chat".into(),
+            "vault" => "Your long-term notes: search and read them, and decide what agents propose to keep".into(),
             "tasks" => format!("The shells and agents your chats left running, with their output · {} · {}", if tasks > 0 { format!("{tasks} running") } else { "None running".into() }, self.config.key("tasks")),
             "schedules" => format!("Prompts that run on a timer, in one chat or a new one each time; add one with /schedule · {}", if self.config.schedules.is_empty() { "None scheduled".into() } else { format!("{} scheduled", self.config.schedules.len()) }),
             "cloud" => format!("Send a prompt to a new session on claude.ai/code that runs in Anthropic's cloud; teleport it here later · {}", self.config.key("cloud")),
@@ -6957,6 +6981,7 @@ impl Shell {
             ("workflows", _) => self.toggle_workflows(ui),
             ("source", _) => self.toggle_source(ui),
             ("worktrees", _) => self.toggle_worktrees(ui),
+            ("vault", _) => self.toggle_vault(ui),
             ("import", _) => self.importing.2 = true,
             ("devices", _) => self.toggle_devices(ui),
             ("history", _) => self.toggle_history(ui),
@@ -8826,6 +8851,8 @@ impl Shell {
                 action = self.source_card(ui, v, p, area, focused);
             } else if history > 1.0 && p.worktrees {
                 self.worktrees_card(ui, v, p, area, focused);
+            } else if history > 1.0 && p.vault {
+                action = self.vault_card(ui, p, area, focused).or(action);
             } else if history > 1.0 && p.rules {
                 self.rules_card(ui, p, area, focused);
             } else if history > 1.0 {
@@ -9768,7 +9795,8 @@ impl Shell {
         let away = self.remote_rows();
         let rules = self.standard_rows();
         let designs = self.design_rows();
-        let items = limits + 7 + away.len() + rules.len() + designs.len();
+        let vaults = self.vault_rows();
+        let items = limits + 7 + away.len() + rules.len() + designs.len() + vaults.len();
         self.refresh_accounts();
         let known = self.accounts.1.iter().filter(|a| a.provider() == crate::accounts::CLAUDE).count();
         self.refresh_providers(ui);
@@ -9790,7 +9818,7 @@ impl Shell {
         let behaviour = (pulls..launch + MERGE_ROW + 3).chain(chat).chain(launch + MERGE_ROW + 3..folders).chain(standards..items).collect();
         let providers = (accounts_end..rings_row).chain(servers).chain([rings_row]).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
         let sections = [general, visual, agents, behaviour, (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers, alerts, (voice_row..colors).collect()];
-        SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, privacy_row, colors, color_rows, launch, dirs, limits, away, rules, designs, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
+        SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, privacy_row, colors, color_rows, launch, dirs, limits, away, rules, designs, vaults, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
     }
 
     fn settings(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool) -> Option<Action> {
@@ -9799,10 +9827,11 @@ impl Shell {
         let field = Rect { x: view.x + across, w: (view.w - across).max(0.0), h: ui.px(ROW), ..view };
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
-        let SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, privacy_row, colors, color_rows, launch, dirs, limits, away, rules, designs, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
+        let SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, privacy_row, colors, color_rows, launch, dirs, limits, away, rules, designs, vaults, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
         let rule_at = |row| rules.iter().position(|r| *r == row).map_or(usize::MAX, |j| limits + 7 + away.len() + j);
         let (cpu_row, memory_row) = (rule_at(standard_rows::Row::Cpu), rule_at(standard_rows::Row::Memory));
         let design_at = limits + 7 + away.len() + rules.len();
+        let vault_at = design_at + designs.len();
         let mut edited = false;
         if let Some(j) = p.adding.filter(|_| focused) {
             if ui.key(NamedKey::Escape) {
@@ -9889,7 +9918,7 @@ impl Shell {
         };
         let over_picker = self.picker.as_ref().is_some_and(|k| ui.input.cursor.is_some_and(|c| k.rect.contains(c)));
         let (name_h, apart) = (ui.px(S24), ui.px(S16));
-        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits, limits + 7 + away.len()], [accounts_end, rings_row, switch_row, models_at, servers_at]).or_else(|| design_rows::head(*designs.get(i.checked_sub(design_at)?)?, false)).or_else(|| if i == items && logins.len() > 1 { Some("Claude") } else { self.login_head(&logins, i.checked_sub(items + known + ACCOUNT_ADDS.len())?) }).filter(|_| !searching)).collect();
+        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits, limits + 7 + away.len()], [accounts_end, rings_row, switch_row, models_at, servers_at]).or_else(|| design_rows::head(*designs.get(i.checked_sub(design_at)?)?, false)).or_else(|| (i == vault_at).then_some(vault_rows::HEADING)).or_else(|| if i == items && logins.len() > 1 { Some("Claude") } else { self.login_head(&logins, i.checked_sub(items + known + ACCOUNT_ADDS.len())?) }).filter(|_| !searching)).collect();
         let mut tall = 0.0;
         let head_h: Vec<f32> = heads.iter().enumerate().map(|(k, h)| h.map_or(0.0, |_| name_h + if k > 0 { apart } else { 0.0 })).collect();
         let deep = |ui: &Ui, i: usize| i.checked_sub(design_at).and_then(|j| designs.get(j)).map_or(row, |d| design_rows::tall(ui, *d));
@@ -10100,6 +10129,8 @@ impl Shell {
                 self.standard_row(ui, which, remote_rows::At { i, label, r, shown, view, busy, picked, anchored: &mut anchored });
             } else if let Some(&which) = i.checked_sub(design_at).and_then(|j| designs.get(j)) {
                 self.design_row(ui, p, which, design_rows::Cell { who: None, i, label, r, shown, view, picked, focused });
+            } else if let Some(which) = i.checked_sub(vault_at).and_then(|j| vaults.get(j)) {
+                action = self.vault_row(ui, which, remote_rows::At { i, label, r, shown, view, busy, picked, anchored: &mut anchored }).or(action);
             } else if i == step_row || i == rate_row || i == density_row || i == shell_row || i == editor_row || i == theme_row || i == privacy_row {
                 let (head, list, now): ([&str; 2], &Choices, &str) = if i == step_row { (STEP_ROW, STEP_TEXTS, &self.config.step_text) } else if i == shell_row { (SHELL_ROW, crate::term::shells(), crate::term::chosen(&self.config.terminal_shell)) } else if i == editor_row { (EDITOR_ROW, editor::editors(), editor::chosen(&self.config.file_editor)) } else if i == density_row { (DENSITY_ROW, &crate::config::STAR_DENSITIES, &self.config.star_density) } else if i == privacy_row { (privacy_ui::ROW, privacy::MODES, &self.config.privacy) } else if i == theme_row { (THEME_ROW, &crate::config::THEMES, &self.config.theme) } else { (RATE_ROW, &crate::config::FRAME_RATES, &self.config.frame_rate) };
                 let at = list.iter().position(|c| c.1 == now).unwrap_or(0);
@@ -10752,7 +10783,10 @@ impl Shell {
                         Some(&r) => self.remote_words(r),
                         None => match self.standard_rows() {
                             rules if j - away.len() < rules.len() => self.standard_words(rules[j - away.len()]),
-                            rules => self.design_rows().get(j - away.len() - rules.len()).map_or(String::new(), |&r| self.design_words(r)),
+                            rules => {
+                                let (designs, j) = (self.design_rows(), j - away.len() - rules.len());
+                                designs.get(j).map(|&r| self.design_words(r)).or_else(|| Some(vault_rows::words(self.vault_rows().get(j - designs.len())?))).unwrap_or_default()
+                            }
                         },
                     }
                 }
