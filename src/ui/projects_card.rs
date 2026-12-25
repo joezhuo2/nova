@@ -1,6 +1,7 @@
 use super::*;
 use crate::agents::git::Pr;
 use crate::config::{Project, Thread};
+use crate::team::{Stand, stand};
 
 pub(super) const PROJECTS: &str = "\u{E838}";
 const TABS: [&str; 6] = ["Instructions", "Pinned files", "Memory", "Settings", "Design", "Threads"];
@@ -10,12 +11,13 @@ const TIPS: [&str; 6] = [
     "Every memory file Claude loads in this folder: read, edit, create and delete them here",
     "The model, effort and permission mode new chats here start with, and the project's folders",
     "The fonts, colours, spacing and components agents use when they design something here",
-    "The coordinator, the threads it started by status, and other chats in the folder",
+    "The coordinator, its task list, the threads it started by status, and other chats in the folder",
 ];
 const DESIGN: usize = 4;
 const THREADS: usize = 5;
 const GROUPS: [&str; 6] = ["Ready for review", "Waiting on you", "Working", "Landing", "Idle", "Resolved"];
 const DEFAULTS: [&str; 3] = ["Model", "Effort", "Permission mode"];
+const DONE_SHOWN: usize = 3;
 const UNSET: &str = "Bar's choice";
 
 #[derive(Clone)]
@@ -162,13 +164,16 @@ impl Shell {
             let new = ("New", Do::Coordinate, "Starts a fresh coordinator that takes over these threads; the old chat stays in the session list");
             rows.push(Row { side: side.into(), tip: "Opens the coordinator: tell it what you want done".into(), click: Some(Do::Load(pr.coordinator.clone())), chips: vec![pause, new], ..line("project-coordinator", "Coordinator", TEXT) });
         }
+        if !pr.coordinator.is_empty() {
+            rows.extend(self.task_rows(pr));
+        }
         let mut groups: [Vec<Row>; GROUPS.len()] = Default::default();
         for t in pr.threads.iter().rev() {
             let chat = v.store.get(&t.id);
             let pull = chat.filter(|_| !t.resolved).and_then(|a| self.repos.get(&a.folder)).and_then(|r| r.pr.filter(|p| p.open && p.head == r.branch));
             let merging = self.pilot.chats.get(&t.id).is_some_and(|c| c.merge);
             let k = group(t, status(&t.id), pull.as_ref(), merging);
-            let side = [chat.map(|a| model_label(&a.model)), pull.map(|p| format!("PR #{}", p.number))].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            let side = [self.team.live(&t.id).map(|l| l.note()), chat.map(|a| model_label(&a.model)), pull.map(|p| format!("PR #{}", p.number))].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
             let chip = if t.resolved { ("Reopen", Do::Resolve(t.id.clone(), false), "Moves the thread back to Idle") } else { ("Resolve", Do::Resolve(t.id.clone(), true), "Marks the thread as done and ends its process; a message opens it again") };
             groups[k].push(Row { side, tip: "Opens the thread".into(), click: Some(Do::Load(t.id.clone())), chips: vec![chip], ..line(format!("project-thread:{}", t.id), crate::privacy::chat(&t.id, &t.title), TEXT) });
         }
@@ -185,6 +190,35 @@ impl Shell {
             rows.push(Row { side, tip: "Opens the chat".into(), click: Some(Do::Session(a.id.clone())), ..line(format!("project-chat:{}", a.id), crate::privacy::chat(&a.id, a.title.lines().next().unwrap_or_default()), TEXT) });
         }
         rows
+    }
+
+    fn task_rows(&self, pr: &Project) -> Vec<Row> {
+        let all = self.team.of(&pr.folder);
+        if all.is_empty() {
+            return vec![line("project-tasks", "Tasks", DIM), line("project-tasks-none", "No tasks yet: the coordinator lists its plan here", DIM)];
+        }
+        let mut rows: Vec<(usize, Row)> = all.iter().map(|t| {
+            let thread = pr.threads.iter().find(|x| x.id == t.thread);
+            let (rank, side) = match stand(t, all) {
+                Stand::Running => (0, "In progress".to_string()),
+                Stand::Ready => (1, "Ready".into()),
+                Stand::Waiting(on) => (2, format!("Waits for {}", on.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", "))),
+                Stand::Done => (3, "Done".into()),
+            };
+            let name = format!("#{} {}", t.id, crate::privacy::shown(&t.name));
+            let tip = match thread {
+                Some(x) => format!("{name}\nOpens its thread, {}", crate::privacy::chat(&x.id, &x.title)),
+                None => String::new(),
+            };
+            let click = thread.map(|x| Do::Load(x.id.clone()));
+            (rank, Row { side, tip, click, ..line(format!("project-task:{}", t.id), name, if rank == 3 { DIM } else { TEXT }) })
+        }).collect();
+        rows.sort_by_key(|r| r.0);
+        let open = rows.iter().filter(|r| r.0 < 3).count();
+        let older = rows.len().saturating_sub(open + DONE_SHOWN);
+        rows.drain(open..open + older);
+        let more = (older > 0).then(|| line("project-tasks-older", format!("{older} more done"), DIM));
+        std::iter::once(line("project-tasks", format!("Tasks ({open} open)"), DIM)).chain(rows.into_iter().map(|r| r.1)).chain(more).collect()
     }
 
     pub fn pin_file(&mut self, folder: &Path, file: PathBuf) {

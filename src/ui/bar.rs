@@ -793,6 +793,7 @@ pub struct Shell {
     pub task_output: HashMap<String, String>,
     pub moded: HashMap<String, String>,
     pub goals: HashMap<String, crate::goal::Goal>,
+    pub team: crate::team::Team,
     pub roled: HashMap<String, (String, String)>,
     pub next_role: String,
     roles_menu: Option<Menu>,
@@ -2328,6 +2329,7 @@ impl Shell {
             task_output: HashMap::new(),
             moded,
             goals,
+            team: crate::team::Team::default(),
             roled,
             next_role: String::new(),
             roles_menu: None,
@@ -14551,6 +14553,23 @@ mod tests {
         shell.config.thread("done").unwrap().resolved = true;
         settle(&mut ui, &mut shell);
         assert!(on(&ui, "project-thread:gone") && on(&ui, "project-group:Idle") && on(&ui, "project-group:Resolved") && !on(&ui, "project-group:Working"), "a thread Nova has not loaded is idle, under its saved title");
+        assert!(on(&ui, "project-tasks-none"), "an empty list says what goes there");
+        for (name, after, thread) in [("Docs", vec![], "gone"), ("Release ".repeat(40).trim(), vec![1], "")] {
+            crate::team::edit(shell.team.list(&api), &serde_json::json!({"action": "add", "name": name, "after": after, "thread": thread}), &shell.config.projects[0].threads).unwrap();
+        }
+        settle(&mut ui, &mut shell);
+        let said = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key == key).map(|a| a.label.clone()).unwrap_or_default();
+        assert_eq!((said(&ui, "project-tasks"), said(&ui, "project-task:1")), ("Tasks (2 open)".into(), "#1 Docs, In progress".into()));
+        assert!(said(&ui, "project-task:2").ends_with("Waits for #1") && !on(&ui, "project-tasks-none"));
+        assert!(matches!(click(&mut ui, &mut shell, "project-task:1"), Some(Action::Open(id)) if id == "gone"));
+        shell.panels.last_mut().unwrap().closing = false;
+        for _ in 0..5 {
+            crate::team::edit(shell.team.list(&api), &serde_json::json!({"action": "add", "name": "Old", "done": true}), &[]).unwrap();
+        }
+        settle(&mut ui, &mut shell);
+        assert!(said(&ui, "project-tasks-older") == "2 more done" && on(&ui, "project-task:7") && !on(&ui, "project-task:3"), "only the last finished tasks take room");
+        shell.team.list(&api).retain(|t| !t.done);
+        settle(&mut ui, &mut shell);
         assert!(matches!(click(&mut ui, &mut shell, "project-thread:gone-resolve"), Some(Action::Resolve(id, true)) if id == "gone"));
         assert!(matches!(click(&mut ui, &mut shell, "project-thread:done-reopen"), Some(Action::Resolve(id, false)) if id == "done"));
         assert!(matches!(click(&mut ui, &mut shell, "project-coordinator-pause"), Some(Action::Pause(f)) if f == api));
