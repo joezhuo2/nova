@@ -352,7 +352,7 @@ fn secrets(text: &str) -> Vec<(usize, usize)> {
                 let alphabet = said.trim_end_matches('=').bytes().all(|b| b.is_ascii_alphanumeric() || b"+/-_".contains(&b));
                 said.len() >= 8 && alphabet && (plain.iter().all(|b| (b' '..=b'~').contains(b)) || plain.contains(&b':') && std::str::from_utf8(&plain).is_ok())
             } else {
-                said.len() >= 8 && said.bytes().any(|b| b.is_ascii_digit()) || said.len() >= KEY_LEAST && said[1..].contains(|c: char| c.is_ascii_uppercase() || "._".contains(c))
+                said.len() >= 8 && said.bytes().any(|b| b.is_ascii_digit()) || said.len() >= KEY_LEAST && said.chars().skip(1).any(|c| c.is_ascii_uppercase() || "._".contains(c))
             };
             spans.extend((asked || keyed).then_some((from, to)));
         }
@@ -702,6 +702,19 @@ mod tests {
         let basic = "try basic dXNlcjpwYXNz now";
         assert_eq!(read(basic), "try basic ************ now", "a real value needs no header");
         assert!(read("https://a.b/x?key=abc&page=2").ends_with("?key=***&page=2"));
+    }
+
+    #[test]
+    fn text_of_any_alphabet_after_a_secret_word_never_breaks_the_mask() {
+        on_with(&[]);
+        for word in ["bearer ", "Basic ", "Authorization: Bearer ", "password=", "Password: ", "DB_PASS=", "pwd=", "-p", "--token ", "x?key=", "&sig=", "https://hooks.slack.com/", "://a:", "sk-", "ya29.", "a@", "C:\\Users\\", "/home/"] {
+            for odd in ["é", "日", "🎉", "ß", "İ", "\u{301}", "…", "\u{A0}"] {
+                for text in [format!("{word}{}", odd.repeat(40)), format!("{}{word}{odd}", odd.repeat(3)), format!("{word}a{odd}1{odd}.{odd}"), format!("{word}\"{odd}")] {
+                    read(&text);
+                    held(&text);
+                }
+            }
+        }
     }
 
     #[test]
