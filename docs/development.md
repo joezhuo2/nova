@@ -121,8 +121,8 @@ assets/fonts Inter and Literata (SIL OFL), Nova Icons (a subset of Fluent UI Sys
 
 Privacy mode masks a name by what it is. A view, notice, tooltip or notification
 that shows one passes it through `privacy::chat`, `project`, `folder`, `account`,
-`server`, `branch`, `title`, `repo`, `file`, `dir` or `place`, which give the real
-text while the mask is off. `Ui` also searches all drawn text for known names,
+`server`, `branch`, `title`, `repo`, `file`, `dir`, `place`, `label` or `milestone`,
+which give the real text while the mask is off. `Ui` also searches all drawn text for known names,
 paths, emails and keys, but only as a net for names inside sentences: it skips
 names that are too short or that match Nova's own words, which `build.rs` collects
 from the string literals in `src`. A view that lists names which are not in the

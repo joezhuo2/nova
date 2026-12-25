@@ -30,9 +30,13 @@ pub enum Kind {
     Server,
     Branch,
     Title,
+    Label,
+    Milestone,
 }
 
-const WORDS: [&str; 7] = ["Chat", "Project", "Folder", "Account", "Server", "Branch", "Title"];
+const WORDS: [&str; 9] = ["Chat", "Project", "Folder", "Account", "Server", "Branch", "Title", "Label", "Milestone"];
+const LABELS: [&str; 9] = ["bug", "documentation", "duplicate", "enhancement", "good first issue", "help wanted", "invalid", "question", "wontfix"];
+const SAFE: [&str; 6] = ["true", "false", "null", "none", "nil", "undefined"];
 const SHARED: [&str; 6] = ["main", "master", "develop", "dev", "HEAD", "trunk"];
 
 static OWN_WORDS: LazyLock<HashSet<&str>> = LazyLock::new(|| OWN.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect());
@@ -45,12 +49,13 @@ struct Seat {
 #[derive(Default)]
 struct State {
     on: bool,
+    turns: u32,
     why: String,
-    seats: [HashMap<String, Seat>; 7],
+    seats: [HashMap<String, Seat>; 9],
     real: HashMap<Rc<str>, String>,
     names: HashMap<String, Rc<str>>,
     firsts: HashMap<String, Vec<String>>,
-    counts: [usize; 7],
+    counts: [usize; 9],
     accounts: Vec<String>,
     user: Vec<String>,
     memo: [HashMap<u64, Option<Rc<str>>>; 3],
@@ -70,8 +75,13 @@ pub fn set(mode: &str, sharing: Option<&str>) -> bool {
         if s.user.is_empty() {
             s.user = crate::report::names();
         }
+        s.turns += u32::from(on && !s.on);
         std::mem::replace(&mut s.on, on) != on
     })
+}
+
+pub fn turns() -> u32 {
+    STATE.with_borrow(|s| s.turns)
 }
 
 pub fn on() -> bool {
@@ -149,6 +159,18 @@ pub fn branch(name: &str) -> Cow<'_, str> {
 
 pub fn title(text: &str) -> Cow<'_, str> {
     named(Kind::Title, "", text)
+}
+
+pub fn label(name: &str) -> Cow<'_, str> {
+    if LABELS.iter().any(|l| l.eq_ignore_ascii_case(name)) { name.into() } else { named(Kind::Label, "", name) }
+}
+
+pub fn milestone(name: &str) -> Cow<'_, str> {
+    named(Kind::Milestone, "", name)
+}
+
+pub fn seat_of(id: &str) -> Option<String> {
+    STATE.with_borrow(|s| s.seats[Kind::Chat as usize].get(id).map(|seat| seat.label.to_string()))
 }
 
 pub fn repo(name: &str) -> String {
@@ -287,7 +309,8 @@ fn secrets(text: &str) -> Vec<(usize, usize)> {
         let end = rest.find(|c: char| if quoted { matches!(c, '"' | '\'' | '\n') } else { c.is_whitespace() || "\"'`,;)}]<>".contains(c) }).unwrap_or(rest.len());
         (from + gap, from + gap + end, quoted)
     };
-    for name in crate::report::SECRET_NAMES.iter().chain(&["access_key", "private_key"]) {
+    for name in crate::report::SECRET_NAMES.iter().chain(&["access_key", "private_key", "pass", "pwd"]) {
+        let short = matches!(name.trim_start_matches('_'), "pass" | "pwd");
         for (at, _) in lower.match_indices(name) {
             let tail = at + name.len();
             let word = lower[..at].rfind(|c: char| !(c.is_ascii_alphanumeric() || "_-".contains(c))).map_or(0, |i| i + lower[i..].chars().next().map_or(1, char::len_utf8));
@@ -301,7 +324,18 @@ fn secrets(text: &str) -> Vec<(usize, usize)> {
             let sign = rest.chars().next().filter(|c| matches!(c, '=' | ':'));
             let (from, to, quoted) = value(if sign.is_some() { after + 1 } else { end });
             let said = &text[from..to];
-            let sure = quoted || sign == Some('=') || flag || name.starts_with("pass") || said.bytes().any(|b| b.is_ascii_digit());
+            let key = &lower[word..end];
+            let joined = key.trim_start_matches('-').contains(['_', '-']);
+            let bare = said.trim_end_matches(['.', '!', '?', ':']);
+            let number = bare.starts_with(|c: char| c.is_ascii_digit()) && bare.trim_end_matches(['k', 'K', 'm', 'M', '%']).bytes().all(|b| b.is_ascii_digit() || b".,_".contains(&b));
+            let counts = number && (*name == "token" && (!key.ends_with("token") || key.contains("max")) || key == "pass");
+            let prose = sign == Some(':') && !quoted && !joined && rest[1..].starts_with(' ') && bare.chars().all(char::is_alphabetic);
+            let place = key == "pwd" && (said.starts_with(['/', '~', '$']) || said.get(1..2) == Some(":"));
+            let other = short && (tail != end || !(name.starts_with('_') || at == word || lower[..at].ends_with('-')) || sign == Some(':') && !joined);
+            if counts || prose || place || other || SAFE.contains(&bare.to_ascii_lowercase().as_str()) {
+                continue;
+            }
+            let sure = quoted || sign == Some('=') || flag || short || name.starts_with("pass") || said.bytes().any(|b| b.is_ascii_digit());
             let long = if sign == Some(':') && !quoted { 4 } else { 1 };
             if (sign.is_some() || flag) && said.len() >= long && sure && !said.starts_with("--") && (sign != Some(':') || !rest.starts_with("::")) {
                 spans.push((from, to));
@@ -311,8 +345,29 @@ fn secrets(text: &str) -> Vec<(usize, usize)> {
     for word in ["bearer ", "basic "] {
         for (at, _) in lower.match_indices(word) {
             let (from, to, _) = value(at + word.len());
-            spans.extend((to - from >= KEY_LEAST || text[from..to].bytes().any(|b| b.is_ascii_digit()) && to - from >= 8).then_some((from, to)));
+            let said = text[from..to].trim_end_matches(['.', ':', '!', '?']);
+            let asked = said.len() >= 4 && lower[..at].trim_end_matches([' ', ':', '=', '"', '\'', '\\']).ends_with("authorization");
+            let keyed = if word == "basic " {
+                let plain = crate::agents::acp::unbase64(said);
+                let alphabet = said.trim_end_matches('=').bytes().all(|b| b.is_ascii_alphanumeric() || b"+/-_".contains(&b));
+                said.len() >= 8 && alphabet && (plain.iter().all(|b| (b' '..=b'~').contains(b)) || plain.contains(&b':') && std::str::from_utf8(&plain).is_ok())
+            } else {
+                said.len() >= 8 && said.bytes().any(|b| b.is_ascii_digit()) || said.len() >= KEY_LEAST && said[1..].contains(|c: char| c.is_ascii_uppercase() || "._".contains(c))
+            };
+            spans.extend((asked || keyed).then_some((from, to)));
         }
+    }
+    for (at, _) in lower.match_indices(['?', '&']) {
+        let Some((name, rest)) = lower[at + 1..].split_once('=') else { continue };
+        if matches!(name, "key" | "sig" | "auth") || name.ends_with("signature") && !name.contains(char::is_whitespace) {
+            let from = lower.len() - rest.len();
+            let end = rest.find(|c: char| c.is_whitespace() || "&#\"'`<>()[]{},;|".contains(c)).unwrap_or(rest.len());
+            spans.extend((end > 0).then_some((from, from + end)));
+        }
+    }
+    for (at, _) in lower.match_indices("hooks.slack") {
+        let link = token(&text[at..]);
+        spans.extend(link.match_indices('/').nth(1).filter(|m| m.0 + 1 < link.len()).map(|m| (at + m.0 + 1, at + link.len())));
     }
     for (at, _) in text.match_indices("://") {
         let host = &text[at + 3..];
@@ -363,13 +418,16 @@ impl State {
             return seat.label.clone();
         }
         let known = self.seats[k].get(key).map(|s| s.label.clone());
-        let twin = || self.names.get(name).filter(|l| kind != Kind::Chat && !l.starts_with(WORDS[Kind::Chat as usize])).cloned();
+        let twin = || self.names.get(name).filter(|l| !matches!(kind, Kind::Chat | Kind::Label | Kind::Milestone) && !l.starts_with(WORDS[Kind::Chat as usize])).cloned();
         let label = known.or_else(twin).unwrap_or_else(|| {
             self.counts[k] += 1;
             format!("{}{TIE}{}", WORDS[k], self.counts[k]).into()
         });
         self.seats[k].insert(key.into(), Seat { label: label.clone(), name: name.into() });
         self.real.insert(label.clone(), name.into());
+        if kind == Kind::Label {
+            return label;
+        }
         let flat = name.split_whitespace().collect::<Vec<_>>().join(" ");
         let first = name.lines().next().unwrap_or_default().trim_end().to_string();
         for form in [name.to_string(), flat, first] {
@@ -631,15 +689,27 @@ mod tests {
     #[test]
     fn secrets_in_every_common_shape_are_hidden() {
         set(ALWAYS, None);
-        for text in ["ANTHROPIC_API_KEY: qqsecret1", "{\"api_key\": \"qqsecret\"}", "Authorization: Bearer qqsecret0123", "mysql --password qqsecret", "--password=qqsecret", "sk_live_qqsecret0123456789", "postgres://ann:qqsecret@db.example.com/x", "DB_PASSWORD='qqsecret two'", "c:\\users\\qqsecret\\x.txt"] {
+        for text in ["ANTHROPIC_API_KEY: qqsecret1", "{\"api_key\": \"qqsecret\"}", "Authorization: Bearer qqsecret0123", "mysql --password qqsecret", "--password=qqsecret", "sk_live_qqsecret0123456789", "postgres://ann:qqsecret@db.example.com/x", "DB_PASSWORD='qqsecret two'", "DB_PASS=qqsecret", "DB_PWD=qqsecret", "db-pass: qqsecret", "export MYSQL_PWD=\"qqsecret\"", "Server=db;Pwd=qqsecret;", "https://api.example.com/v1/x?a=1&key=qqsecret&b=2", "see https://example.com/x?key=qqsecret.", "https://x.blob.example.com/c?sig=qqsecret%3D", "https://hooks.slack.com/services/T00qqsecret/B00qqsecret/qqsecretqqsecret", "https://hooks.slack.com/workflows/qqsecret/x", "ya29.qqsecret-abc_def", "Authorization: Basic cXE6qqsecret", "curl -H 'Authorization: Basic qqsecret'", "Password: qqsecret1", "password:qqsecret", "db_password: qqsecret", "c:\\users\\qqsecret\\x.txt"] {
             assert!(!shown(text).contains("qqsecret"), "{}", shown(text));
             let read = read(text);
             assert!(!read.contains("qqsecret") && read.len() == text.len(), "{read}");
             assert!(!grid(text).contains("qqsecret"), "{}", grid(text));
         }
-        for text in ["5M tokens: 3 files", "Tokens: 12k", "token count", "std::token::Kind", "Basic settings of the app", "The password field is empty"] {
+        for text in ["5M tokens: 3 files", "Tokens: 12k", "token count", "std::token::Kind", "Basic settings of the app", "The password field is empty", "basic understanding of it", "Basic Understanding, basic JavaScript and basic TypeScript", "a bearer certificate is", "Max tokens=4096", "max_tokens: 4096, max_token=128000", "token_count=1234", "Password: required", "Password: required.", "password: optional, token: null, secret=none", "12 pass: 12, pass=12", "bypass=on, compass=north", "mkdir -p docs", "ssh -p 2222", "monkey=1 & key words"] {
             assert_eq!((&*shown(text), &*read(text)), (text, text));
         }
+        assert_eq!(read("PWD=/srv/app"), "PWD=/srv/app");
+        let basic = "try basic dXNlcjpwYXNz now";
+        assert_eq!(read(basic), "try basic ************ now", "a real value needs no header");
+        assert!(read("https://a.b/x?key=abc&page=2").ends_with("?key=***&page=2"));
+    }
+
+    #[test]
+    fn labels_logins_and_milestones_are_masked_and_the_default_labels_stay() {
+        on_with(&[]);
+        assert_eq!((label("bug"), label("Good first issue")), ("bug".into(), "Good first issue".into()));
+        assert_eq!((told(&label("acme-merger")), told(&milestone("Q3 layoffs"))), ("Label 1".into(), "Milestone 1".into()));
+        assert_eq!(told("Fix acme-merger before Q3 layoffs"), "Fix acme-merger before Milestone 1", "a label is an ordinary word elsewhere");
     }
 
     #[test]
