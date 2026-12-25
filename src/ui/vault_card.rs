@@ -39,6 +39,8 @@ fn title(path: &str) -> (&str, &str) {
     (name.get(..name.len().saturating_sub(3)).unwrap_or(name), dir)
 }
 
+pub(super) const KEPT: &str = "Your changes are kept in the proposed note";
+
 fn drafts() -> Option<PathBuf> {
     if cfg!(test) { Some(std::env::temp_dir().join(format!("nova-notes-drafts-{}", std::process::id()))) } else { crate::config::dir().map(|d| d.join("notes-drafts")) }
 }
@@ -453,6 +455,7 @@ impl Shell {
             Kind::Outdated if ready => vec![("Open note", "Read it and bring it up to date yourself"), ("Keep", "The note stays as it is and this goes away"), ("Delete", "Asks once more, then moves the note to the recycle bin")],
             Kind::Outdated => vec![("Skip", "Drops the proposal; nothing is written")],
             _ if ready => vec![("Accept", "Saves exactly what is shown above"), ("Edit", "Change the proposed text first"), ("Skip", "Drops the proposal; nothing is written")],
+            _ if w.text.trim().is_empty() => vec![("Edit", "Write the text to keep"), ("Skip", "Drops the proposal; nothing is written")],
             _ if look.as_ref().is_some_and(|l| !l.there) => vec![("Skip", "Drops the proposal; nothing is written")],
             _ => vec![("Open note", "Read it and make the change yourself"), ("Skip", "Drops the proposal; nothing is written")],
         };
@@ -613,6 +616,20 @@ mod tests {
         shell.panels.last_mut().unwrap().file.as_mut().unwrap().edited = true;
         shell.save_drafts(&ui);
         assert_eq!(vault::lock(&shell.vault).waiting[0].text, "tokens last three hours", "an unsaved edit outlives a restart");
+        let path = shell.panels.last().unwrap().file.as_ref().unwrap().path.clone();
+        let mut p = shell.panels.pop().unwrap();
+        shell.memory_show(&mut ui, &mut p, None);
+        assert!(p.file.is_none() && p.kept.is_empty() && shell.notice.as_deref() == Some(KEPT), "closing the editor keeps the edit in the proposal");
+        shell.memory_show(&mut ui, &mut p, Some((path, false)));
+        shell.panels.push(p);
+        let input = shell.top().file.as_ref().unwrap().input;
+        for _ in 0..600 {
+            if ui.inputs[input].text() == "tokens last an hour" {
+                break;
+            }
+            draw(&mut ui, &mut shell, Vec::new(), None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
         ui.set_input(input, "tokens last two hours");
         let file = shell.panels.last_mut().unwrap().file.as_mut().unwrap();
         (file.focus, file.edited) = (true, true);

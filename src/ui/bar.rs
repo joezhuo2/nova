@@ -4390,7 +4390,7 @@ impl Shell {
             .partition(|p| !(p.closing && p.open_t < 0.02) && p.aim.as_deref().is_none_or(|id| v.store.get(id).is_some()));
         for p in gone.iter().flat_map(Panel::all) {
             for f in p.file.iter().chain(&p.kept).filter(|f| f.edited) {
-                (self.notice_ok, self.notice) = if self.vault_keep(ui, f) { (true, Some("Your changes are kept in the proposed note".into())) } else { (false, Some(format!("Closed without saving {}", f.name()))) };
+                (self.notice_ok, self.notice) = if self.vault_keep(ui, f) { (true, Some(vault_card::KEPT.into())) } else { (false, Some(format!("Closed without saving {}", f.name()))) };
             }
             if let Some(id) = p.draft_key() {
                 let kept = p.draft(ui);
