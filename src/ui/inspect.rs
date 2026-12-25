@@ -422,13 +422,13 @@ fn join(parts: &[Part]) -> String {
 }
 
 fn segments(ui: &mut Ui, parts: &[Part], pos: Vec2, size: f32, clip: Rect) {
-    spaced(ui, parts, parts, pos, size, clip, 1.0);
+    spaced(ui, parts, parts, pos, size, clip, 1.0, None);
 }
 
-fn spaced(ui: &mut Ui, parts: &[Part], rooms: &[Part], pos: Vec2, size: f32, clip: Rect, gap: f32) {
+fn spaced(ui: &mut Ui, parts: &[Part], rooms: &[Part], pos: Vec2, size: f32, clip: Rect, gap: f32, eased: Option<&str>) {
     let space = ui.measure("a a", size, Font::Text) - ui.measure("aa", size, Font::Text);
     let mut x = pos.x;
-    for ((part, color), (wide, _)) in parts.iter().zip(rooms) {
+    for (i, ((part, color), (wide, _))) in parts.iter().zip(rooms).enumerate() {
         x += if x > pos.x && !part.starts_with('−') { space * (gap - 1.0) } else { 0.0 };
         let room = clip.x + clip.w - x;
         if room <= 0.0 {
@@ -442,7 +442,9 @@ fn spaced(ui: &mut Ui, parts: &[Part], rooms: &[Part], pos: Vec2, size: f32, cli
         }
         let shown = ui.fit(part, size, Font::Text, (clip.x + clip.w - x).max(0.0));
         let drawn = ui.text(&shown, Vec2::new(x, pos.y), size, *color, Font::Text, Some(clip));
-        x += if part == icon(wide).1 { drawn } else { ui.measure(icon(wide).1, size, Font::Text).max(drawn) } + space;
+        let room = if part == icon(wide).1 { drawn } else { ui.measure(icon(wide).1, size, Font::Text).max(drawn) };
+        let eased = eased.filter(|_| glyph != CLOCK);
+        x += eased.map_or(room, |key| (ui.count(&format!("{key}:{i}/{}", parts.len()), room as f64) as f32).max(drawn)) + space;
         if shown != part {
             break;
         }
@@ -596,7 +598,7 @@ pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Optio
         ui.hint(at, when);
         ui.describe("time-left", accesskit::Role::Label, format!("{said}. {when}"), at);
     }
-    spaced(ui, &parts, &rooms, Vec2::new(row.x, row.y + ((row.h - (size * LINE).round()) * 0.5).round()), size, row, STAT_GAP);
+    spaced(ui, &parts, &rooms, Vec2::new(row.x, row.y + ((row.h - (size * LINE).round()) * 0.5).round()), size, row, STAT_GAP, Some(&format!("stat-room:{}", a.id)));
     (spaced_width(ui, &build(goal, full, calls, timed, priced), size, STAT_GAP), [ring, changes])
 }
 
