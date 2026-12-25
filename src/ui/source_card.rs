@@ -122,7 +122,7 @@ pub(super) fn listed(ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool, key:
         p.scroll.content = h;
         return None;
     }
-    let order = arranged(*sort, heads[sort.by.min(heads.len() - 1)], lines);
+    let order = arranged(*sort, heads.get(sort.by).copied().unwrap_or_default(), lines);
     let step = if focused { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
     if step != 0 {
         let at = p.row.map_or(if step > 0 { 0 } else { order.len() as i32 - 1 }, |r| (r as i32 + step).clamp(0, order.len() as i32 - 1)) as usize;

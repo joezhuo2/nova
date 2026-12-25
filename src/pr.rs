@@ -29,6 +29,7 @@ pub struct Chat {
     fixing: Option<String>,
     merged: Option<u64>,
     asked: Option<Instant>,
+    held: Option<String>,
     outbox: Vec<(String, Vec<String>, Act)>,
 }
 
@@ -72,6 +73,7 @@ pub enum Do {
     Send(String, String, Act),
     Say(String, String),
     Notice(bool, String),
+    Ask(String, u64, String, Vec<String>),
 }
 
 enum Done {
@@ -84,6 +86,7 @@ enum Done {
 pub struct Pilot {
     pub chats: HashMap<String, Chat>,
     pub demo: bool,
+    allowed: Vec<(u64, String)>,
     sent: Option<HashMap<String, Vec<String>>>,
     done: Arc<Mutex<Vec<Done>>>,
 }
@@ -113,6 +116,10 @@ impl Pilot {
         })
     }
 
+    pub fn allow(&mut self, number: u64, commit: &str) {
+        self.allowed.push((number, commit.into()));
+    }
+
     pub fn pull(&self, id: &str, folder: &Path, number: u64) {
         self.fetch(id, folder, number, true);
     }
@@ -140,7 +147,7 @@ impl Pilot {
         }
     }
 
-    pub fn tick(&mut self, live: &[(String, PathBuf, bool, String)], repos: &mut Repos, c: &Config) -> Vec<Do> {
+    pub fn tick(&mut self, live: &[(String, PathBuf, bool, String)], repos: &mut Repos, c: &Config, waits: &dyn Fn(&str, &str) -> Option<Vec<String>>) -> Vec<Do> {
         let mut out = Vec::new();
         if self.demo {
             return out;
@@ -182,6 +189,7 @@ impl Pilot {
                 Done::Comments(..) => {}
             }
         }
+        let allowed = self.allowed.clone();
         for (id, folder, idle, model) in live {
             let Some(repo) = repos.get(folder) else { continue };
             let Some(pr) = repo.pr.clone().filter(|p| p.open && p.head == repo.branch) else { continue };
@@ -201,7 +209,18 @@ impl Pilot {
                 }
                 Fix::Wait => {}
             }
-            if chat.merge && *idle && chat.merged != Some(n) && blocker(&pr, &repo.branch).is_none() {
+            let ready = chat.merge && *idle && chat.merged != Some(n) && blocker(&pr, &repo.branch).is_none();
+            let open = ready.then(|| waits(id, &repo.branch)).flatten();
+            let ready = open.is_some();
+            let open = open.unwrap_or_default();
+            if ready && !gate(&pr, &open, &allowed) {
+                if chat.held.as_ref() != Some(&pr.sha) {
+                    chat.held = Some(pr.sha.clone());
+                    let sha: String = pr.sha.chars().take(7).collect();
+                    out.push(Do::Say(id.clone(), format!("**Auto-merge waits** with pull request #{n} at commit {sha}: the coordinator has not given its OK, and these are not finished: {}.", open.join(", "))));
+                    out.push(Do::Ask(id.clone(), n, pr.sha.clone(), open));
+                }
+            } else if ready {
                 chat.merged = Some(n);
                 let (id, dir, pr, how) = (id.clone(), folder.clone(), pr.clone(), c.merge_method.clone());
                 spawn(folder, &done, move |run| Done::Merged(id, dir, n, merge(run, &pr, &how)));
@@ -249,6 +268,14 @@ pub fn fix_step(c: &mut Chat, pr: &Pr, idle: bool) -> Fix {
     }
     (c.tried, c.tries) = (Some(pr.sha.clone()), c.tries + 1);
     Fix::Send
+}
+
+pub fn passed(pr: &Pr, branch: &str) -> bool {
+    pr.open && pr.head == branch && !pr.sha.is_empty() && pr.ci == Some(Ci::Passing)
+}
+
+pub fn gate(pr: &Pr, open: &[String], allowed: &[(u64, String)]) -> bool {
+    open.is_empty() || allowed.iter().any(|a| a.0 == pr.number && a.1.len() >= 7 && pr.sha.starts_with(&a.1))
 }
 
 pub fn blocker(pr: &Pr, branch: &str) -> Option<&'static str> {
@@ -426,6 +453,17 @@ mod tests {
         merge(&fake, &green, "rebase").unwrap();
         merge(&fake, &green, "--admin").unwrap();
         assert_eq!(*asked.lock().unwrap(), ["pr merge 9 --rebase --match-head-commit abc", "pr merge 9 --squash --match-head-commit abc"], "never --admin, and only the head it checked");
+    }
+
+    #[test]
+    fn auto_merge_waits_for_the_coordinators_ok_on_that_very_commit() {
+        let pr = Pr { number: 9, open: true, ci: Some(Ci::Passing), head: "feat".into(), sha: "abcdef0123".into(), ..Pr::default() };
+        let (open, ok) = (["Check: login".to_string()], |n, sha: &str| vec![(n, sha.to_string())]);
+        assert!(gate(&pr, &[], &[]), "without open threads it behaves as before");
+        assert!(!gate(&pr, &open, &[]) && !gate(&pr, &open, &ok(8, "abcdef0")) && !gate(&pr, &open, &ok(9, "bbbbbbb")) && !gate(&pr, &open, &ok(9, "abc")));
+        assert!(gate(&pr, &open, &ok(9, "abcdef0")));
+        assert!(!gate(&Pr { sha: "0123456789".into(), ..pr.clone() }, &open, &ok(9, "abcdef0")), "a newer commit needs a new OK");
+        assert!(passed(&pr, "feat") && !passed(&pr, "main") && !passed(&Pr { ci: Some(Ci::Pending), ..pr.clone() }, "feat") && !passed(&Pr { ci: None, ..pr }, "feat"));
     }
 
     #[test]

@@ -118,7 +118,7 @@ impl Server {
             env[MAKES] = self.makes.as_str().into();
         }
         let server = json!({"type": "stdio", "command": exe, "args": ["--mcp"], "env": env});
-        vec!["--mcp-config".into(), json!({"mcpServers": {NAME: server}}).to_string(), format!("--allowedTools={OURS}{}", crate::preview::DRAFT), format!("--allowedTools={OURS}{}", crate::goal::TOOL)]
+        vec!["--mcp-config".into(), json!({"mcpServers": {NAME: server}}).to_string(), format!("--allowedTools={OURS}{}", crate::preview::DRAFT), format!("--allowedTools={OURS}{}", crate::goal::TOOL), format!("--allowedTools={OURS}{}", crate::joint::HEAVY), format!("--allowedTools={OURS}{}", crate::joint::EDIT)]
     }
 }
 
@@ -138,7 +138,7 @@ fn serve(stream: TcpStream, tokens: &Mutex<HashMap<String, (String, bool)>>, tx:
     let Ok(v) = serde_json::from_str::<Value>(&line) else { return };
     let caller = v["token"].as_str().and_then(|t| tokens.lock().unwrap_or_else(|e| e.into_inner()).get(t).cloned());
     let (tool, args) = (v["tool"].as_str().unwrap_or_default().to_string(), v["args"].clone());
-    let Some(caller) = caller.filter(|c| c.1 || tool.starts_with("preview_") || tool.starts_with(crate::computer::PREFIX) || tool.starts_with(crate::simulator::PREFIX) || tool == TIME || tool == crate::goal::TOOL || makes(&tool)).map(|c| c.0) else {
+    let Some(caller) = caller.filter(|c| c.1 || tool.starts_with("preview_") || tool.starts_with(crate::computer::PREFIX) || tool.starts_with(crate::simulator::PREFIX) || tool == TIME || tool == crate::goal::TOOL || crate::joint::open(&tool) || makes(&tool)).map(|c| c.0) else {
         _ = writeln!(&stream, "{}", json!({"error": "This chat can no longer call other chats"}));
         return;
     };
@@ -152,7 +152,10 @@ fn serve(stream: TcpStream, tokens: &Mutex<HashMap<String, (String, bool)>>, tx:
         })
     };
     let wait = if tool == "read_reply" { wait_of(&args) } else { 0 };
-    let mut said = ask(args.clone(), if makes(&tool) { crate::make::WAIT + 60 } else if wait > 0 { wait } else if tool.starts_with(crate::simulator::PREFIX) { crate::simulator::WITHIN } else { 15 });
+    let mut said = ask(args.clone(), if makes(&tool) { crate::make::WAIT + 60 } else if wait > 0 { wait } else if tool.starts_with(crate::simulator::PREFIX) { crate::simulator::WITHIN } else if crate::joint::slow(&tool) { MOST_WAIT } else { 15 });
+    if crate::joint::slow(&tool) && said.as_ref().is_err_and(|e| e.starts_with("Nova did not answer")) {
+        said = Ok("It still runs. Nova messages you with the result, so do not call it again".into());
+    }
     if wait > 0 && said.as_ref().is_err_and(|e| e.starts_with("Nova did not answer")) {
         let mut now = args;
         now["wait_seconds"] = 0.into();
@@ -224,7 +227,8 @@ pub fn tools(calls: bool, computer: bool) -> Value {
                 "folder": text("Folder from list_targets; defaults to your own folder"),
                 "mode": text("Permission mode: plan, manual, acceptEdits or auto; never more permissive than yours"),
                 "work_mode": text("Nova mode: eco (fewer tokens), feather (fewest, low effort), fast (Claude models with a fast mode), persistent (GPT-6.3 Astra, long tasks) or none; defaults to the user's choice"),
-                "worktree": {"type": "boolean", "description": "Run a Claude chat in its own git worktree, so it can edit while others work in the same repository"},
+                "worktree": {"type": "boolean", "description": "Run the chat in its own git worktree, so it can edit while others work in the same repository"},
+                "difficulty": {"type": "string", "enum": ["easy", "medium", "hard"], "description": "How hard the task is: the reply names the model that fits it and what is left of each plan. Only a suggestion"},
                 "specialization": text("What the chat is for: ui (build or check an interface), bugs (use the app and break it), performance, review, security, ideas (options only) or none"),
                 "check": text("Id of a chat you started: the new chat checks its work in its folder or worktree and changes nothing; the specialization says what it looks for, review by default")
             }, "required": ["prompt"]}
@@ -281,7 +285,7 @@ pub fn harmless(asked: &Value) -> bool {
         Some(_) => tool == "Tool" && asked["description"].as_str().is_some_and(|d| d.contains(name)),
     };
     let only = |key: &str, fits: fn(&Value) -> bool| asked["input"].as_object().is_some_and(|o| o.len() == 1 && o.get(key).is_some_and(fits));
-    (named(TIME) && only("minutes", Value::is_number)) || (named(crate::preview::DRAFT) && only("text", Value::is_string)) || (named(crate::goal::TOOL) && crate::goal::harmless(&asked["input"]))
+    (named(TIME) && only("minutes", Value::is_number)) || (named(crate::preview::DRAFT) && only("text", Value::is_string)) || (named(crate::goal::TOOL) && crate::goal::harmless(&asked["input"])) || [crate::joint::HEAVY, crate::joint::EDIT].iter().any(|t| named(t) && crate::joint::harmless(t, &asked["input"]))
 }
 
 pub fn estimate(store: &mut Store, caller: &str, args: &Value, now: u64) -> Result<String, String> {
@@ -324,6 +328,7 @@ pub fn answer(msg: &Value, calls: bool, computer: bool, timed: bool, context: Op
             let mut all = tools(calls, computer);
             if let Some(list) = all.as_array_mut() {
                 list.push(crate::goal::tool());
+                list.extend(crate::joint::tools(project.is_some()));
             }
             if let (Some(list), true) = (all.as_array_mut(), context.is_some()) {
                 list.extend(crate::context::tools().as_array().into_iter().flatten().cloned());
@@ -475,6 +480,10 @@ pub fn handed(args: &Value) -> Result<Option<&'static str>, String> {
     args["specialization"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(crate::roles::handed).transpose()
 }
 
+pub fn is_check(title: &str) -> bool {
+    title.starts_with(CHECK)
+}
+
 pub fn check_title(title: &str) -> String {
     format!("{CHECK}{title}").chars().take(60).collect()
 }
@@ -604,10 +613,10 @@ mod tests {
             let list = answer(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), calls, false, false, None, None, |_, _| unreachable!()).unwrap();
             list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(String::from)).collect::<Vec<_>>()
         };
-        assert_eq!(names(true), ["list_targets", "start_chat", "send_message", "read_reply", "resolve_chat", "preview_navigate", "preview_screenshot", "preview_console", "preview_read", "preview_click", "preview_fill", "preview_draft", "goal_report"]);
-        assert_eq!(names(false), ["preview_navigate", "preview_screenshot", "preview_console", "preview_read", "preview_click", "preview_fill", "preview_draft", "goal_report"], "a chat without calls gets only its preview");
+        assert_eq!(names(true), ["list_targets", "start_chat", "send_message", "read_reply", "resolve_chat", "preview_navigate", "preview_screenshot", "preview_console", "preview_read", "preview_click", "preview_fill", "preview_draft", "goal_report", "heavy", "edit_files"]);
+        assert_eq!(names(false), ["preview_navigate", "preview_screenshot", "preview_console", "preview_read", "preview_click", "preview_fill", "preview_draft", "goal_report", "heavy", "edit_files"], "a chat without calls gets only its preview");
         let desk = answer(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), false, true, false, None, None, |_, _| unreachable!()).unwrap();
-        assert_eq!(desk["result"]["tools"].as_array().unwrap().len(), 8 + crate::computer::ACTIONS.len(), "computer use adds its tools only when it is switched on");
+        assert_eq!(desk["result"]["tools"].as_array().unwrap().len(), 10 + crate::computer::ACTIONS.len(), "computer use adds its tools only when it is switched on");
         let call = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "read_reply", "arguments": {"chat": "c"}}});
         let ok = answer(&call, true, false, false, None, None, |tool, args| Ok(format!("{tool} {}", args["chat"]))).unwrap();
         assert_eq!((ok["id"].as_i64(), ok["result"]["content"][0]["text"].as_str(), ok["result"]["isError"].as_bool()), (Some(3), Some("read_reply \"c\""), Some(false)));
@@ -659,7 +668,7 @@ mod tests {
         assert!(guide.contains("context_read goal") && !pushed["result"]["instructions"].as_str().unwrap().contains("context_read goal"), "only Claude chats have the hooks that show entries");
         let list = answer(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), false, false, false, Some(&dir), None, |_, _| unreachable!()).unwrap();
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-        assert_eq!(names[8..], ["context_search", "context_read", "context_add", "context_retire"]);
+        assert_eq!(names[10..], ["context_search", "context_read", "context_add", "context_retire"]);
         let add = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "context_add", "arguments": {"kind": "facts", "text": "Port 8080 is taken", "confidence": "high", "model": "claude-haiku-5-5"}}});
         let said = answer(&add, false, false, false, Some(&dir), None, |_, _| unreachable!()).unwrap();
         assert_eq!(said["result"]["content"][0]["text"], "Added facts#1");

@@ -171,6 +171,7 @@ pub struct Config {
     pub feather: bool,
     pub ultracode: bool,
     pub run_size: u32,
+    pub heavy_places: u32,
     pub auto_ultracode: bool,
     pub build_standards: bool,
     pub thread_eco: bool,
@@ -347,6 +348,7 @@ impl Default for Config {
             feather: false,
             ultracode: false,
             run_size: RUN_SIZE,
+            heavy_places: crate::joint::PLACES,
             auto_ultracode: false,
             build_standards: false,
             thread_eco: true,
@@ -493,6 +495,7 @@ fn parse(text: &str) -> Config {
     let keys = t.get("hotkeys").and_then(Value::as_table).into_iter().flatten();
     (c.worktree, c.fast_mode, c.wide_context, c.persistent, c.eco, c.feather) = (flag("worktree", false), flag("fast_mode", false), flag("wide_context", true), flag("persistent", false), flag("eco", false), flag("feather", false));
     (c.ultracode, c.auto_ultracode) = (flag("ultracode", false), flag("auto_ultracode", false));
+    c.heavy_places = t.get("heavy_places").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).filter(|n| *n > 0).unwrap_or(crate::joint::PLACES);
     c.run_size = t.get("run_size").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(RUN_SIZE);
     let on = c.mode_on().map_or("", |i| WORK_MODES[i].1);
     c.set_mode(on);
@@ -698,6 +701,7 @@ pub fn render(c: &Config) -> String {
         t.insert(k.into(), if n.fract() == 0.0 { Value::Integer(n as i64) } else { Value::Float(n) });
     }
     t.insert("run_size".into(), Value::Integer(c.run_size.into()));
+    t.insert("heavy_places".into(), Value::Integer(c.heavy_places.into()));
     t.insert("last_mode".into(), Value::String(c.last_mode.clone()));
     t.insert("chrome".into(), Value::Boolean(c.chrome));
     t.insert("wide_context".into(), Value::Boolean(c.wide_context));
@@ -1604,6 +1608,8 @@ hidden_models = [\"claude-fable-5-2\"]");
         assert_eq!((parse(&render(&pinned)).bar_pins, parse("").bar_pins), (pinned.bar_pins, Vec::<String>::new()));
         assert_eq!((c.last_mode.as_str(), parse("last_mode = \"eco\"").last_mode, parse("last_mode = \"x\"").last_mode), ("fast", "eco".into(), String::new()));
         assert_eq!((parse("").run_size, parse("").auto_ultracode), (RUN_SIZE, false));
+        assert_eq!(["", "heavy_places = 0", "heavy_places = 5"].map(|t| parse(t).heavy_places), [2, 2, 5]);
+        assert_eq!(parse(&render(&Config { heavy_places: 3, ..Config::default() })).heavy_places, 3);
         let ultra = parse(&render(&Config { ultracode: true, run_size: 4, auto_ultracode: true, ..Config::default() }));
         assert_eq!((ultra.mode_on(), ultra.run_size, ultra.auto_ultracode), (Some(4), 4, true));
         assert_eq!(ultra.launch_args(None)[1..3], ["--settings".to_string(), r#"{"ultracode":true}"#.into()], "Claude Code's own ultracode");

@@ -97,6 +97,8 @@ mod issue_card;
 mod review_card;
 #[path = "worktrees_card.rs"]
 mod worktrees_card;
+#[path = "queue_rows.rs"]
+mod queue_rows;
 
 type Choices = [(&'static str, &'static str)];
 const CLAUDE_MODELS: &Choices = &crate::config::CLAUDE_MODELS;
@@ -308,7 +310,7 @@ const LAUNCH: [(&str, &str); 20] = [
     ("Time estimates", "The agent now and then says how much working time it still needs, and the chat shows it after the time of its last message, like ~25m left. A chat that started others adds what they still need. Applies to new and resumed chats"),
 ];
 const AUTO_ULTRA_ROW: [&str; 2] = ["Auto ultracode", "A new chat whose task looks large, such as an audit, a migration or a prompt of many pages, starts in ultracode, and a notice says so. Only when no other mode is on"];
-const NUMBERS: [[&str; 2]; 10] = [
+const NUMBERS: [[&str; 2]; 11] = [
     ["Finished strands fade after", "Type minutes; 0 means never"],
     ["Most strands in the scene", "Type a number; 0 means no limit"],
     ["Most turns for one message", "New agents stop after this many turns; 0 means no limit"],
@@ -319,6 +321,7 @@ const NUMBERS: [[&str; 2]; 10] = [
     ["Zoom", "The size of everything in the Console layout, from 50 to 200 percent. Orbit keeps its own size"],
     ["Idle CPU target", "The most processor an app agents build may use while nothing happens, as a percent of the whole computer; 0 means they only measure it"],
     ["Memory target", "The most memory in MB an app agents build may use, child processes included; 0 means they only measure it"],
+    ["Heavy commands at once", "How many builds and other heavy commands all chats on this PC run at the same time; the others wait in line. Chats follow it by agreement"],
 ];
 fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits, rules]: [usize; 3], providers: [usize; 5]) -> Option<&'static str> {
     if let Some(h) = HOTKEYS.get(i) {
@@ -355,9 +358,9 @@ fn subheading(i: usize, fade_row: usize, colors: usize, [launch, limits, rules]:
         None if i == launch + MERGE_ROW + 3 => Some("Unified agents"),
         None if i == launch + LAUNCH.len() => Some("Folders and environment"),
         None if i == limits => Some("Limits and prompt"),
-        None if i == limits + 3 => Some("Ultracode"),
-        None if i == limits + 5 => Some("Machines"),
-        None if i == limits + 6 => Some("Remote control"),
+        None if i == limits + 4 => Some("Ultracode"),
+        None if i == limits + 6 => Some("Machines"),
+        None if i == limits + 7 => Some("Remote control"),
         None if i == rules => Some(standard_rows::HEADING),
         None if i == providers[0] => Some("Providers"),
         None if i == providers[1] => Some("Usage on the bar"),
@@ -928,6 +931,7 @@ pub struct Shell {
     planning: Option<(String, String, std::sync::mpsc::Receiver<Option<crate::agents::undo::Plan>>)>,
     undoing: Option<(String, PathBuf, Vec<String>, bool, std::sync::mpsc::Receiver<Undone>)>,
     pub pilot: crate::pr::Pilot,
+    pub joint: crate::joint::Joint,
     skills: Arc<Mutex<skills::Hub>>,
     share: Arc<Mutex<share_row::Hub>>,
     pub history: super::history::Card,
@@ -2435,6 +2439,7 @@ impl Shell {
             planning: None,
             undoing: None,
             pilot: crate::pr::Pilot::default(),
+            joint: Default::default(),
             skills: Arc::default(),
             share: Arc::default(),
             history: Default::default(),
@@ -5028,6 +5033,7 @@ impl Shell {
             p.task = running.first().map(|(a, t)| (a.id.clone(), t.id.clone()));
         }
         let view = ui.well(area);
+        let view = self.queue_rows(ui, view);
         if running.is_empty() {
             ui.text_in("No background tasks running", Rect { x: area.x, w: area.w, h: row, ..view }, size, DIM, Font::Text, Some(view));
             p.scroll.content = row;
@@ -7013,7 +7019,7 @@ impl Shell {
         }
         let s = self.setting_rows(ui);
         for (t, rows) in s.sections.iter().enumerate() {
-            let dispatch = s.away.iter().position(|r| *r == remote_rows::Row::Dispatch).map(|j| s.limits + 6 + j);
+            let dispatch = s.away.iter().position(|r| *r == remote_rows::Row::Dispatch).map(|j| s.limits + 7 + j);
             for &i in rows.iter().filter(|&&i| i >= HOTKEYS.len() && Some(i) != dispatch) {
                 let words = self.setting_words(i, [s.colors, s.launch, s.items], &s.color_rows, &s.logins, &s.model_rows);
                 let name = words.split('\t').next().unwrap_or_default().to_string();
@@ -8728,7 +8734,7 @@ impl Shell {
             let name = place.as_deref().unwrap_or(name);
             let row = Rect::new(x, rect.y, inner_w, head);
             let pin = self.header_buttons(ui, p, row, focused, "panel", body);
-            let pin = if p.dashboard { self.arrange_chip(ui, p, row, pin) } else if p.pull { self.pull_chips(ui, row, pin) } else if p.source { self.issue_chip(ui, row, pin) } else { pin };
+            let pin = if p.dashboard { self.arrange_chip(ui, p, row, pin) } else if p.pull { self.pull_chips(ui, row, pin) } else if p.source { self.issue_chip(ui, row, pin) } else if p.worktrees { self.tidy_chips(ui, v, row, pin) } else { pin };
             ui.text_in(icon, row, small, DIM, Font::Icon, None);
             let title = Rect { x: x + ui.px(S24), w: pin.x - x - ui.px(S32), ..row };
             ui.text_in(name, title, ui.px(14.0), TEXT, Font::Title, Some(title));
@@ -9748,7 +9754,7 @@ impl Shell {
         let away = self.remote_rows();
         let rules = self.standard_rows();
         let designs = self.design_rows();
-        let items = limits + 6 + away.len() + rules.len() + designs.len();
+        let items = limits + 7 + away.len() + rules.len() + designs.len();
         self.refresh_accounts();
         let known = self.accounts.1.iter().filter(|a| a.provider() == crate::accounts::CLAUDE).count();
         self.refresh_providers(ui);
@@ -9765,7 +9771,7 @@ impl Shell {
         let alerts: Vec<usize> = TOGGLES.iter().filter(|t| alert_row(t.1)).map(|t| toggle_at(t.1)).collect();
         let chat = [TrayEvent::ExpandSteps, TrayEvent::CostEstimate].map(toggle_at);
         let general = (HOTKEYS.len() + 1..voice_row).filter(|i| !bar_rows.contains(i) && !visual.contains(i) && !alerts.contains(i) && !chat.contains(i)).collect();
-        let (pulls, folders, standards) = (launch + MERGE_ROW - 3, launch + LAUNCH.len(), limits + 6 + away.len());
+        let (pulls, folders, standards) = (launch + MERGE_ROW - 3, launch + LAUNCH.len(), limits + 7 + away.len());
         let agents = (launch..pulls).chain(folders..standards).collect();
         let behaviour = (pulls..launch + MERGE_ROW + 3).chain(chat).chain(launch + MERGE_ROW + 3..folders).chain(standards..items).collect();
         let providers = (accounts_end..rings_row).chain(servers).chain([rings_row]).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
@@ -9780,9 +9786,9 @@ impl Shell {
         let busy = p.menu.as_ref().is_some_and(|m| !m.2.closing);
         let picking = self.picker.as_ref().is_some_and(|k| !k.closing);
         let SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, zoom_row, privacy_row, colors, color_rows, launch, dirs, limits, away, rules, designs, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections } = self.setting_rows(ui);
-        let rule_at = |row| rules.iter().position(|r| *r == row).map_or(usize::MAX, |j| limits + 6 + away.len() + j);
+        let rule_at = |row| rules.iter().position(|r| *r == row).map_or(usize::MAX, |j| limits + 7 + away.len() + j);
         let (cpu_row, memory_row) = (rule_at(standard_rows::Row::Cpu), rule_at(standard_rows::Row::Memory));
-        let design_at = limits + 6 + away.len() + rules.len();
+        let design_at = limits + 7 + away.len() + rules.len();
         let mut edited = false;
         if let Some(j) = p.adding.filter(|_| focused) {
             if ui.key(NamedKey::Escape) {
@@ -9869,7 +9875,7 @@ impl Shell {
         };
         let over_picker = self.picker.as_ref().is_some_and(|k| ui.input.cursor.is_some_and(|c| k.rect.contains(c)));
         let (name_h, apart) = (ui.px(S24), ui.px(S16));
-        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits, limits + 6 + away.len()], [accounts_end, rings_row, switch_row, models_at, servers_at]).or_else(|| design_rows::head(*designs.get(i.checked_sub(design_at)?)?, false)).or_else(|| if i == items && logins.len() > 1 { Some("Claude") } else { self.login_head(&logins, i.checked_sub(items + known + ACCOUNT_ADDS.len())?) }).filter(|_| !searching)).collect();
+        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits, limits + 7 + away.len()], [accounts_end, rings_row, switch_row, models_at, servers_at]).or_else(|| design_rows::head(*designs.get(i.checked_sub(design_at)?)?, false)).or_else(|| if i == items && logins.len() > 1 { Some("Claude") } else { self.login_head(&logins, i.checked_sub(items + known + ACCOUNT_ADDS.len())?) }).filter(|_| !searching)).collect();
         let mut tall = 0.0;
         let head_h: Vec<f32> = heads.iter().enumerate().map(|(k, h)| h.map_or(0.0, |_| name_h + if k > 0 { apart } else { 0.0 })).collect();
         let deep = |ui: &Ui, i: usize| i.checked_sub(design_at).and_then(|j| designs.get(j)).map_or(row, |d| design_rows::tall(ui, *d));
@@ -9951,11 +9957,11 @@ impl Shell {
                     self.config.hotkeys.clear();
                     self.config.save();
                 }
-            } else if let Some(which) = [fade_row, fade_row + 1, limits, limits + 1, limits + 2, quiet_row, limits + 3, zoom_row, cpu_row, memory_row].iter().position(|&x| x == i) {
+            } else if let Some(which) = [fade_row, fade_row + 1, limits, limits + 1, limits + 2, quiet_row, limits + 4, zoom_row, cpu_row, memory_row, limits + 3].iter().position(|&x| x == i) {
                 let [name, tip] = NUMBERS[which];
                 let c = &self.config;
-                let (n, zero, unit) = [(c.fade_minutes.into(), "Never", " min"), (c.max_strands.into(), "No limit", ""), (c.max_turns.into(), "No limit", " turns"), (c.max_budget.into(), "No cap", " USD"), (0.0, "None", ""), (0.0, "Off", ""), (c.run_size.into(), "No limit", " agents"), (f64::from(c.zoom), "", "%"), (c.idle_cpu, "Measure only", "%"), (c.idle_memory, "Measure only", " MB")][which];
-                let (words, hours, target) = (which == 4 || which == 5, which == 5, which >= 8);
+                let (n, zero, unit) = [(c.fade_minutes.into(), "Never", " min"), (c.max_strands.into(), "No limit", ""), (c.max_turns.into(), "No limit", " turns"), (c.max_budget.into(), "No cap", " USD"), (0.0, "None", ""), (0.0, "Off", ""), (c.run_size.into(), "No limit", " agents"), (f64::from(c.zoom), "", "%"), (c.idle_cpu, "Measure only", "%"), (c.idle_memory, "Measure only", " MB"), (c.heavy_places.into(), "", "")][which];
+                let (words, hours, target) = (which == 4 || which == 5, which == 5, which == 8 || which == 9);
                 if ui.hovered(shown) || p.typing == Some(i) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
@@ -10021,6 +10027,7 @@ impl Shell {
                             7 => self.set_zoom(n.into()),
                             8 => self.config.idle_cpu = aim.min(100.0),
                             9 => self.config.idle_memory = aim,
+                            10 => self.config.heavy_places = n.max(1),
                             _ => {
                                 self.config.quiet_hours = crate::toast::hours(&digits).map(|(a, b)| format!("{:02}:{:02}-{:02}:{:02}", a / 60, a % 60, b / 60, b % 60)).unwrap_or_default();
                                 crate::platform::set_quiet(&self.config.quiet_hours);
@@ -10043,7 +10050,7 @@ impl Shell {
                         ui.set_input(p.input, if words { &said } else { "" });
                     }
                 }
-            } else if i == limits + 4 {
+            } else if i == limits + 5 {
                 let [name, tip] = AUTO_ULTRA_ROW;
                 if ui.hovered(shown) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
@@ -10060,7 +10067,7 @@ impl Shell {
                     self.config.auto_ultracode ^= true;
                     self.config.save();
                 }
-            } else if i == limits + 5 {
+            } else if i == limits + 6 {
                 if ui.hovered(shown) {
                     ui.fill(shown, ui.px(ROUND), HOVER);
                 }
@@ -10074,9 +10081,9 @@ impl Shell {
                 ui.hint(shown, "SSH machines and WSL distros agents can run on");
                 ui.describe("settings-remotes", Role::Button, format!("Remotes {value}, click to add or change them"), shown);
                 self.want_remotes |= picked;
-            } else if let Some(&which) = i.checked_sub(limits + 6).and_then(|j| away.get(j)) {
+            } else if let Some(&which) = i.checked_sub(limits + 7).and_then(|j| away.get(j)) {
                 action = self.remote_row(ui, p, which, remote_rows::At { i, label, r, shown, view, busy, picked, anchored: &mut anchored }).or(action);
-            } else if let Some(&which) = i.checked_sub(limits + 6 + away.len()).and_then(|j| rules.get(j)) {
+            } else if let Some(&which) = i.checked_sub(limits + 7 + away.len()).and_then(|j| rules.get(j)) {
                 self.standard_row(ui, which, remote_rows::At { i, label, r, shown, view, busy, picked, anchored: &mut anchored });
             } else if let Some(&which) = i.checked_sub(design_at).and_then(|j| designs.get(j)) {
                 self.design_row(ui, p, which, design_rows::Cell { who: None, i, label, r, shown, view, picked, focused });
@@ -10532,7 +10539,7 @@ impl Shell {
             set_models(self.config.picks());
         }
         ui.scroll_cue(p.scroll.pos, p.scroll.content, view);
-        let chooser = p.menu.as_ref().and_then(|m| away.get(m.0.checked_sub(limits + 6)?)).copied();
+        let chooser = p.menu.as_ref().and_then(|m| away.get(m.0.checked_sub(limits + 7)?)).copied();
         if let Some((which, items)) = chooser.and_then(|w| Some((w, self.remote_choices(w)?))) {
             if let Some((c, anchor, mut menu)) = p.menu.take() {
                 let widest = items.iter().map(|i| ui.measure(i.split('\t').next().unwrap_or(i), ui.px(13.0), Font::Text)).fold(0.0, f32::max);
@@ -10722,11 +10729,12 @@ impl Shell {
                 None if k < LAUNCH.len() + dirs => format!("{}\textra folder", privacy::place(&self.config.add_dirs[k - LAUNCH.len()])),
                 None if k == LAUNCH.len() + dirs => "Add a folder\tagents can use --add-dir".into(),
                 None if k == LAUNCH.len() + dirs + 1 => "Environment variables\tenv.txt".into(),
-                None if k == LAUNCH.len() + dirs + 5 => NUMBERS[6].join("\t"),
-                None if k == LAUNCH.len() + dirs + 6 => AUTO_ULTRA_ROW.join("\t"),
-                None if k == LAUNCH.len() + dirs + 7 => "Remotes\tSSH WSL machines distros".into(),
-                None if k > LAUNCH.len() + dirs + 7 => {
-                    let (j, away) = (k - LAUNCH.len() - dirs - 8, self.remote_rows());
+                None if k == LAUNCH.len() + dirs + 5 => NUMBERS[10].join("\t"),
+                None if k == LAUNCH.len() + dirs + 6 => NUMBERS[6].join("\t"),
+                None if k == LAUNCH.len() + dirs + 7 => AUTO_ULTRA_ROW.join("\t"),
+                None if k == LAUNCH.len() + dirs + 8 => "Remotes\tSSH WSL machines distros".into(),
+                None if k > LAUNCH.len() + dirs + 8 => {
+                    let (j, away) = (k - LAUNCH.len() - dirs - 9, self.remote_rows());
                     match away.get(j) {
                         Some(&r) => self.remote_words(r),
                         None => match self.standard_rows() {
@@ -13046,6 +13054,23 @@ mod tests {
         press(&mut ui, &mut shell, &store, &format!("{first}-keep"));
         settle(&mut ui, &mut shell, &store);
         assert!(ui.access.iter().any(|a| a.key == first && a.label.starts_with("rate-limit, 4 changes not committed")));
+        press(&mut ui, &mut shell, &store, "worktrees-tidy");
+        settle(&mut ui, &mut shell, &store);
+        let said = |ui: &Ui, key: &str| ui.access.iter().find(|a| a.key.starts_with(key)).map(|a| a.label.clone()).unwrap_or_default();
+        assert!(said(&ui, "tidy:").contains("Goes: folder, branch fix/flaky-checkout, target, node_modules") && listed(&ui, "tidy:").len() == 3, "what goes comes first");
+        assert!(said(&ui, "worktrees-tidy").starts_with("Remove 1") && listed(&ui, "worktree:").is_empty(), "it only asks");
+        press(&mut ui, &mut shell, &store, "worktrees-tidy-cancel");
+        settle(&mut ui, &mut shell, &store);
+        assert!(said(&ui, "worktrees-tidy").starts_with("Clean up") && listed(&ui, "worktree:").contains(&first), "cancel brings the list back");
+        shell.toggle_worktrees(&mut ui);
+        shell.toggle_tasks(&mut ui);
+        settle(&mut ui, &mut shell, &store);
+        assert!(!ui.access.iter().any(|a| a.key.starts_with("queue")), "nothing runs, nothing is shown");
+        let place = |i: u64| crate::joint::queue::Place { chat: format!("c{i}"), title: format!("Chat {i}"), what: "cargo test".into(), limit: 1200, asked: i, began: (i < 2) as u64, ..Default::default() };
+        shell.joint.shared.list.lock().unwrap().0 = (0..200).map(place).collect();
+        settle(&mut ui, &mut shell, &store);
+        assert_eq!(said(&ui, "queue-head"), "Heavy commands · 2 running · 198 waiting");
+        assert!(said(&ui, "queue:c2").ends_with("Chat 2, number 1 in line") && said(&ui, "queue-more").ends_with(" more"));
     }
 
     #[test]
@@ -17916,7 +17941,7 @@ mod tests {
         let mut shell = Shell::new(ui, config);
         let slug = format!("{owner}/{repo}");
         crate::pulls::lock(&shell.code.pulls).rows = vec![crate::pulls::Row { repo: slug.clone(), number: 3, title: pull.into(), chat: "a".into(), chat_title: ledger.into(), home: at("/work", shop), ..Default::default() }];
-        worktrees_card::lock(&shell.code.trees).list = vec![git::Tree { root: at("/work", shop), path: at(&format!("/work/{shop}/.claude/worktrees"), lane), branch: format!("worktree-{lane}"), at: 5, changed: Some(2), locked: false, gone: false }];
+        worktrees_card::lock(&shell.code.trees).list = vec![git::Tree { root: at("/work", shop), path: at(&format!("/work/{shop}/.claude/worktrees"), lane), branch: format!("worktree-{lane}"), at: 5, changed: Some(2), locked: false, lock: String::new(), gone: false }];
         {
             let mut s = crate::setup::lock(&shell.setup);
             (s.signed_in, s.account, s.plan) = (true, Some("pemberton@capybara.io".into()), Some("max".into()));

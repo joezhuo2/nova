@@ -63,6 +63,10 @@ impl Repos {
         self.found.lock().unwrap().get(folder).cloned().flatten()
     }
 
+    pub fn pending(&self, folder: &Path) -> bool {
+        self.asked.contains_key(folder) && !self.found.lock().unwrap().contains_key(folder)
+    }
+
     pub fn refresh(&mut self, folder: &Path) {
         self.asked.remove(folder);
     }
@@ -266,6 +270,7 @@ pub struct Tree {
     pub at: u64,
     pub changed: Option<usize>,
     pub locked: bool,
+    pub lock: String,
     pub gone: bool,
 }
 
@@ -279,7 +284,7 @@ pub fn linked_trees(text: &str) -> Vec<Tree> {
         for line in b.lines().skip(1) {
             match line.split_once(' ').unwrap_or((line, "")) {
                 ("branch", name) => t.branch = name.trim_start_matches("refs/heads/").into(),
-                ("locked", _) => t.locked = true,
+                ("locked", why) => (t.locked, t.lock) = (true, why.into()),
                 ("prunable", _) => t.gone = true,
                 _ => {}
             }
@@ -289,7 +294,7 @@ pub fn linked_trees(text: &str) -> Vec<Tree> {
     blocks.map(tree).collect()
 }
 
-fn changes(status: &str) -> Vec<&str> {
+pub fn changes(status: &str) -> Vec<&str> {
     let (mut out, mut parts) = (Vec::new(), status.split('\0'));
     while let Some(p) = parts.next() {
         let Some((kind, path)) = p.split_at_checked(3) else { continue };
