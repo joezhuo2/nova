@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.7.0] - 2026-12-24
+
+- **Agents that work as a team.** Every thread a coordinator starts, on any provider, ends with a result form: commit, tests, faults, what was not checked and what needs you. Nova checks that the commit exists and keeps the form through compaction and restarts. Agents are told to skip a test that already passed on the same commit and system, except before a release (#422).
+- **Build, check, fix by itself.** When a coordinator has a thread checked, Nova passes the faults to the builder and the fix back to the checker, for up to two rounds, and always checks the last fix. The coordinator gets one line per round and the final result, and decides when faults are left. A builder whose chat is long or compacted hands the fix to a fresh chat (#422).
+- **One task list per project**, on the Threads tab of a project: what is ready, what waits for what, and which thread took it (#422).
+- **Long-term notes.** Choose any folder of Markdown files, such as an Obsidian vault, in Settings > Behaviour, or one per project. Search and read the notes in **Code > Notes**, and agents can too. When work ends, agents propose notes to keep, and you accept, edit or skip each one. A switch, off by default, lets them add and update by themselves; removing a note always asks. A small download lets the search match by meaning, on this PC (#422).
+- **Shared memory shows what fits.** Agents on every provider get only the entries that match their files, issue and words, plus blockers and failed attempts. Entries can name their evidence, are replaced only when an agent confirms it, and expire once their version ships. Your own entries are never retired by an agent, and entries written at the same moment are no longer lost. The Context tab shows how often entries are used (#422).
+- **Worktrees for every provider.** A chat started in a worktree gets its own folder and branch with any provider, not only Claude (#422).
+- **Threads that fit together.** A coordinator can join its threads into one combined branch and run the tests there; your checkout, main and remotes stay untouched. Two threads that change the same function are told once (#422).
+- **Heavy commands wait in line** across all chats and windows on this PC, by agreement. Settings > New agents sets how many run at once, and Background tasks shows the line (#422).
+- **Auto-merge waits for the coordinator's OK** on that exact commit while threads or checks are still open, and the coordinator hears when the checks pass (#422).
+- **Clean up** in **Code > Worktrees** removes the worktrees, branches and build folders of finished threads, after Nova checks that everything is merged and committed (#422).
+- **Model suggestions.** Coordinators see which model fits an easy, medium or hard task and what is left of each plan. Nova never switches by itself (#422).
+- **Numbers count to their new value** when they change: usage, context, tokens, cost, tool and file counts, badges, Dashboard, Usage history, System and Settings. **Reduce motion** shows them at once (#425).
+
 ## [0.6.16] - 2026-12-24
 
 - **Review pull requests in Nova.** Open one from Source control, the Dashboard or a chat's menu: read the diff, comment on lines, mark files as viewed, and send it all as one review with Comment, Approve or Request changes. Drafts stay on this PC until you send them. **Review with an agent** starts a chat that looks for faults and posts nothing. Needs the GitHub CLI (#408).
