@@ -187,6 +187,7 @@ fn an_overlap_is_found_in_the_function_both_changed() {
 #[test]
 fn a_test_command_that_never_ends_is_stopped() {
     let dir = std::env::temp_dir();
-    let (ok, said) = shell(&dir, if cfg!(windows) { "waitfor /t 60 NovaNeverSent" } else { "sleep 60" }, Duration::from_millis(400));
+    let ping = format!("{}\\System32\\ping.exe -n 60 127.0.0.1", std::env::var("SystemRoot").unwrap_or_default());
+    let (ok, said) = shell(&dir, if cfg!(windows) { &ping } else { "sleep 60" }, Duration::from_millis(400));
     assert!(!ok && said.contains("Nova stopped it"), "{said}");
 }
