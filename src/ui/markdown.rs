@@ -1476,6 +1476,23 @@ mod tests {
     }
 
     #[test]
+    fn text_long_out_of_view_is_let_go_and_keeps_its_height() {
+        let mut ui = Ui::new();
+        let frame = |ui: &mut Ui, clock: f64, near: bool| {
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.clock = clock;
+            let h = ui.tall("**one** message", 13.0, 400.0, true, near);
+            ui.end();
+            (h, ui.cache.is_empty())
+        };
+        let (h, _) = frame(&mut ui, 0.0, true);
+        assert_eq!(frame(&mut ui, 10.0, false), (h, false), "it stays at hand for a while");
+        frame(&mut ui, 50.0, false);
+        assert_eq!(frame(&mut ui, 51.0, false), (h, true));
+        assert_eq!(frame(&mut ui, 52.0, true).0, h);
+    }
+
+    #[test]
     fn a_new_width_wraps_the_shaped_text_again_and_a_hurried_frame_keeps_the_old_height() {
         let long = format!("{}\n\n```rs\nlet a = 1; // {}\n```", "a sentence that wraps when the message is narrow ".repeat(6), "a long comment ".repeat(9));
         let fresh = |wrap: f32| {

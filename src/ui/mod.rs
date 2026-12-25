@@ -53,6 +53,7 @@ const HINT_WARM: f32 = 0.5;
 const HINT_FADE: f32 = 0.12;
 const FADE_STEPS: usize = 8;
 const FREED: usize = 16;
+const KEPT: f64 = 20.0;
 const FREE_BUDGET: std::time::Duration = std::time::Duration::from_millis(1);
 const SCROLL_RATE: f32 = 5.0;
 pub const LINE: f32 = 1.3;
@@ -281,6 +282,7 @@ struct Tall {
     keys: Vec<TextKey>,
     doc: Option<TextKey>,
     used: bool,
+    near: f64,
     pictured: Option<u64>,
 }
 
@@ -1096,9 +1098,15 @@ impl Ui {
         (key, size)
     }
 
-    fn remembered(&mut self, memo: TextKey) -> Option<f32> {
+    fn remembered(&mut self, memo: TextKey, near: bool) -> Option<f32> {
         let t = self.heights.get_mut(&memo)?;
         t.used = true;
+        if near {
+            t.near = self.clock;
+        }
+        if self.clock - t.near > KEPT {
+            return Some(t.h);
+        }
         t.keys.iter().for_each(|k| _ = self.cache.get_mut(k).map(|c| c.used = true));
         t.doc.and_then(|d| self.docs.get_mut(&d)).into_iter().for_each(|d| d.1 = true);
         Some(t.h)
@@ -1109,11 +1117,11 @@ impl Ui {
         let marks = if rich { self.run_marks() } else { Vec::new() };
         let memo = hash_of((text_key, wrap.to_bits(), self.lit(), marks, privacy::stamp()));
         if self.heights.get(&memo).is_some_and(|t| t.pictured.is_none_or(|at| at == self.media.changed)) {
-            return self.remembered(memo).unwrap_or_default();
+            return self.remembered(memo, near).unwrap_or_default();
         }
         if !near && self.laid >= self.lay_budget {
             self.unsettled = true;
-            let old = self.last.get(&text_key).copied().and_then(|k| self.remembered(k));
+            let old = self.last.get(&text_key).copied().and_then(|k| self.remembered(k, near));
             return old.unwrap_or_else(|| text.lines().map(|l| (l.len() as f32 * size * 0.5 / wrap.max(size)).ceil().max(1.0)).sum::<f32>() * (size * LINE).round());
         }
         let start = std::time::Instant::now();
@@ -1125,7 +1133,7 @@ impl Ui {
             (extent.y, vec![key], None)
         };
         self.laid = self.laid.saturating_add(start.elapsed());
-        self.heights.insert(memo, Tall { h, keys, doc, used: true, pictured: (self.media.looks != looks).then_some(self.media.changed) });
+        self.heights.insert(memo, Tall { h, keys, doc, used: true, near: self.clock, pictured: (self.media.looks != looks).then_some(self.media.changed) });
         self.last.insert(text_key, memo);
         h
     }
