@@ -134,6 +134,19 @@
   records of what Nova shared or wrote for other CLIs (`shared.json`,
   `instructions.json`) are in `%APPDATA%/nova`; the two records hold
   fingerprints, not the contents of a server's settings.
+- Long-term notes are off until you choose a folder. Nova then reads the `.md`
+  files in it on this PC, only when you or an agent search or read them, and
+  keeps their text in memory while it runs. Names that start with a dot, links,
+  and the subfolders you exclude are never read. An agent gets the short parts
+  its search finds and the notes it opens, so its provider gets them too. Keys
+  and passwords Nova recognizes are starred first, and so is what privacy mode
+  hides while it is on. Proposed notes wait in `notes-proposals.json` and
+  `notes-drafts` in `%APPDATA%/nova`.
+- **Search by meaning**, off until you download it, ranks notes with a small
+  model (minishlab/potion-base-8M, MIT licence) that runs on this PC; no note or
+  search leaves it. The two files, 31 MB, come once from huggingface.co and are
+  kept only if their SHA-256 matches the one built into Nova. **Remove** deletes
+  them.
 - Continuing a chat on another provider sends that chat's messages to the
   provider you pick, or to the next one in your list when the switch is on.
 - The cost estimate, off by default, reads the open chat's own session files on

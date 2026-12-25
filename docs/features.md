@@ -1589,6 +1589,36 @@ rows stay, and so does the thinking orb.
 > [!TIP]
 > Usage numbers refresh while an agent launched from Nova is running.
 
+## Long-term notes
+
+**Settings > Behaviour > Long-term notes** takes any folder with Markdown files,
+an Obsidian vault included. It is off until you choose one. A project can use
+its own folder instead (the project's **Settings** tab). Subfolders you add to
+the list, and names that start with a dot (`.obsidian`, `.git`, `.trash`), are
+never read.
+
+- **Search and read**: the **Notes** tab of the **Code** card searches the notes,
+  best matches first, and opens a note at the matching heading, to read or edit.
+  With no search it lists every note. Notes over 1 MB, and those past 20,000
+  files or 64 MB in all, are left out, and the tab says how many.
+- **Agents**: new and resumed chats of every provider get `notes_search` (short
+  matching parts, never whole notes), `notes_read` (one note or one heading,
+  20,000 characters at most) and `notes_propose`.
+- **Proposals**: when a goal is met or a coordinator resolves a thread, Nova asks
+  the agent for what is worth keeping: a new note, an addition, a change, or
+  "looks outdated". Proposals wait in the Notes tab, also after a restart, with
+  the exact lines that change. **Accept**, **Edit** or **Skip** each one; Tab
+  moves between the buttons. An outdated note can be opened, kept or deleted.
+- **Keep and update notes without asking**, off by default, saves new notes and
+  changes at once and tells you. Removing a note, or most of its text, always
+  asks.
+- A note that changed on disk is never overwritten: Nova says so and shows the
+  change against the note as it is now. Front matter and line endings stay, and
+  a deleted note goes to the recycle bin.
+- **Search by meaning** downloads a small English model (31 MB) that runs on this
+  PC and also finds notes that say the same in other words. Without it, search
+  matches words.
+
 ## Projects
 
 **Projects**, a tab of the **Code** card, lists folders you keep as projects. **Add a
@@ -1603,7 +1633,7 @@ forgets the project (with Undo) and never touches its folder.
 | Instructions | The folder's `CLAUDE.md`, read at the start of every chat there |
 | Pinned files | Files sent as `@path` mentions with the first message of every new chat in the folder; the chat shows that message without them. Click one to preview, edit and save it there |
 | Memory | Every memory file Claude loads there, to edit, create and delete |
-| Settings | Default model, effort and permission mode, and the project's other folders |
+| Settings | Default model, effort and permission mode, the project's other folders, and its own long-term notes folder |
 | Design | The project's own design system: a filled field wins over the one in Settings > Behaviour, an empty one uses it. A design file in the project, such as `DESIGN.md`, is read first by agents and wins over the fields; agents are told its full path (in a worktree, the worktree's own copy) once the file is there. It counts in all folders of the project and their worktrees, also while the switch in Settings is off. **Reset** clears the project's own values (with Undo), and the switch turns the design system off for this project |
 | Threads | The coordinator, the threads it started, and other chats in the folder |
 
