@@ -9,84 +9,134 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
-  build:
-    runs-on: windows-latest
-    env:
-      GGML_NATIVE: "OFF"
-      LIBCLANG_PATH: C:\Program Files\LLVM\bin
-    defaults:
-      run:
-        shell: bash
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
-      version: ${{ steps.version.outputs.version }}
-      unreleased: ${{ steps.version.outputs.unreleased }}
+      version: ${{ steps.plan.outputs.version }}
+      unreleased: ${{ steps.plan.outputs.unreleased }}
+      package: ${{ steps.plan.outputs.package }}
+      simulator: ${{ steps.plan.outputs.simulator }}
     steps:
       - uses: actions/checkout@v7
-      - name: Version
-        id: version
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
         run: |
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
           if git ls-remote --exit-code --tags origin "v$version" > /dev/null; then
-            echo "unreleased=false" >> "$GITHUB_OUTPUT"
+            unreleased=false
           elif grep -qF "## [$version]" CHANGELOG.md; then
-            echo "unreleased=true" >> "$GITHUB_OUTPUT"
+            unreleased=true
           else
             echo "::error::CHANGELOG.md has no section for $version"
             exit 1
           fi
+          package=$unreleased
+          simulator=$unreleased
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            package=true
+            simulator=true
+          elif [ -n "$PR" ]; then
+            files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename')
+            grep -qE '^(installer/|assets/nova\.ico|build\.rs|Cargo\.|\.cargo/|\.github/workflows/)' <<< "$files" && package=true
+            simulator=false
+            grep -qE '^(src/(simulator|devices|preview)\.rs|src/ui/(simulator_view|devices_card)\.rs|\.github/workflows/)' <<< "$files" && simulator=true
+          fi
+          printf '%s\n' "version=$version" "unreleased=$unreleased" "package=$package" "simulator=$simulator" | tee -a "$GITHUB_OUTPUT"
+
+  test:
+    name: test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows-x64 }
+          - { os: ubuntu-latest, name: linux-x64 }
+          - { os: macos-latest, name: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Find libclang
+        if: runner.os == 'Windows'
+        run: echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked
+
+  package:
+    name: package (${{ matrix.name }})
+    needs: plan
+    if: needs.plan.outputs.package == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows-x64 }
+          - { os: ubuntu-latest, name: linux-x64 }
+          - { os: macos-latest, name: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Find libclang
+        if: runner.os == 'Windows'
+        run: echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked
-      - name: Package
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item target\release\nova.exe "dist\nova-$($env:VERSION)-windows-x64.exe"
           choco install innosetup --no-progress -y
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$($env:VERSION)" installer\nova.iss
-      - uses: actions/upload-artifact@v7
-        with:
-          name: nova-windows-x64
-          path: dist/*
-          if-no-files-found: error
-
-  unix:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            name: linux-x64
-          - os: macos-latest
-            name: macos-arm64
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked
-      - run: cargo build --release --locked
-      - name: Package
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
         run: |
-          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           mkdir dist
-          tar -czf "dist/nova-$version-${{ matrix.name }}.tar.gz" -C target/release nova -C ../.. LICENSE README.md
+          tar -czf "dist/nova-$VERSION-${{ matrix.name }}.tar.gz" -C target/release nova -C ../.. LICENSE README.md
       - uses: actions/upload-artifact@v7
         with:
           name: nova-${{ matrix.name }}
           path: dist/*
           if-no-files-found: error
+          compression-level: 0
 
   simulator:
     name: iOS Simulator check (does not hold back a release)
+    needs: plan
+    if: needs.plan.outputs.simulator == 'true'
     runs-on: macos-latest
     continue-on-error: true
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Start an iPhone simulator
         timeout-minutes: 3
         run: |
@@ -110,20 +160,39 @@ jobs:
         run: cargo test --locked a_real_simulator -- --ignored --nocapture
 
   release:
-    # a failed macOS or Linux build leaves its archive out but does not hold back the Windows release
-    if: always() && needs.build.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.build.outputs.unreleased == 'true'
-    needs: [build, unix]
+    # a failed macOS or Linux job leaves its archive out but does not hold back the Windows release
+    if: "!cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.plan.outputs.unreleased == 'true'"
+    needs: [plan, test, package]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
+      actions: read
       contents: write
     env:
-      VERSION: ${{ needs.build.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
+      - name: Keep only the systems whose tests passed
+        run: |
+          passed=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "success") | .name')
+          ok() { grep -qxF "$1" <<< "$passed"; }
+          if ! ok 'test (windows-x64)' || ! ok 'package (windows-x64)'; then
+            echo "::error::the Windows tests or build did not pass"
+            exit 1
+          fi
+          for name in linux-x64 macos-arm64; do
+            if ! ok "test ($name)"; then
+              echo "::warning::the $name tests did not pass, so its archive is left out"
+              rm -f dist/nova-*-"$name".tar.gz
+            fi
+          done
+          ls -l dist
       - name: Release notes from CHANGELOG.md
         run: |
           awk -v heading="## [$VERSION]" '
@@ -134,6 +203,3 @@ jobs:
           cat notes.md
       - run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - run: gh release create "v$VERSION" dist/* --latest --title "v$VERSION" --notes-file notes.md --target "$GITHUB_SHA"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
