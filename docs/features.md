@@ -434,7 +434,7 @@ rows stay, and so does the thinking orb.
 - Settings > Behaviour > Chats can call other chats (off by default) lets the
   agent in a new chat call a chat on any other account, provider or model:
   a Claude chat on your subscription can ask an API-key account, Codex or
-  Kiro, and back. Nova gives the agent five tools: `list_targets`,
+  Kiro, and back. Nova gives the agent five tools for it: `list_targets`,
   `start_chat`, `send_message`, `read_reply` and `resolve_chat`. A called chat
   is a normal chat titled `From <caller>: <prompt>` or with a title the caller
   gives it, and its permission requests show in Nova as usual. It runs in the
@@ -744,6 +744,10 @@ rows stay, and so does the thinking orb.
     --match-head-commit <sha>` once (the method is the Merge method dropdown in
     Settings). It never uses `--admin`, never merges a pull request from another
     branch and does not retry after a failure; a notice says what happened.
+    While a coordinator still has open threads or checks for that branch,
+    auto-merge waits for its OK on that very commit, and the chat says what it
+    waits for. The coordinator gives the OK with the `allow_merge` tool, or
+    resolves the threads. After a restart it has to give the OK again.
   - **Auto-send review comments**: new unresolved review threads and review
     summaries are sent to the agent as one prompt, quoted as reviewer comments
     with file, line and author. Comments already sent are remembered across
@@ -1055,7 +1059,9 @@ rows stay, and so does the thinking orb.
   tooltip and the subagent's message box say when it cannot.
 - **Needs you**: when an agent waits for a permission, an answer to a question or a plan approval, a bell with their count appears at the right end of the bar (it gives way first when the bar is narrow). Rest the pointer on it to see which agents and why; click it or press `Alt+U` to open them one after another.
 - **Background tasks** (`Ctrl+J`, a tab of the **Manage** card) lists each agent's
-  running tasks, with their live output and a button to stop them.
+  running tasks, with their live output and a button to stop them. When chats use
+  the queue for heavy commands, it also shows which commands run and which wait,
+  on the whole PC.
 - **Scheduled prompts**: `/schedule every 30m PROMPT`, `/schedule 2h PROMPT`
   or `/schedule daily 09:00 PROMPT` runs that prompt on a timer. Typed in a
   chat it continues that chat, which keeps its context, model, effort,
@@ -1411,6 +1417,15 @@ rows stay, and so does the thinking orb.
   worktree after a second click. Git refuses while it has changes, the branch
   stays, and files git ignores go with the folder. SSH and WSL folders are left
   out.
+  **Clean up** does this for all finished threads in one step. Nova first checks
+  each resolved thread's worktree: its work must be in the main branch (also
+  after a squash merge or a cherry-pick), nothing may be uncommitted or
+  untracked, and no chat may still work there. The card then lists what goes
+  (folder, branch and the ignored build and test folders in it) and what stays,
+  with the reason; **Remove** deletes exactly that list. Nova compares with the
+  main branch as this PC knows it and does not fetch. Only worktrees in
+  `.claude/worktrees` that belong to a thread are ever removed, and links that
+  lead out of them are not followed.
 - **Skills** and **Plugins** are two tabs of the **Library** card. Skills has
   the pages Skills and Browse; Plugins has Plugins, Marketplaces and Hooks.
   **Skills** lists your skills (`~/.claude/skills`), the project's
@@ -1619,7 +1634,31 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
 - It needs no switch: a coordinator can always start chats, at most 20 open at
   once, on any model, account or folder Nova knows. It must itself run on a
   Claude model.
-- Threads that edit one repository at the same time can each get a git worktree.
+- Threads that edit one repository at the same time can each get a git worktree,
+  on every provider. Claude makes its own; for the others Nova makes it beside
+  Claude's in `.claude/worktrees`, from the commit your folder is on. **Worktree
+  per session** now also applies to those providers.
+- `join_threads` merges the commits of finished threads into one combined branch
+  (`nova-joined-<project>`, in a worktree of its own) and runs the test command
+  the coordinator gives there. A merge that conflicts is undone and its files are
+  named. Your checkout, the main branch and remotes are never touched.
+- When two threads change the same function in two worktrees, Nova warns both
+  and the coordinator, once per pair and function. It looks when a turn ends or a
+  thread commits. A thread can also say which files it is about to edit
+  (`edit_files`): others who edit or announce the same file get a warning, never
+  a lock, until its turn ends or an hour has passed.
+- Heavy commands such as builds can wait in one queue for the whole PC, across
+  chats and Nova windows (`heavy`). **Settings > New agents > Heavy commands at
+  once** sets how many run together (2 at first). Chats follow it by agreement,
+  Nova does not enforce it. A place frees itself when its chat ends, after its
+  time limit (20 minutes unless the chat says otherwise), or when its Nova
+  window is gone.
+- `list_targets` and `start_chat` suggest a model by how hard the task is and
+  what is left of each plan. Nova never switches the model by itself.
+- Nova tells the coordinator once when all checks of a commit on its or its
+  threads' pull requests pass, with that commit.
+- `clean_up` is the coordinator's version of **Clean up** in the Worktrees tab. It
+  only lists until the call names exactly the worktrees that are ready.
 - Threads start in Eco mode with the quality rules unless another mode is on
   or picked, and with a specialization that fits. Once a thread changed something
   you can see or that runs in the background, the coordinator starts a thread
