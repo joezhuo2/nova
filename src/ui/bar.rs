@@ -210,7 +210,7 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 40] = [
+const TOGGLES: [(&str, TrayEvent); 41] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -238,6 +238,7 @@ const TOGGLES: [(&str, TrayEvent); 40] = [
     ("Usage numbers on the bar", TrayEvent::UsageNumbers),
     ("Provider letters on the bar", TrayEvent::UsageLetters),
     ("Privacy mode", TrayEvent::Privacy),
+    (CHANNEL_ROW[0], TrayEvent::StatusChannel),
     ("Auto update", TrayEvent::AutoUpdate),
     ("Install updates automatically", TrayEvent::InstallUpdates),
     ("Launch at login", TrayEvent::Login),
@@ -254,7 +255,7 @@ const TOGGLES: [(&str, TrayEvent); 40] = [
 ];
 // no Launch at login: it starts Nova in the tray, which only Windows has
 #[cfg(unix)]
-const TOGGLES: [(&str, TrayEvent); 35] = [
+const TOGGLES: [(&str, TrayEvent); 36] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -280,6 +281,7 @@ const TOGGLES: [(&str, TrayEvent); 35] = [
     ("Usage numbers on the bar", TrayEvent::UsageNumbers),
     ("Provider letters on the bar", TrayEvent::UsageLetters),
     ("Privacy mode", TrayEvent::Privacy),
+    (CHANNEL_ROW[0], TrayEvent::StatusChannel),
     ("Auto update", TrayEvent::AutoUpdate),
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Tool calls in the Messages tab", TrayEvent::ToolsInMessages),
@@ -395,6 +397,7 @@ pub(super) const CARD_GLASS: f32 = 10.0;
 const WIDE_CARD: [f32; 2] = [760.0, 452.0];
 pub(super) const RAIL_W: f32 = 164.0;
 const PR_SWITCHES: [(&str, &str); 3] = [("Auto-fix CI", "auto_fix"), ("Auto-merge when green", "auto_merge"), ("Auto-send review comments", "auto_comments")];
+const CHANNEL_ROW: [&str; 2] = ["Let other local apps show and answer chats", "A program signed in as you, such as Luma's taskbar, can list the chats Nova runs with their folder, status, usage limits and open question, answer it and open a chat. Nothing leaves this computer. Off ends every connection"];
 const MERGE_ROW: usize = 8;
 const COMPACT_ROW: usize = 15;
 const STEP_ROW: [&str; 2] = ["Current step line shows", "The line above a collapsed chat's stats"];
@@ -834,7 +837,7 @@ pub struct Shell {
     pub card: Option<Rect>,
     tip_card: Option<(String, Vec2, f32)>,
     pub resize: Vec2,
-    pressed: Option<(String, bool, f32)>,
+    pub pressed: Option<(String, bool, f32)>,
     always: bool,
     ran: Arc<Mutex<Vec<Result<String, String>>>>,
     ran_at: f32,
@@ -1381,7 +1384,7 @@ struct DiffMenu {
     menu: Menu,
 }
 
-fn elicit(p: &Permission, a: &Asked) -> Result<Value, String> {
+pub(crate) fn elicit(p: &Permission, a: &Asked) -> Result<Value, String> {
     let answer = ask::elicited(p, a)?;
     if let Some(url) = p.input["url"].as_str().filter(|u| answer["action"] == "accept" && (u.starts_with("https://") || u.starts_with("http://"))) {
         crate::platform::browse(url);
@@ -9650,6 +9653,7 @@ impl Shell {
             TrayEvent::ToolsInMessages => c.tools_in_messages,
             TrayEvent::ExpandSteps => c.expand_steps,
             TrayEvent::CostEstimate => c.cost_estimate,
+            TrayEvent::StatusChannel => c.status_channel,
             TrayEvent::KeepAwake => c.keep_awake,
             TrayEvent::QuietFullscreen => c.quiet_fullscreen,
             TrayEvent::AlertSubagents => c.alert_subagents,
@@ -10494,6 +10498,9 @@ impl Shell {
                 }
                 if muted {
                     ui.hint(shown, "Notifications are off, so this one does not show either");
+                }
+                if event == TrayEvent::StatusChannel {
+                    ui.hint(shown, CHANNEL_ROW[1]);
                 }
                 ui.describe(item_key(i, color_rows.len()), Role::CheckBox, name, shown);
                 ui.access[node].value = Some(if on { "on" } else { "off" }.into());

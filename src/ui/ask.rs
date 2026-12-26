@@ -56,7 +56,7 @@ pub fn elicited(p: &Permission, a: &Asked) -> Result<Value, String> {
     Ok(if p.input["url"].is_string() { json!({"action": "accept"}) } else { json!({"action": "accept", "content": content}) })
 }
 
-fn questions(p: &Permission) -> &[Value] {
+pub fn questions(p: &Permission) -> &[Value] {
     p.input["questions"].as_array().map(Vec::as_slice).unwrap_or_default()
 }
 

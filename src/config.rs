@@ -223,6 +223,7 @@ pub struct Config {
     pub projects_parent: Option<PathBuf>,
     pub projects: Vec<Project>,
     pub calls: bool,
+    pub status_channel: bool,
     pub shared_memory: bool,
     pub notes_folder: Option<PathBuf>,
     pub notes_never: Vec<PathBuf>,
@@ -404,6 +405,7 @@ impl Default for Config {
             projects_parent: None,
             projects: Vec::new(),
             calls: false,
+            status_channel: false,
             shared_memory: false,
             notes_folder: None,
             notes_never: Vec::new(),
@@ -558,7 +560,7 @@ fn parse(text: &str) -> Config {
     let whole = |k: &str, unset: i64| t.get(k).and_then(Value::as_integer).unwrap_or(unset).clamp(-10, 100_000);
     c.voice = crate::voice::Setup { mic: text_of("microphone").unwrap_or_default(), voice: text_of("reading_voice").unwrap_or_default(), rate: whole("reading_speed", 0) as i32, volume: whole("reading_volume", 100).max(0) as u32, pause: whole("speech_pause_ms", 800).max(0) as u32 }.clamped();
     c.file_editor = text_of("file_editor").unwrap_or(c.file_editor);
-    (c.catch_up, c.suggestions, c.calls) = (flag("catch_up", false), flag("suggestions", false), flag("calls", false));
+    (c.catch_up, c.suggestions, c.calls, c.status_channel) = (flag("catch_up", false), flag("suggestions", false), flag("calls", false), flag("status_channel", false));
     c.compact_early = match t.get("compact_early") {
         Some(Value::Boolean(true)) => Some(true),
         Some(Value::String(s)) if s == "off" => Some(false),
@@ -747,6 +749,7 @@ pub fn render(c: &Config) -> String {
     t.insert("catch_up".into(), Value::Boolean(c.catch_up));
     t.insert("suggestions".into(), Value::Boolean(c.suggestions));
     t.insert("calls".into(), Value::Boolean(c.calls));
+    t.insert("status_channel".into(), Value::Boolean(c.status_channel));
     t.insert("shared_memory".into(), Value::Boolean(c.shared_memory));
     t.insert("notes_auto".into(), Value::Boolean(c.notes_auto));
     t.insert("notes_never".into(), Value::Array(c.notes_never.iter().map(path).collect()));
@@ -1869,7 +1872,7 @@ bad line
         let every = Schedule { when: crate::schedule::When::Every(1800), prompt: "run the \"tests\"\nthen report".into(), folder: c.folder.clone(), model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: 1_800_000_000, chat: None, title: String::new(), failed: None, waiting: None, queued: false, stall: None };
         let kept = Schedule { chat: Some("s-1".into()), title: "Fix \"it\"".into(), failed: Some(crate::schedule::NOT_FOUND.into()), waiting: Some(1_800_000_001), ..every.clone() };
         c.schedules = vec![every.clone(), kept, Schedule { chat: Some(String::new()), ..every.clone() }, Schedule { when: crate::schedule::When::Daily(545), folder: None, ..every }];
-        (c.catch_up, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset) = (true, true, true, true, true, true);
+        (c.catch_up, c.calls, c.status_channel, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset) = (true, true, true, true, true, true, true);
         assert!(!parse("").artifacts && !Config::default().agent_env().iter().any(|v| v.0 == "CLAUDE_CODE_ARTIFACT"), "Claude Artifacts are off until switched on");
         assert_eq!(c.agent_env()[0], ("CLAUDE_CODE_ARTIFACT".into(), "1".into()));
         let planned = parse(&render(&Config { timeline: true, ..Config::default() })).agent_env();

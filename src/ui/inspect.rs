@@ -411,13 +411,13 @@ fn standing(p: &Permission) -> Option<String> {
 }
 
 /// What a permission would run or touch: the command, path, URL or pattern, on one line.
-fn target(input: &serde_json::Value) -> Option<String> {
+pub fn target(input: &serde_json::Value) -> Option<String> {
     let raw = ["command", "file_path", "notebook_path", "url", "path", "pattern", "query"].iter().find_map(|k| input[*k].as_str())?;
     Some(raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ↵ ")).filter(|t| !t.is_empty())
 }
 
 /// `text` cut to `max` characters by dropping its middle, so both ends stay readable.
-fn middle(text: &str, max: usize) -> String {
+pub fn middle(text: &str, max: usize) -> String {
     let n = text.chars().count();
     if n <= max {
         return text.into();
