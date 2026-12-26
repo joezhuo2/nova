@@ -234,8 +234,8 @@ Proposed notes are decided in Orbit or Console's Notes tab.
   goes to them from the stars or the search. **Hide folders…** in the Folder
   dropdown takes folders out of the view and is kept in `config.toml` as
   `vault_hidden`. With notes folders for several projects, the Folder dropdown
-  also picks between those. The search and filters are there again after a
-  restart.
+  also picks between those. The search, the filters and the picked notes folder
+  are there again after a restart.
 - **Reading**: click a star to open the note in the Notes tab.
 - **Fresh**: notes are read again when Nova gets the focus, when you switch to
   Vault, after a save in Nova and after an agent edits one, not while another

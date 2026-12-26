@@ -4585,15 +4585,16 @@ impl Shell {
             (self.notice_ok, self.notice) = (true, Some(format!("Hover tooltips {}", if self.config.hover_tips { "off" } else { "on" })));
             action = Some(Action::Tray(TrayEvent::HoverTips));
         }
+        let unseen = self.in_vault() && !self.open;
         for (what, hotkey) in [(Pick::Model, "model"), (Pick::Effort, "effort"), (Pick::Mode, "mode")] {
-            if shortcut(ui, self.config.key(hotkey)) {
+            if shortcut(ui, self.config.key(hotkey)) && !unseen {
                 let (list, now) = (what.choices(), self.setting(what, target));
                 let at = list.iter().position(|c| c.1 == now).map_or(list.len() - 1, |i| i);
                 let next = (1..=list.len()).map(|k| (at + k) % list.len()).find(|&i| what != Pick::Model || self.locked_for(target, list[i].1).is_none()).unwrap_or(at);
                 action = self.choose(what, list[next].1, target).or(action);
             }
         }
-        if shortcut(ui, self.config.key("folder")) && target.is_none() {
+        if shortcut(ui, self.config.key("folder")) && target.is_none() && !unseen {
             let c = &mut self.config;
             let next = c.folder.as_ref().and_then(|f| c.recent.iter().position(|r| r == f)).map_or(0, |i| (i + 1) % c.recent.len());
             if let Some(f) = c.recent.get(next).cloned() {
@@ -7414,7 +7415,7 @@ impl Shell {
         if let Some(mut menu) = self.more.take() {
             let more = self.more_items(ui.count_n("menu:tasks", tasks));
             menu.badge = more.iter().position(|m| m.1 == GROUPS[MANAGE].id).filter(|_| tasks > 0).map(|k| (k, rolled));
-            menu.pins = more.iter().map(|m| (!m.1.is_empty()).then(|| self.config.bar_pins.iter().any(|p| pins_row(p, m.1)))).collect();
+            menu.pins = more.iter().filter(|_| !self.in_vault()).map(|m| (!m.1.is_empty()).then(|| self.config.bar_pins.iter().any(|p| pins_row(p, m.1)))).collect();
             let (items, ids): (Vec<String>, Vec<&str>) = more.into_iter().unzip();
             let picked = ui.menu(&mut menu, at, true, ui.px(160.0), &items);
             if let Some(i) = menu.pin {
