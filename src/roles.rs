@@ -107,6 +107,7 @@ pub fn note(now: &str, was: &str, text: &str, rules: impl Fn(usize) -> String) -
 }
 
 pub fn typed(text: &str) -> &str {
+    let text = crate::lessons::typed(text);
     let cut = text.rfind(OPEN).filter(|_| text.trim_end().ends_with(CLOSE));
     cut.map_or(text, |at| text[..at].trim_end())
 }

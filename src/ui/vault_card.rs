@@ -56,17 +56,17 @@ fn failure(ui: &mut Ui, text: &str, at: Rect, clip: Rect) -> bool {
     ui.clicked(c)
 }
 
-struct Entry<'a> {
-    key: String,
-    text: &'a str,
-    side: &'a str,
-    about: &'a str,
-    tip: String,
-    lit: bool,
-    open: bool,
+pub(super) struct Entry<'a> {
+    pub(super) key: String,
+    pub(super) text: &'a str,
+    pub(super) side: &'a str,
+    pub(super) about: &'a str,
+    pub(super) tip: String,
+    pub(super) lit: bool,
+    pub(super) open: bool,
 }
 
-fn entry(ui: &mut Ui, at: Rect, list: Rect, e: Entry) -> bool {
+pub(super) fn entry(ui: &mut Ui, at: Rect, list: Rect, e: Entry) -> bool {
     let (size, small) = (ui.px(13.0), ui.px(12.0));
     let shown = at.intersect(&list);
     if e.open {

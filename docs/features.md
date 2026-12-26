@@ -1713,6 +1713,34 @@ never read.
   PC and also finds notes, and entries in agents' shared memory, that say the same
   in other words. Without it, search matches words.
 
+## Lessons
+
+**Settings > Behaviour > Learn from mistakes** (off by default) lets agents get
+better at your projects the more they work on them.
+
+- **What Nova notices**: you correct an agent, go back to an earlier message or
+  undo its changes; a command that fails again and again, or fails and then
+  works; checks, a checker or CI that find faults; a commit that is reverted. A
+  denied request or a stopped turn counts only together with something else.
+  Corrections are recognized in English only.
+- **What it learns**: when the turn ends, Claude Haiku reads only those moments
+  and writes at most two short lessons, or none. This uses a little of your
+  Claude plan, at most 40 calls a day, also for chats on other providers.
+- **You decide**: lessons wait in the **Lessons** tab of the **Code** card, also
+  after a restart. **Accept**, **Edit** or **Skip** each one. What you ask for
+  outright, such as "never run cargo fmt here", is proposed at once. A lesson
+  Nova works out by itself is proposed after it shows up in a second chat. A
+  skipped lesson is not proposed again.
+- **How it is used**: an accepted lesson is told to later chats of every
+  provider when its project, words or files match, once per chat. The chat does
+  not show it. It can also become a permission rule that denies a command, a line
+  in `NOVA.md` (with **One instructions file for every CLI** on) or a skill.
+- **When a mistake comes back** after its lesson was told, Nova counts it and,
+  on every second time, proposes a clearer or stricter version. A lesson no chat
+  needed for 100 new chats is retired, and you can use it again.
+- Switched off, Nova notices nothing and tells chats nothing; your lessons are
+  kept. Rules, `NOVA.md` lines and skills you accepted stay until you remove them.
+
 ## Projects
 
 **Projects**, a tab of the **Code** card, lists folders you keep as projects. **Add a

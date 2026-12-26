@@ -109,7 +109,7 @@ impl Shell {
             format!("Strands at most: {}, bent space: {}, bent strands: {}", c.max_strands, on(c.bend_space), on(c.bend_strands)),
             format!("Hover tips: {}, Vim keys: {}, tools in messages: {}", on(c.hover_tips), on(c.vim), on(c.tools_in_messages)),
             format!("Worktrees: {}, Chrome: {}, computer use: {}", on(c.worktree), on(c.chrome), on(c.computer)),
-            format!("Shared memory: {}, one instructions file: {}, sharing: {}, chats call chats: {}", on(c.shared_memory), on(c.unified_instructions), on(c.share), on(c.calls)),
+            format!("Shared memory: {}, one instructions file: {}, sharing: {}, chats call chats: {}, lessons: {}", on(c.shared_memory), on(c.unified_instructions), on(c.share), on(c.calls), on(c.lessons)),
             format!("Remotes: {}, projects: {}, local servers: {}, schedules: {}", count(c.remotes.len()), count(c.projects.len()), count(c.servers.len()), count(c.schedules.len())),
         ];
         let log = if self.repos.demo.is_some() || cfg!(test) { String::new() } else { report::read(crate::crash::files()) };

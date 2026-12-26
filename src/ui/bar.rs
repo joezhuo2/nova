@@ -66,6 +66,8 @@ mod context_tab;
 mod workflows_card;
 #[path = "share_row.rs"]
 mod share_row;
+#[path = "lessons_card.rs"]
+mod lessons_card;
 #[path = "local_rows.rs"]
 mod local_rows;
 #[path = "remote_rows.rs"]
@@ -295,7 +297,8 @@ const TOGGLES: [(&str, TrayEvent); 36] = [
     ("Theme", TrayEvent::Theme),
     ("Zoom", TrayEvent::Zoom),
 ];
-const LAUNCH: [(&str, &str); 20] = [
+const LESSONS_ROW: usize = 20;
+const LAUNCH: [(&str, &str); 21] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
     ("Worktree per session", "New agents in a git folder work in their own git worktree"),
     ("1M context on Sonnet", "Sonnet agents start with the 1M token context window"),
@@ -316,6 +319,7 @@ const LAUNCH: [(&str, &str); 20] = [
     ("Computer use", "New chats get tools to see your main screen and to click, type, press keys and scroll in your apps, and ask before each kind of action. Press Esc twice anywhere to stop them. Rules such as Computer(app:chrome) set what they may touch. Off stops every chat at once. Windows only"),
     ("Plan timeline", "New Claude chats write a plan for any task of more than two steps and keep it current, and the chat shows it as a row of dots above its stats. Off leaves it to the agent; one that keeps a todo list on its own still shows it"),
     ("Time estimates", "The agent now and then says how much working time it still needs, and the chat shows it when you rest the cursor on the time of its last message. A chat that started others adds what they still need. Applies to new and resumed chats"),
+    (lessons_card::NAME, lessons_card::TIP),
 ];
 const AUTO_ULTRA_ROW: [&str; 2] = ["Auto ultracode", "A new chat whose task looks large, such as an audit, a migration or a prompt of many pages, starts in ultracode, and a notice says so. Only when no other mode is on"];
 const NUMBERS: [[&str; 2]; 11] = [
@@ -487,6 +491,7 @@ const GROUPS: [Group; 3] = [
             ("cloud", CLOUD, "Cloud session"),
             ("import", CHATS, "Import sessions"),
             ("vault", vault_card::BOOK, "Notes"),
+            ("lessons", lessons_card::LESSONS, "Lessons"),
         ],
     },
 ];
@@ -948,6 +953,8 @@ pub struct Shell {
     pub vault: crate::vault::Shared,
     vault_input: usize,
     vault_view: vault_card::Card,
+    pub lessons: crate::lessons::Shared,
+    lessons_view: lessons_card::Card,
     pub sky: sky_view::Sky,
     transcript_paths: Cache<String, Option<PathBuf>>,
     pub costs: crate::cost::Costs,
@@ -979,6 +986,7 @@ enum Undo {
     Design(PathBuf, Box<(crate::design::Fields, String, bool)>),
     Workflow(usize, crate::workflows::Rule),
     Rule(usize, crate::rules::Rule),
+    Lesson(Box<crate::lessons::Lesson>),
 }
 
 /// What the Connectors card shows, filled by worker threads that run the claude CLI or ask the MCP registry.
@@ -1229,6 +1237,7 @@ struct Panel {
     issue: bool,
     worktrees: bool,
     vault: bool,
+    lessons: bool,
     parked: Vec<Panel>,
     rail: Rubber,
     from: Option<String>,
@@ -1306,6 +1315,7 @@ impl Panel {
             (self.source, "source"),
             (self.worktrees, "worktrees"),
             (self.vault, "vault"),
+            (self.lessons, "lessons"),
             (self.remotes, "remotes"),
             (self.history, "history"),
             (self.system, "system"),
@@ -2027,7 +2037,7 @@ pub(super) fn rail_step(ui: &Ui) -> f32 {
 }
 
 fn rail_fit(ui: &Ui, room: f32, rows: usize) -> f32 {
-    (room / rows as f32).floor().clamp(ui.px(22.0), rail_step(ui))
+    (room / rows as f32).floor().clamp(ui.px(20.0), rail_step(ui))
 }
 
 pub(super) fn rail(ui: &mut Ui, rows: &[RailRow], at: usize, [l, r]: [f32; 2], (top, step): (f32, f32), view: Rect) -> Option<usize> {
@@ -2487,6 +2497,8 @@ impl Shell {
             vault: crate::vault::open(crate::config::dir().filter(|_| !cfg!(test) && !crate::config::DEMO.load(std::sync::atomic::Ordering::Relaxed)).map(|d| d.join("notes-proposals.json"))),
             vault_input: ui.new_input(),
             vault_view: Default::default(),
+            lessons: crate::lessons::open(crate::config::dir().filter(|_| !cfg!(test) && !crate::config::DEMO.load(std::sync::atomic::Ordering::Relaxed)).map(|d| d.join("lessons.json"))),
+            lessons_view: Default::default(),
             sky: sky_view::Sky::new(ui.new_input()),
             transcript_paths: Cache::default(),
             costs: Default::default(),
@@ -3441,10 +3453,13 @@ impl Shell {
         let rolled = ui.count_n("rail:tasks", tasks);
         let waiting = crate::vault::lock(&self.vault).waiting.len();
         let proposed = ui.count_n("rail:vault", waiting);
+        let learned = crate::lessons::lock(&self.lessons).waiting();
+        let lessons = ui.count_n("rail:lessons", learned);
         let row = |(&(id, icon, name), key): (&(&'static str, &'static str, &'static str), &str)| {
             let (tag, said) = match id {
                 "tasks" if tasks > 0 => (rolled.to_string(), format!("{name}, {tasks} running")),
                 "vault" if waiting > 0 => (proposed.to_string(), format!("{name}, {waiting} proposed")),
+                "lessons" if learned > 0 => (lessons.to_string(), format!("{name}, {learned} proposed")),
                 _ => (String::new(), name.to_string()),
             };
             RailRow { icon, name: name.into(), tag, key: format!("group-tab:{id}"), tip: [said.as_str(), self.config.key(key)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ") }
@@ -4039,6 +4054,7 @@ impl Shell {
                 crate::rules::save(&self.rules);
                 "Put back the rule".into()
             }
+            Undo::Lesson(l) => self.lesson_back(*l),
         };
         self.config.save();
         (self.notice_ok, self.notice, self.notice_at.0) = (true, Some(said), String::new());
@@ -4246,6 +4262,7 @@ impl Shell {
         self.code.review.flush(ui, self.repos.demo.is_some());
         self.code.issue.flush(ui, self.repos.demo.is_some());
         self.sky_save(ui);
+        crate::lessons::lock(&self.lessons).flush();
         let panels = std::mem::take(&mut self.panels);
         for f in panels.iter().flat_map(Panel::all).flat_map(|p| p.file.iter().chain(&p.kept)) {
             self.vault_keep(ui, f);
@@ -4360,6 +4377,7 @@ impl Shell {
     pub fn build(&mut self, ui: &mut Ui, mut v: View) -> Option<Action> {
         self.guard(v.store);
         self.vault_news();
+        self.lessons_news();
         let mut action = None;
         let asked = (self.config.first_run || ui.viewer.is_some()).then(|| (std::mem::take(&mut ui.input.keys), ui.input.cursor.take(), std::mem::take(&mut ui.input.pressed)));
         if let Some((id, allow, t)) = self.pressed.take() {
@@ -6986,6 +7004,7 @@ impl Shell {
             "devices" => "Your other computers, phones and simulators: which are on, and what is in them".into(),
             "memory" => "The CLAUDE.md files and auto memory Claude reads at the start of every chat".into(),
             "vault" => "Your long-term notes: search and read them, and decide what agents propose to keep".into(),
+            "lessons" => "What Nova learned from your corrections and from what went wrong: accept, edit or remove it".into(),
             "tasks" => format!("The shells and agents your chats left running, with their output · {} · {}", if tasks > 0 { format!("{tasks} running") } else { "None running".into() }, self.config.key("tasks")),
             "schedules" => format!("Prompts that run on a timer, in one chat or a new one each time; add one with /schedule · {}", if self.config.schedules.is_empty() { "None scheduled".into() } else { format!("{} scheduled", self.config.schedules.len()) }),
             "cloud" => format!("Send a prompt to a new session on claude.ai/code that runs in Anthropic's cloud; teleport it here later · {}", self.config.key("cloud")),
@@ -7029,6 +7048,7 @@ impl Shell {
             ("source", _) => self.toggle_source(ui),
             ("worktrees", _) => self.toggle_worktrees(ui),
             ("vault", _) => self.toggle_vault(ui),
+            ("lessons", _) => self.toggle_lessons(ui),
             ("import", _) => self.importing.2 = true,
             ("devices", _) => self.toggle_devices(ui),
             ("history", _) => self.toggle_history(ui),
@@ -8838,6 +8858,8 @@ impl Shell {
                 self.worktrees_card(ui, v, p, area, focused);
             } else if history > 1.0 && p.vault {
                 action = self.vault_card(ui, p, area, focused).or(action);
+            } else if history > 1.0 && p.lessons {
+                self.lessons_card(ui, p, area, focused);
             } else if history > 1.0 && p.rules {
                 self.rules_card(ui, p, area, focused);
             } else if history > 1.0 {
@@ -10380,7 +10402,7 @@ impl Shell {
                 } else if let Some(&(name, tip)) = LAUNCH.get(k) {
                     let (mut tip, own) = (Cow::Borrowed(tip), self.own_compaction(ui.time).clone());
                     let c = &self.config;
-                    let on = [c.thinking, c.worktree, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset, c.compact_early.unwrap_or(own.early()), c.artifacts, c.computer, c.timeline, c.estimates][k];
+                    let on = [c.thinking, c.worktree, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset, c.compact_early.unwrap_or(own.early()), c.artifacts, c.computer, c.timeline, c.estimates, c.lessons][k];
                     let track = switch_track(ui, label.x + label.w, r);
                     let mut until = track.x;
                     if k == COMPACT_ROW {
@@ -10402,7 +10424,9 @@ impl Shell {
                     ui.hint(shown, &tip);
                     ui.describe(item_key(i, color_rows.len()), Role::CheckBox, name, shown);
                     ui.access[node].value = Some(if on { "on" } else { "off" }.into());
-                    if picked {
+                    if picked && k == LESSONS_ROW {
+                        self.switch_lessons();
+                    } else if picked {
                         let c = &mut self.config;
                         match k {
                             0 => c.thinking ^= true,
@@ -14870,7 +14894,7 @@ mod tests {
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
         let privacy = format!("toggle:{}", TOGGLES.iter().position(|t| t.1 == TrayEvent::Privacy).unwrap());
-        assert_eq!(keys[..4], [privacy.as_str(), "launch:1", "launch:20", "launch:11"], "rows from General, New agents, Behaviour, then Hotkeys, by label or tip, any case");
+        assert_eq!(keys[..4], [privacy.as_str(), "launch:1", "launch:21", "launch:11"], "rows from General, New agents, Behaviour, then Hotkeys, by label or tip, any case");
         ui.set_input(shell.search_input, "compact at");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "launch:15");
@@ -14927,7 +14951,7 @@ mod tests {
         assert!(!ui.access.iter().any(|a| a.label == "Fast mode"), "fast mode lives in the bar's bolt menu only");
         assert!(click(&mut ui, &mut shell, "launch:2").is_none() && !shell.config.wide_context, "launch options flip in the config");
         assert!(click(&mut ui, &mut shell, "launch:4").is_none() && shell.config.chrome, "Claude in Chrome for new agents");
-        assert!(matches!(click(&mut ui, &mut shell, "launch:20"), Some(Action::AddDir)));
+        assert!(matches!(click(&mut ui, &mut shell, "launch:21"), Some(Action::AddDir)));
         click(&mut ui, &mut shell, "settings-tab:Behaviour");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert_eq!(heads(&ui)[..2], ["Pull requests", "Chats"]);
@@ -14952,6 +14976,9 @@ mod tests {
         assert!(!shell.config.computer && click(&mut ui, &mut shell, "launch:17").is_none() && shell.config.computer, "computer use, off until switched on");
         assert!(!shell.config.timeline && click(&mut ui, &mut shell, "launch:18").is_none() && shell.config.timeline, "the plan timeline, off until switched on");
         assert!(!shell.config.estimates && click(&mut ui, &mut shell, "launch:19").is_none() && shell.config.estimates, "time estimates, off until switched on");
+        shell.panels.last_mut().unwrap().scroll.target = 300.0;
+        (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
+        assert!(!shell.config.lessons && click(&mut ui, &mut shell, "launch:20").is_none() && shell.config.lessons, "learning, off until switched on");
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let default = ui.access.iter().find(|a| a.label == "Claude subscription, Sign in").expect("Ctrl+6 opens Accounts with the default first");

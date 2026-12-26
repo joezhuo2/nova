@@ -295,7 +295,7 @@ fn number(word: &str) -> bool {
     (2..=6).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn words(text: &str, loose: bool) -> HashSet<String> {
+pub fn words(text: &str, loose: bool) -> HashSet<String> {
     let mut out = HashSet::new();
     let mut last = String::new();
     for raw in text.to_lowercase().split(|c: char| !(c.is_alphanumeric() || "#._-/\\".contains(c))) {
@@ -316,7 +316,7 @@ fn words(text: &str, loose: bool) -> HashSet<String> {
     out
 }
 
-fn exact(word: &str) -> bool {
+pub fn exact(word: &str) -> bool {
     word.starts_with('#') || (word.contains('.') && version(word).is_none())
 }
 
@@ -761,7 +761,7 @@ impl Heard {
         if prompt.contains("<task-notification>") {
             return;
         }
-        let said = words(&prompt.chars().take(PROMPT_CHARS).collect::<String>(), false);
+        let said = words(&crate::lessons::typed(prompt).chars().take(PROMPT_CHARS).collect::<String>(), false);
         if !said.is_empty() {
             self.prompts.push_back(said);
             self.prompts.drain(..self.prompts.len().saturating_sub(PROMPTS));
@@ -962,7 +962,7 @@ pub fn before_prompt(dir: &Path, heard: &mut Heard, prompt: &str, (used, limit):
 
 pub fn typed(text: &str) -> &str {
     let at = text.rfind(OPEN).filter(|_| text.trim_end().ends_with(CLOSE));
-    at.map_or(text, |at| text[..at].trim_end())
+    crate::lessons::typed(at.map_or(text, |at| text[..at].trim_end()))
 }
 
 pub fn hooks(args: &mut Vec<String>) {
