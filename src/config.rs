@@ -232,6 +232,7 @@ pub struct Config {
     pub status_channel: bool,
     pub shared_memory: bool,
     pub lessons: bool,
+    pub accept_lessons: bool,
     pub notes_folder: Option<PathBuf>,
     pub notes_never: Vec<PathBuf>,
     pub vault_hidden: Vec<PathBuf>,
@@ -416,6 +417,7 @@ impl Default for Config {
             status_channel: false,
             shared_memory: false,
             lessons: false,
+            accept_lessons: false,
             notes_folder: None,
             notes_never: Vec::new(),
             vault_hidden: Vec::new(),
@@ -578,6 +580,7 @@ fn parse(text: &str) -> Config {
     };
     c.shared_memory = flag("shared_memory", false);
     c.lessons = flag("lessons", false);
+    c.accept_lessons = flag("accept_lessons", false);
     (c.notes_folder, c.notes_auto) = (text_of("notes_folder").filter(|f| !f.is_empty()).map(PathBuf::from), flag("notes_auto", false));
     [c.notes_never, c.vault_hidden] = ["notes_never", "vault_hidden"].map(|k| t.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect());
     c.unified_instructions = flag("unified_instructions", false);
@@ -763,6 +766,7 @@ pub fn render(c: &Config) -> String {
     t.insert("status_channel".into(), Value::Boolean(c.status_channel));
     t.insert("shared_memory".into(), Value::Boolean(c.shared_memory));
     t.insert("lessons".into(), Value::Boolean(c.lessons));
+    t.insert("accept_lessons".into(), Value::Boolean(c.accept_lessons));
     t.insert("notes_auto".into(), Value::Boolean(c.notes_auto));
     t.insert("notes_never".into(), Value::Array(c.notes_never.iter().map(path).collect()));
     t.insert("vault_hidden".into(), Value::Array(c.vault_hidden.iter().map(path).collect()));
@@ -1893,6 +1897,7 @@ bad line
         assert!(!Config::default().agent_env().iter().any(|e| TODO_TOOLS[0].0 == e.0), "the timeline is off until switched on");
         assert!(!Config::default().estimates && !parse("").estimates && parse(&render(&Config { estimates: true, ..Config::default() })).estimates, "time estimates are off until switched on");
         assert!(!Config::default().lessons && !parse("").lessons && parse(&render(&Config { lessons: true, ..Config::default() })).lessons, "learning is off until switched on");
+        assert!(!Config::default().accept_lessons && !parse("").accept_lessons && parse(&render(&Config { accept_lessons: true, ..Config::default() })).accept_lessons, "lessons wait for the user until switched on");
         assert!(!Config::default().unified_instructions && !parse("").unified_instructions, "one instructions file is off until switched on");
         (c.switch_on_limit, c.provider_order) = (true, vec!["codex".into(), "claude/Work key".into(), "claude".into()]);
         c.switch_login = true;

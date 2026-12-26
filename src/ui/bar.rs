@@ -298,7 +298,7 @@ const TOGGLES: [(&str, TrayEvent); 36] = [
     ("Zoom", TrayEvent::Zoom),
 ];
 const LESSONS_ROW: usize = 20;
-const LAUNCH: [(&str, &str); 21] = [
+const LAUNCH: [(&str, &str); 22] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
     ("Worktree per session", "New agents in a git folder work in their own git worktree"),
     ("1M context on Sonnet", "Sonnet agents start with the 1M token context window"),
@@ -320,6 +320,7 @@ const LAUNCH: [(&str, &str); 21] = [
     ("Plan timeline", "New Claude chats write a plan for any task of more than two steps and keep it current, and the chat shows it as a row of dots above its stats. Off leaves it to the agent; one that keeps a todo list on its own still shows it"),
     ("Time estimates", "The agent now and then says how much working time it still needs, and the chat shows it when you rest the cursor on the time of its last message. A chat that started others adds what they still need. Applies to new and resumed chats"),
     (lessons_card::NAME, lessons_card::TIP),
+    (lessons_card::AUTO, lessons_card::AUTO_TIP),
 ];
 const AUTO_ULTRA_ROW: [&str; 2] = ["Auto ultracode", "A new chat whose task looks large, such as an audit, a migration or a prompt of many pages, starts in ultracode, and a notice says so. Only when no other mode is on"];
 const NUMBERS: [[&str; 2]; 11] = [
@@ -10402,7 +10403,7 @@ impl Shell {
                 } else if let Some(&(name, tip)) = LAUNCH.get(k) {
                     let (mut tip, own) = (Cow::Borrowed(tip), self.own_compaction(ui.time).clone());
                     let c = &self.config;
-                    let on = [c.thinking, c.worktree, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset, c.compact_early.unwrap_or(own.early()), c.artifacts, c.computer, c.timeline, c.estimates, c.lessons][k];
+                    let on = [c.thinking, c.worktree, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset, c.compact_early.unwrap_or(own.early()), c.artifacts, c.computer, c.timeline, c.estimates, c.lessons, c.accept_lessons][k];
                     let track = switch_track(ui, label.x + label.w, r);
                     let mut until = track.x;
                     if k == COMPACT_ROW {
@@ -10447,6 +10448,7 @@ impl Shell {
                             16 => c.artifacts ^= true,
                             17 => c.computer ^= true,
                             18 => c.timeline ^= true,
+                            21 => c.accept_lessons ^= true,
                             _ => c.estimates ^= true,
                         }
                         c.save();
@@ -14894,7 +14896,7 @@ mod tests {
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
         let privacy = format!("toggle:{}", TOGGLES.iter().position(|t| t.1 == TrayEvent::Privacy).unwrap());
-        assert_eq!(keys[..4], [privacy.as_str(), "launch:1", "launch:21", "launch:11"], "rows from General, New agents, Behaviour, then Hotkeys, by label or tip, any case");
+        assert_eq!(keys[..4], [privacy.as_str(), "launch:1", "launch:22", "launch:11"], "rows from General, New agents, Behaviour, then Hotkeys, by label or tip, any case");
         ui.set_input(shell.search_input, "compact at");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "launch:15");
@@ -14951,7 +14953,7 @@ mod tests {
         assert!(!ui.access.iter().any(|a| a.label == "Fast mode"), "fast mode lives in the bar's bolt menu only");
         assert!(click(&mut ui, &mut shell, "launch:2").is_none() && !shell.config.wide_context, "launch options flip in the config");
         assert!(click(&mut ui, &mut shell, "launch:4").is_none() && shell.config.chrome, "Claude in Chrome for new agents");
-        assert!(matches!(click(&mut ui, &mut shell, "launch:21"), Some(Action::AddDir)));
+        assert!(matches!(click(&mut ui, &mut shell, "launch:22"), Some(Action::AddDir)));
         click(&mut ui, &mut shell, "settings-tab:Behaviour");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert_eq!(heads(&ui)[..2], ["Pull requests", "Chats"]);
@@ -14979,6 +14981,7 @@ mod tests {
         shell.panels.last_mut().unwrap().scroll.target = 300.0;
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert!(!shell.config.lessons && click(&mut ui, &mut shell, "launch:20").is_none() && shell.config.lessons, "learning, off until switched on");
+        assert!(!shell.config.accept_lessons && click(&mut ui, &mut shell, "launch:21").is_none() && shell.config.accept_lessons, "accepting lessons, off until switched on");
         frame(&mut ui, &mut shell, vec![Key::Shortcut("Ctrl+6".into())]);
         (0..10).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let default = ui.access.iter().find(|a| a.label == "Claude subscription, Sign in").expect("Ctrl+6 opens Accounts with the default first");

@@ -206,6 +206,7 @@ pub struct Hub {
     chats: HashMap<String, Chat>,
     busy: HashMap<String, Vec<Signal>>,
     pub said: Vec<(bool, String)>,
+    pub fresh: Vec<String>,
     day: (u64, u32),
     warned: bool,
     dirty: bool,
@@ -568,13 +569,15 @@ pub fn took(hub: &Shared, t: &Turn, reply: Result<Value, String>, now: u64) {
             return;
         }
     };
-    let (mut waits, mut changed) = (false, false);
+    let mut changed = false;
     for v in found["lessons"].as_array().into_iter().flatten().take(2) {
         let Some((new, direct)) = made(v, t, &signals, now) else { continue };
         let same = |l: &Lesson| l.covers(&t.home, &t.model) && (v["same_as"] == l.id.as_str() || l.rule.eq_ignore_ascii_case(&new.rule));
         changed = true;
         let Some(i) = h.list.iter().position(same) else {
-            waits |= direct;
+            if direct {
+                h.fresh.push(new.id.clone());
+            }
             h.list.push(new);
             continue;
         };
@@ -584,7 +587,9 @@ pub fn took(hub: &Shared, t: &Turn, reply: Result<Value, String>, now: u64) {
         }
         match h.list[i].state {
             State::Seen if direct || !here => {
-                (h.list[i].state, waits) = (State::Waiting, true);
+                h.list[i].state = State::Waiting;
+                let id = h.list[i].id.clone();
+                h.fresh.push(id);
             }
             State::Idle => {
                 let l = &mut h.list[i];
@@ -599,15 +604,12 @@ pub fn took(hub: &Shared, t: &Turn, reply: Result<Value, String>, now: u64) {
                 if times % COMES_BACK == 0 && !h.list.iter().any(|x| x.state == State::Waiting && x.replaces == old.id) {
                     let why = clip(&format!("This mistake came back {times} times although Nova has a lesson for it. {}", new.why), WHY_CHARS);
                     let next = stronger(&old, new);
+                    h.fresh.push(next.id.clone());
                     h.list.push(Lesson { state: State::Waiting, replaces: old.id, scope: old.scope, folder: old.folder, model: old.model, why, ..next });
-                    waits = true;
                 }
             }
             _ => {}
         }
-    }
-    if waits {
-        h.said.push((true, "Nova learned something: a lesson waits for you in More > Code > Lessons".into()));
     }
     if changed {
         h.trim();
