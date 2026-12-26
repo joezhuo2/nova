@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.4] - 2026-12-26
+
+- **Past chats load faster at start, with less CPU.** Nova skips the parts of Claude's transcripts it never shows, such as API request logs and hook output, and reads the pictures in a chat only when you open it.
+- **Less CPU with thousands of chats listed.** The session list is grouped and sorted with less work on every frame.
+- **Less disk use.** Pictures from chats you never open are no longer copied to Nova's folder.
+
 ## [0.7.3] - 2026-12-25
 
 - **Other apps on this computer can show and answer your chats**, such as Luma's taskbar: which chats run, which one waits, how much of each plan is used, and Allow, Deny or an answer without opening Nova. Off by default, in **Settings > General > Let other local apps show and answer chats** (#432).

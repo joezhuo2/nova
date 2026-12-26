@@ -132,8 +132,9 @@
   and Qwen get a small defaults file of Nova's own in `%APPDATA%/nova`.
 - An image a reply names by a web address is downloaded from that address.
 - A picture a tool sends back to an agent (a screenshot, an image file it
-  read) is copied from the session file to `%LOCALAPPDATA%/nova/shots` so the
-  chat can show it. Copies older than 30 days are deleted when Nova starts.
+  read) is copied from the session file to `%LOCALAPPDATA%/nova/shots` when
+  you open the chat, so it can show the picture. Copies older than 30 days are
+  deleted when Nova starts.
 - The Chrome view shows the newest of those pictures from a Claude in Chrome
   call and keeps it in memory only, until the chat is closed or rests. Nova
   never captures the Chrome window itself and never sends it input; a click on
