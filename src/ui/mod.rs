@@ -104,15 +104,16 @@ fn runs(text: &str, font: Font) -> Vec<(&str, Attrs<'static>)> {
     if !matches!(font, Font::Text | Font::Label | Font::Strong) {
         return vec![(text, plain)];
     }
+    // cosmic-text shapes a word with its first span's features, so the whole word with a digit is tabular
     let tabular = plain.clone().font_features(FontFeatures { features: vec![Feature { tag: FeatureTag::new(b"tnum"), value: 1 }] });
     let icon = attrs(Font::Icon);
-    let kind = |c: char| if is_icon(c) { 2 } else if c.is_ascii_digit() { 1 } else { 0 };
+    let kind = |c: char| if is_icon(c) { 2 } else { c.is_whitespace() as u8 };
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     chars
         .chunk_by(|a, b| kind(a.1) == kind(b.1))
         .map(|c| {
             let run = &text[c[0].0..c[0].0 + c.iter().map(|x| x.1.len_utf8()).sum::<usize>()];
-            (run, match kind(c[0].1) { 2 => icon.clone(), 1 => tabular.clone(), _ => plain.clone() })
+            (run, if is_icon(c[0].1) { icon.clone() } else if run.contains(|c: char| c.is_ascii_digit()) { tabular.clone() } else { plain.clone() })
         })
         .collect()
 }
@@ -1945,9 +1946,9 @@ mod tests {
     #[test]
     fn icons_inside_text_are_shaped_in_the_icon_font() {
         let runs = runs("\u{E72C} Refresh 12", Font::Label);
-        assert_eq!(runs.iter().map(|r| r.0).collect::<Vec<_>>(), ["\u{E72C}", " Refresh ", "12"]);
+        assert_eq!(runs.iter().map(|r| r.0).collect::<Vec<_>>(), ["\u{E72C}", " ", "Refresh", " ", "12"]);
         assert_eq!(runs[0].1.family, attrs(Font::Icon).family);
-        assert_eq!(runs[1].1.family, attrs(Font::Label).family);
+        assert_eq!(runs[2].1.family, attrs(Font::Label).family);
         assert_eq!(super::runs(FEATHER, Font::Icon)[0].1.family, Family::Name("Nova Icons"), "Windows has no feather icon");
     }
 

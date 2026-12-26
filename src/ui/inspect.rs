@@ -592,8 +592,8 @@ pub fn stats(ui: &mut Ui, a: &Agent, t: &Touched, row: Rect, now: u64, ci: Optio
     let (price_now, left_now) = (price_now.as_ref().filter(|_| priced), left_now.as_ref().filter(|_| timed));
     let mut parts = put(nums, price_now.map(|p| &p.0), left_now.map(|l| &l.0), full, calls);
     let mut rooms = put(from, price_now.map(|p| &p.1), left_now.map(|l| &l.1), full, calls);
-    for ((room, now), end) in rooms.iter_mut().zip(&parts).zip(build(goal, full, calls, timed, priced)) {
-        *room = [now.clone(), end, std::mem::take(room)].into_iter().max_by_key(|p| p.0.chars().count()).unwrap_or_default();
+    for ((room, now), end) in rooms.iter_mut().zip(&mut parts).zip(build(goal, full, calls, timed, priced)) {
+        (now.0, room.0) = super::anim::held(&room.0, std::mem::take(&mut now.0), &end.0);
     }
     let at = parts.iter().position(|p| p.0.starts_with(METER)).unwrap_or(0);
     let space = ui.measure("a a", size, Font::Text) - ui.measure("aa", size, Font::Text);

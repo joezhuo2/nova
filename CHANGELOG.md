@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - **Other apps on this computer can show and answer your chats**, such as Luma's taskbar: which chats run, which one waits, how much of each plan is used, and Allow, Deny or an answer without opening Nova. Off by default, in **Settings > General > Let other local apps show and answer chats** (#432).
+- **Text no longer shifts while a number counts** to a value of the same length, such as the line under a chat: digits after a sign like `+` or `$` now all have one width.
 
 ## [0.7.2] - 2026-12-25
 
