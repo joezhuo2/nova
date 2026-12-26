@@ -18,6 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     outputs:
@@ -25,6 +26,8 @@ jobs:
       unreleased: ${{ steps.plan.outputs.unreleased }}
       package: ${{ steps.plan.outputs.package }}
       simulator: ${{ steps.plan.outputs.simulator }}
+      tree: ${{ steps.plan.outputs.tree }}
+      built: ${{ steps.plan.outputs.built }}
     steps:
       - uses: actions/checkout@v7
       - id: plan
@@ -52,10 +55,24 @@ jobs:
             simulator=false
             grep -qE '^(src/(simulator|devices|preview)\.rs|src/ui/(simulator_view|devices_card)\.rs|\.github/workflows/)' <<< "$files" && simulator=true
           fi
-          printf '%s\n' "version=$version" "unreleased=$unreleased" "package=$package" "simulator=$simulator" | tee -a "$GITHUB_OUTPUT"
+          # a pull request of this repository that tested and packaged these exact files does not need a second run on main
+          tree=$(git rev-parse 'HEAD^{tree}')
+          built=
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$unreleased" = true ]; then
+            for run in $(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=nova-windows-x64-$tree" --jq '.artifacts[] | select(.expired | not) | .workflow_run | select(.head_repository_id == .repository_id) | .id'); do
+              ours=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '.event == "pull_request" and .path == ".github/workflows/ci.yml"')
+              passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '[.jobs[] | select(.name | test("^(test|package) [(]")) | .conclusion] == ["success", "success", "success", "success", "success", "success"]')
+              if [ "$ours $passed" = 'true true' ]; then
+                built=$run
+                break
+              fi
+            done
+          fi
+          printf '%s\n' "version=$version" "unreleased=$unreleased" "package=$package" "simulator=$simulator" "tree=$tree" "built=$built" | tee -a "$GITHUB_OUTPUT"
 
   test:
     name: test (${{ matrix.name }})
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
@@ -65,6 +82,8 @@ jobs:
           - { os: macos-latest, name: macos-arm64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
     defaults:
       run:
         shell: bash
@@ -74,9 +93,20 @@ jobs:
         if: runner.os == 'Windows'
         run: echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
+        id: cache
+        if: needs.plan.outputs.built != ''
+        with:
+          lookup-only: true
+          save-if: false
+      - name: Skip what the pull request already did
+        if: steps.cache.outputs.cache-hit == 'true'
+        run: echo 'DONE=true' >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        if: env.DONE != 'true'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --locked
+      - if: env.DONE != 'true'
+        run: cargo test --locked
 
   package:
     name: package (${{ matrix.name }})
@@ -102,11 +132,22 @@ jobs:
         if: runner.os == 'Windows'
         run: echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
+        id: cache
+        if: needs.plan.outputs.built != ''
+        with:
+          lookup-only: true
+          save-if: false
+      - name: Skip what the pull request already did
+        if: steps.cache.outputs.cache-hit == 'true'
+        run: echo 'DONE=true' >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        if: env.DONE != 'true'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo build --release --locked
+      - if: env.DONE != 'true'
+        run: cargo build --release --locked
       - name: Package (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && env.DONE != 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist | Out-Null
@@ -114,13 +155,14 @@ jobs:
           choco install innosetup --no-progress -y
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$($env:VERSION)" installer\nova.iss
       - name: Package (Unix)
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && env.DONE != 'true'
         run: |
           mkdir dist
           tar -czf "dist/nova-$VERSION-${{ matrix.name }}.tar.gz" -C target/release nova -C ../.. LICENSE README.md
       - uses: actions/upload-artifact@v7
+        if: env.DONE != 'true'
         with:
-          name: nova-${{ matrix.name }}
+          name: nova-${{ matrix.name }}-${{ needs.plan.outputs.tree }}
           path: dist/*
           if-no-files-found: error
           compression-level: 0
@@ -148,6 +190,9 @@ jobs:
       - name: Install AXe, without it the test skips taps
         continue-on-error: true
         timeout-minutes: 5
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: brew install cameroncooke/axe/axe
       - name: Build the tests
         timeout-minutes: 20
@@ -177,7 +222,10 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: nova-*-${{ needs.plan.outputs.tree }}
           merge-multiple: true
+          run-id: ${{ needs.plan.outputs.built || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Keep only the systems whose tests passed
         run: |
           passed=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "success") | .name')
