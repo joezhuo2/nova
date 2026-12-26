@@ -1,0 +1,56 @@
+name: timing
+on:
+  push:
+    branches: [ci-timing]
+permissions:
+  contents: read
+jobs:
+  test:
+    name: test ${{ matrix.os }} ${{ matrix.v.n }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+        v:
+          - { n: now, opt: 0, debug: 2 }
+          - { n: nodebug, opt: 0, debug: 0 }
+          - { n: opt1, opt: 1, debug: 0 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults: { run: { shell: bash } }
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_OPT_LEVEL: ${{ matrix.v.opt }}
+      CARGO_PROFILE_DEV_DEBUG: ${{ matrix.v.debug }}
+      RUSTC_BOOTSTRAP: 1
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Windows'
+        run: echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+      - run: cargo test --locked --no-run
+      - run: touch src/main.rs && time cargo test --locked --no-run
+      - run: time cargo test --locked -- -Z unstable-options --report-time
+  build:
+    name: build ${{ matrix.os }} ${{ matrix.v.n }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+        v:
+          - { n: fat, lto: true, cgu: 1 }
+          - { n: thin, lto: thin, cgu: 1 }
+          - { n: thin16, lto: thin, cgu: 16 }
+          - { n: fat16, lto: true, cgu: 16 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults: { run: { shell: bash } }
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_RELEASE_LTO: ${{ matrix.v.lto }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ matrix.v.cgu }}
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Windows'
+        run: echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+      - run: cargo build --release --locked
+      - run: touch src/main.rs && time cargo build --release --locked && ls -l target/release/nova*
