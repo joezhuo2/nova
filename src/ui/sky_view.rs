@@ -56,7 +56,7 @@ pub struct Sky {
     pub typing: bool,
     pub t: f32,
     pub lens: Mat4,
-    pub fly: Option<(Vec3, f32)>,
+    pub fly: Option<Vec<(Vec3, f32)>>,
     pub range: (f32, f32),
     pub reach: f32,
     pub stale: bool,
@@ -91,6 +91,8 @@ pub struct Sky {
     kept: (Pick, String),
     keep_at: Option<f32>,
     bar: Rect,
+    left: bool,
+    held: Option<Arc<Vec<vault::Hit>>>,
 }
 
 fn under(group: &str, folder: &str) -> bool {
@@ -139,12 +141,11 @@ fn toggle_hidden(hidden: &mut Vec<PathBuf>, root: &Path, folder: &str, all: &[(S
     }
 }
 
-fn frame_of(balls: impl Iterator<Item = (Vec3, f32)> + Clone) -> Option<(Vec3, f32)> {
+fn around(balls: impl Iterator<Item = (Vec3, f32)> + Clone) -> Option<(Vec3, f32)> {
     let low = balls.clone().map(|(p, r)| p - Vec3::splat(r)).reduce(Vec3::min)?;
     let high = balls.clone().map(|(p, r)| p + Vec3::splat(r)).reduce(Vec3::max)?;
     let centre = (low + high) * 0.5;
-    let radius = balls.map(|(p, r)| p.distance(centre) + r).fold(1.0, f32::max);
-    Some((centre, radius / (std::f32::consts::FRAC_PI_8).sin() * 1.02))
+    Some((centre, balls.map(|(p, r)| p.distance(centre) + r).fold(1.0, f32::max)))
 }
 
 fn step(from: f32, to: f32, v: f32) -> f32 {
@@ -223,6 +224,8 @@ impl Sky {
             kept: Default::default(),
             keep_at: None,
             bar: Rect::default(),
+            left: true,
+            held: None,
         }
     }
 
@@ -236,7 +239,7 @@ impl Sky {
     }
 
     fn star_px(&self, i: usize, depth: f32, size: Vec2, scale: f32) -> f32 {
-        (self.galaxy.dots[i].size * FOCAL * size.y / depth).clamp(1.15 * scale, 13.0 * scale)
+        (self.galaxy.dots[i].size * FOCAL * size.y / depth).clamp(1.15 * scale, 11.0 * scale)
     }
 
     pub fn star_at(&self, p: Vec2, size: Vec2, scale: f32) -> Option<usize> {
@@ -255,6 +258,20 @@ impl Sky {
         self.hover.and_then(|i| self.atlas.nodes.get(i)).map(|n| n.pos)
     }
 
+    pub fn framed(&self, balls: &[(Vec3, f32)], view: Mat4, size: Vec2) -> (Vec3, f32) {
+        let (top, low) = ((self.bar.y + self.bar.h).min(size.y * 0.4), size.y * 0.1);
+        let tall = std::f32::consts::FRAC_PI_8.tan();
+        let fits = Vec2::new(tall * size.x / size.y, tall * (1.0 - (top + low) / size.y)) * 0.94;
+        let turned: Vec<(Vec3, f32)> = balls.iter().map(|b| (view.transform_vector3(b.0), b.1)).collect();
+        let middle = around(turned.iter().copied()).map_or(Vec3::ZERO, |a| a.0);
+        let dist = turned.iter().map(|(p, r)| {
+            let off = *p - middle;
+            ((off.x.abs() + r) / fits.x).max((off.y.abs() + r) / fits.y) + off.z
+        }).fold(NEAR, f32::max);
+        let lift = Vec3::Y * dist * tall * (top - low) / size.y;
+        (view.inverse().transform_vector3(middle + lift), dist)
+    }
+
     fn flash(&mut self, path: &str, now: f32) {
         if let Some(i) = self.by_path.get(&path.to_lowercase()).copied() {
             self.blinks.retain(|b| b.0 != i);
@@ -262,10 +279,9 @@ impl Sky {
         }
     }
 
-    fn home(&self) -> Option<(Vec3, f32)> {
-        let lit = |k: &usize| self.groups_lit.get(*k).copied().unwrap_or(true);
-        let balls = |all: bool| (0..self.atlas.groups.len()).filter(move |k| self.atlas.groups[*k].notes > 0 && (all || lit(k))).map(|k| (self.atlas.groups[k].pos, self.atlas.groups[k].radius));
-        frame_of(balls(false)).or_else(|| frame_of(balls(true)))
+    fn home(&self) -> Option<Vec<(Vec3, f32)>> {
+        let balls = |all: bool| -> Vec<(Vec3, f32)> { self.atlas.groups.iter().enumerate().filter(|(k, g)| g.notes > 0 && (all || self.groups_lit.get(*k) == Some(&true))).map(|(_, g)| (g.pos, g.radius)).collect() };
+        [balls(false), balls(true)].into_iter().find(|b| !b.is_empty())
     }
 
     fn adopt(&mut self, atlas: Arc<Atlas>, now: f32) {
@@ -304,7 +320,7 @@ impl Sky {
             self.sort(&[], None, true);
             self.fly = self.home();
         }
-        self.range = (1.5, self.home().map_or(200.0, |h| h.1 * 1.6).max(self.reach * 3.0));
+        self.range = (1.5, self.reach * 6.0 + 20.0);
     }
 
     fn sort(&mut self, hidden: &[PathBuf], hits: Option<&Arc<Vec<vault::Hit>>>, calm: bool) {
@@ -312,13 +328,23 @@ impl Sky {
         if self.sorted.as_ref() == Some(&want) {
             return;
         }
+        self.held = hits.cloned();
         let (a, now) = (self.atlas.clone(), crate::context::now());
         let off: Vec<bool> = a.groups.iter().map(|g| hides(hidden, &a.place.root, &g.name)).collect();
         self.shown = a.nodes.iter().map(|n| !off[n.group]).collect();
         let fits = |i: usize| self.shown[i] && self.pick.takes(&a.nodes[i], &a.groups[a.nodes[i].group].name, now);
         let mut seen = HashSet::new();
         self.order = match hits {
-            Some(h) => h.iter().filter_map(|h| self.by_path.get(&h.path.to_lowercase()).copied()).filter(|&i| seen.insert(i) && fits(i)).collect(),
+            Some(h) => {
+                let asked = self.asked.to_lowercase();
+                let named = |i: &usize| {
+                    let name = a.nodes[*i].name().to_lowercase();
+                    if name == asked { 0 } else { 1 + !asked.split_whitespace().all(|w| name.contains(w)) as u8 }
+                };
+                let mut all: Vec<usize> = h.iter().filter_map(|h| self.by_path.get(&h.path.to_lowercase()).copied()).filter(|&i| seen.insert(i) && fits(i)).collect();
+                all.sort_by_cached_key(named);
+                all
+            }
             None => {
                 let mut all: Vec<usize> = (0..a.nodes.len()).filter(|&i| fits(i)).collect();
                 all.sort_by(|x, y| a.nodes[*y].weight().total_cmp(&a.nodes[*x].weight()).then(a.nodes[*y].at.cmp(&a.nodes[*x].at)).then_with(|| a.nodes[*x].path.cmp(&a.nodes[*y].path)));
@@ -351,8 +377,9 @@ impl Sky {
             if self.open == Some(i) { (glow * 1.6).max(2.4) } else if self.hover == Some(i) || self.at == Some(i) { (glow * 1.5).max(1.4) } else { glow }
         }));
         let seen = |k: usize| self.groups_lit[k] as u8 as f32;
+        let thin = (40.0 / a.lines.len().max(1) as f32).sqrt().clamp(0.35, 1.0);
         self.link_goals.clear();
-        self.link_goals.extend(a.lines.iter().map(|&(x, y, n)| (0.10 + 0.06 * (n as f32).ln()) * seen(x) * seen(y) * if narrow { 0.5 } else { 1.0 }));
+        self.link_goals.extend(a.lines.iter().map(|&(x, y, n)| (0.045 + 0.035 * (n as f32).ln()) * thin * seen(x) * seen(y) * if narrow { 0.5 } else { 1.0 }));
         self.blinks.retain(|b| now - b.1 < BLINK);
         let blinks: Vec<(usize, f32)> = self.blinks.iter().filter(|b| self.shown.get(b.0) == Some(&true)).map(|b| (b.0, galaxy::blink(now - b.1, BLINK, still))).collect();
         self.galaxy.update(if still { 10.0 } else { dt }, &self.goals, &self.link_goals, &blinks);
@@ -426,7 +453,7 @@ impl Shell {
             return self.sky_open(ui, i);
         }
         s.at = Some(i);
-        s.fly = Some((s.atlas.nodes[i].pos, NEAR));
+        s.fly = Some(vec![(s.atlas.nodes[i].pos, 0.0)]);
     }
 
     fn sky_keep(&mut self, ui: &Ui, now: bool) {
@@ -454,8 +481,15 @@ impl Shell {
         let touched = std::mem::take(&mut vault::lock(&self.vault).touched);
         if self.sky.t <= 0.0 {
             self.sky.seen.clear();
+            self.sky.left = true;
             (self.sky.typing, self.sky.menu, self.sky.hover) = (false, None, None);
             return None;
+        }
+        if on && std::mem::take(&mut self.sky.left) {
+            for p in self.panels.iter_mut().filter(|p| p.fresh() && !p.sent && ui.inputs[p.input].text().is_empty()) {
+                p.closing = true;
+            }
+            self.open &= self.panels.last().is_some_and(|p| !p.closing);
         }
         if !std::mem::replace(&mut self.sky.loaded, true) {
             let v = self.sessions.vault_view();
@@ -755,7 +789,7 @@ impl Shell {
                     p.folder = k.checked_sub(1).and_then(|k| all.get(k)).map(|f| f.0.clone());
                     let chosen = p.folder.clone();
                     let balls = a.groups.iter().filter(|g| g.notes > 0 && chosen.as_ref().is_none_or(|f| under(&g.name, f))).map(|g| (g.pos, g.radius));
-                    self.sky.fly = frame_of(balls);
+                    self.sky.fly = Some(balls.collect());
                 }
                 Which::Tag => p.tag = k.checked_sub(1).and_then(|k| a.tags.get(k)).map(|t| t.0.clone()),
                 Which::Date => p.days = DATES[k].1,
@@ -948,7 +982,8 @@ mod tests {
     fn draw(ui: &mut Ui, shell: &mut Shell, cam: &mut Camera, keys: Vec<Key>, at: Option<Vec2>) -> Option<Action> {
         let size = Vec2::new(1280.0, 800.0);
         (cam.range, cam.reach) = (shell.sky.range, shell.sky.reach);
-        if let Some((to, dist)) = shell.sky.fly.take() {
+        if let Some(balls) = shell.sky.fly.take() {
+            let (to, dist) = shell.sky.framed(&balls, cam.view(), size);
             cam.look(to, dist, true);
         }
         ui.begin(size, 1.0, 0.016);
@@ -1105,9 +1140,10 @@ mod tests {
         let (base, mut ui, mut shell, mut cam) = vault("names", &notes);
         let (ui, shell, cam) = (&mut ui, &mut shell, &mut cam);
         until(ui, shell, cam, "every star shows", |ui, _| said(ui, "sky-count") == "600 notes");
+        (0..5).for_each(|_| _ = draw(ui, shell, cam, Vec::new(), None));
         assert!(ui.access.iter().any(|a| a.key == "sky-group:f0"), "far away the folders are named");
         for (i, dist) in [(3, 9.0), (100, 14.0), (300, 6.0)] {
-            shell.sky.fly = Some((shell.sky.atlas.nodes[i].pos, dist));
+            cam.look(shell.sky.atlas.nodes[i].pos, dist, true);
             (0..40).for_each(|_| _ = draw(ui, shell, cam, Vec::new(), None));
             let names: Vec<Rect> = ui.access.iter().filter(|a| a.key.starts_with("sky:")).map(|a| a.rect).collect();
             assert!(names.len() > 3, "{} names at {dist}", names.len());

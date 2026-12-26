@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 pub const SPACE: f32 = 1.5;
 const FLAT: f32 = 0.6;
-const APART: f32 = 1.5;
+const APART: f32 = 3.5;
 const MANY_LINKS: f32 = 12.0;
 const IMPORTANT: u32 = 5;
 const MOST_LINES: usize = 400;

@@ -143,14 +143,15 @@ fn vs_note(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     }
     let scale = g.viewport.z;
     let real = d.pos.w * 1.2071 * g.viewport.y / clip.w;
-    let px = clamp(real, 1.15 * scale, 13.0 * scale);
+    let px = clamp(real, 1.15 * scale, 11.0 * scale);
     let c = quad_corner(vi);
     clip = vec4<f32>(clip.xy + px_to_ndc(c * px * NOTE_QUAD) * clip.w, clip.zw);
     o.pos = clip;
     o.uv = c;
     let far = mix(0.4, 1.0, clamp(real / (1.15 * scale), 0.0, 1.0));
     let near = smoothstep(0.15, 1.2, clip.w);
-    o.col = d.light.rgb * d.light.w * far * near * g.fade.y;
+    let close = mix(1.0, 0.42, smoothstep(3.0, 12.0, px / scale));
+    o.col = d.light.rgb * d.light.w * far * near * close * g.fade.y;
     return o;
 }
 
@@ -159,7 +160,7 @@ fn fs_note(i: NoteOut) -> @location(0) vec4<f32> {
     let r = length(i.uv) * NOTE_QUAD;
     let core = exp(-r * r * 1.1);
     let halo = exp(-r * 1.15) * 0.16 * (1.0 - smoothstep(3.6, NOTE_QUAD, r));
-    let heart = exp(-r * r * 3.2) * dot(i.col, vec3<f32>(0.4));
+    let heart = exp(-r * r * 3.2) * dot(i.col, vec3<f32>(0.22));
     return vec4<f32>(i.col * (core * 1.5 + halo) + vec3<f32>(heart), 1.0);
 }
 

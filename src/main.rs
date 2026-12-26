@@ -589,7 +589,8 @@ impl State {
         }
         if on {
             (cam.range, cam.reach) = (sky.range, sky.reach);
-            if let Some((at, dist)) = sky.fly.take() {
+            if let Some(balls) = sky.fly.take() {
+                let (at, dist) = sky.framed(&balls, cam.view(), self.renderer.size());
                 cam.look(at, dist, still);
             }
         }
@@ -2489,7 +2490,8 @@ impl State {
         self.ui.hold_ring();
         let tab = self.ui.spare_tab || self.ui.input.keys.contains(&Key::Named(NamedKey::Tab));
         if self.ui.ring.is_none() && tab && self.shell.wants_keys() {
-            self.ui.ring = self.ui.tab_from(self.shell.focus_key().filter(|k| k == "number-field").as_deref(), self.ui.input.mods.shift_key()).map(|a| a.key.clone());
+            let from = if self.shell.in_vault() && self.shell.sky.typing { Some("sky-search".to_string()) } else { self.shell.focus_key().filter(|k| k == "number-field") };
+            self.ui.ring = self.ui.tab_from(from.as_deref(), self.ui.input.mods.shift_key()).map(|a| a.key.clone());
         }
         let Some(at) = self.ui.ring.clone() else { return };
         let stops = self.ui.tab_stops();
@@ -5153,9 +5155,10 @@ impl State {
         self.bend(dt);
         let ray = self.cursor_ray().filter(|_| self.shell.config.bend_strands);
         if !self.shell.covers_scene() {
-            self.scene.camera.update(dt);
-            if !self.shell.sky.galaxy.full() {
-                self.scene.update_strands(dt, ray);
+            if self.shell.sky.galaxy.full() {
+                self.scene.camera.update(dt);
+            } else {
+                self.scene.update(dt, ray);
             }
         }
         self.update_hover(dt);
