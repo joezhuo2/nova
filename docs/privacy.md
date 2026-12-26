@@ -158,6 +158,16 @@
   place of each star, with the paths of the notes, in `vault-places.json`.
   Proposed notes wait in `notes-proposals.json` and
   `notes-drafts` in `%APPDATA%/nova`.
+- **Learn from mistakes** is off by default. On, Nova sends short parts of a chat
+  to Anthropic (Claude Haiku, with your own Claude login) when a turn ends in
+  which something went wrong: what you typed when you corrected the agent, the
+  command that failed with the end of its output, a checker's faults, the chat's
+  title, the end of the agent's last message, and your known lessons. This also happens for chats on other providers and local models.
+  Keys and passwords Nova recognizes are starred first, and the output of
+  commands and tools that read the web is left out. At most 40 such calls are
+  made a day, and none when nothing went wrong. Lessons are kept in
+  `%APPDATA%/nova/lessons.json`; the ones you accept go to the provider of each
+  chat they are told to.
 - **Search by meaning**, off until you download it, ranks notes and shared memory with a small
   model (minishlab/potion-base-8M, MIT licence) that runs on this PC; no note or
   search leaves it. The two files, 31 MB, come once from huggingface.co and are
