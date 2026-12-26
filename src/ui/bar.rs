@@ -6900,6 +6900,7 @@ impl Shell {
             ui.describe("chrome:sidebar", Role::Button, said, r);
             if ui.clicked(r) {
                 self.sessions.toggle(ui);
+                self.focus.take_if(|_| self.sessions.open);
             }
             let can = [!self.pages(true).is_empty(), !self.pages(false).is_empty(), self.shut.iter().any(|id| !self.grid.iter().flatten().any(|x| x == id))];
             let named = [("back", CHEVRON_LEFT, "Previous chat"), ("forward", CHEVRON_RIGHT, "Next chat"), ("reopen", REOPEN, "Reopen the chat closed last")];
@@ -7010,6 +7011,7 @@ impl Shell {
             ("claude", None) => self.open_claude(ui, folder, false),
             ("sessions", _) => {
                 self.sessions.toggle(ui);
+                self.focus.take_if(|_| self.sessions.open);
                 self.sessions_top |= self.sessions.open;
             }
             ("rules", _) => self.toggle_rules(ui, folder),
