@@ -111,6 +111,7 @@ pub struct Sky {
     refresh: Option<f32>,
     loaded: bool,
     kept: (Pick, String, Option<PathBuf>),
+    root: Option<PathBuf>,
     keep_at: Option<f32>,
     bar: Rect,
     left: bool,
@@ -253,6 +254,7 @@ impl Sky {
             refresh: None,
             loaded: false,
             kept: Default::default(),
+            root: None,
             keep_at: None,
             bar: Rect::default(),
             left: true,
@@ -497,7 +499,7 @@ impl Shell {
 
     fn sky_keep(&mut self, ui: &Ui, now: bool) {
         let query = ui.inputs[self.sky.input].text();
-        let root = &self.vault_view.root;
+        let root = &self.sky.root;
         if self.sky.loaded && (self.sky.kept.0 != self.sky.pick || self.sky.kept.1 != query || self.sky.kept.2 != *root) {
             let due = *self.sky.keep_at.get_or_insert(ui.time + KEEP);
             if now || ui.time >= due {
@@ -540,17 +542,18 @@ impl Shell {
             let query = v["query"].as_str().unwrap_or_default().to_string();
             self.sky.pick = Pick::read(&v);
             ui.set_input(self.sky.input, &query);
-            if let Some(kept) = v["place"].as_str().map(PathBuf::from) {
-                if !self.config.notes_places().iter().any(|x| x.root == kept) {
-                    self.sky.pick.folder = None;
-                } else if self.vault_view.root.is_none() {
-                    self.vault_view.root = Some(kept);
-                }
+            self.sky.root = v["place"].as_str().map(PathBuf::from);
+            if self.vault_view.root.is_none() {
+                self.vault_view.root = self.sky.root.clone();
             }
-            self.sky.kept = (self.sky.pick.clone(), query, self.vault_view.root.clone());
+            self.sky.kept = (self.sky.pick.clone(), query, self.sky.root.clone());
         }
         let (demo, places) = (self.repos.demo.is_some(), self.sky_places());
         let place = self.sky_place(&places).cloned();
+        if let Some(x) = place.as_ref().filter(|x| self.sky.root.as_ref() != Some(&x.root)) {
+            self.sky.pick.folder.take_if(|_| self.sky.root.is_some());
+            self.sky.root = Some(x.root.clone());
+        }
         let (busy, failed, ready) = self.sky_load(ui, place.as_ref());
         let hidden = self.config.vault_hidden.clone();
         let query = ui.inputs[self.sky.input].text().trim().to_string();
@@ -998,10 +1001,7 @@ impl Shell {
         menu.closing |= (picked.is_some() && !stays) || self.open || !self.in_vault() || ui.key(NamedKey::Escape) || strayed(ui, &menu, anchor);
         let p = &mut self.sky.pick;
         match picked {
-            Some(Row::Place(to)) => {
-                p.folder.take_if(|_| to != root);
-                self.vault_view.root = Some(to);
-            }
+            Some(Row::Place(to)) => self.vault_view.root = Some(to),
             Some(Row::Folder(to)) => {
                 let balls = a.groups.iter().filter(|g| g.notes > 0 && to.as_ref().is_none_or(|f| under(&g.name, f))).map(|g| (g.pos, g.radius));
                 self.sky.fly = Some(balls.collect());
@@ -1396,6 +1396,12 @@ mod tests {
             draw(ui, shell, cam, vec![key], None);
         }
         assert_eq!(before, (shell.config.model.clone(), shell.config.effort.clone(), shell.config.mode.clone()));
+        shell.sky_open(ui, 0);
+        draw(ui, shell, cam, vec![Key::Shortcut(shell.config.key("model").into())], None);
+        assert!(shell.open && before.0 == shell.config.model, "a note is not a chat");
+        shell.focus_on(ui, "", Panel::default());
+        draw(ui, shell, cam, vec![Key::Shortcut(shell.config.key("model").into())], None);
+        assert_ne!(before.0, shell.config.model, "a new chat can still change its model");
         _ = std::fs::remove_dir_all(base);
     }
 
@@ -1410,6 +1416,7 @@ mod tests {
         place(&mut shell);
         until(&mut ui, &mut shell, &mut cam, "the first place", |_, s| s.sky.count == "2 notes");
         shell.vault_view.root = Some(work.clone());
+        until(&mut ui, &mut shell, &mut cam, "the other place", |_, s| s.sky.count == "3 notes");
         shell.sky.pick.folder = Some("deep".into());
         until(&mut ui, &mut shell, &mut cam, "the other place, one folder", |_, s| s.sky.count == "1 of 3" && s.sessions.vault_view()["folder"] == "deep");
         let kept = shell.sessions.vault_view();
@@ -1418,6 +1425,8 @@ mod tests {
         place(&mut again);
         again.sessions.keep_vault(kept.clone());
         until(&mut ui, &mut again, &mut cam, "both are back", |_, s| s.sky.count == "1 of 3");
+        again.vault_view.root = Some(home.clone());
+        until(&mut ui, &mut again, &mut cam, "another place picked in the Notes tab drops the folder", |_, s| s.sky.count == "2 notes");
         let mut ui = Ui::new();
         let mut gone = Shell::new(&mut ui, Config { layout: "vault".into(), notes_folder: Some(home.clone()), ..Config::default() });
         gone.sessions.keep_vault(kept);
@@ -1489,6 +1498,7 @@ mod tests {
         let (base, mut ui, mut shell, mut cam) = vault("place", &NOTES);
         let (ui, shell, cam) = (&mut ui, &mut shell, &mut cam);
         until(ui, shell, cam, "every star shows", |_, s| s.sky.count == "6 notes");
+        until(ui, shell, cam, "the notes folder is kept", |_, s| !s.sessions.vault_view()["place"].is_null());
         (0..3).for_each(|_| _ = draw(ui, shell, cam, vec![Key::Named(NamedKey::ArrowDown)], None));
         let at = shell.sky.at.unwrap();
         assert_eq!(shell.sky.pos, 2);

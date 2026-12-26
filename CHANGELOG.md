@@ -4,6 +4,7 @@
 
 - **Vault has a bottom bar of its own.** Vault is for reading notes, not for starting agents, so the project, model, effort and mode buttons make way for **Folder**, **Tag**, **Date** and **All notes, New, Important** dropdowns. Hiding folders is in the Folder dropdown.
 - **Search in Vault opens like the pencil in Console.** Click the search icon, press `Ctrl+F` or just type, and the bar becomes the search field. Click anywhere else and it folds away with your words kept; `Esc` clears them. The search card at the top is gone, so the stars have the whole window.
+- The notes folder you picked in Vault is there again after a restart, and the hotkeys for model, effort, mode and folder rest in Vault while no chat is open.
 - When no note matches your search and filters, Vault says so and offers to show every note.
 
 ## [0.7.5] - 2026-12-26

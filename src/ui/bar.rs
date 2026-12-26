@@ -2656,6 +2656,10 @@ impl Shell {
         }
     }
 
+    fn sets_agents(&self) -> bool {
+        !self.in_vault() || (self.open && self.panels.last().is_some_and(|p| !p.closing && !p.card()))
+    }
+
     pub fn focus_bar(&mut self) {
         self.focus = Some(if self.in_vault() { 1 } else { 2 });
     }
@@ -4585,16 +4589,16 @@ impl Shell {
             (self.notice_ok, self.notice) = (true, Some(format!("Hover tooltips {}", if self.config.hover_tips { "off" } else { "on" })));
             action = Some(Action::Tray(TrayEvent::HoverTips));
         }
-        let unseen = self.in_vault() && !self.open;
+        let sets = self.sets_agents();
         for (what, hotkey) in [(Pick::Model, "model"), (Pick::Effort, "effort"), (Pick::Mode, "mode")] {
-            if shortcut(ui, self.config.key(hotkey)) && !unseen {
+            if shortcut(ui, self.config.key(hotkey)) && sets {
                 let (list, now) = (what.choices(), self.setting(what, target));
                 let at = list.iter().position(|c| c.1 == now).map_or(list.len() - 1, |i| i);
                 let next = (1..=list.len()).map(|k| (at + k) % list.len()).find(|&i| what != Pick::Model || self.locked_for(target, list[i].1).is_none()).unwrap_or(at);
                 action = self.choose(what, list[next].1, target).or(action);
             }
         }
-        if shortcut(ui, self.config.key("folder")) && target.is_none() && !unseen {
+        if shortcut(ui, self.config.key("folder")) && target.is_none() && sets {
             let c = &mut self.config;
             let next = c.folder.as_ref().and_then(|f| c.recent.iter().position(|r| r == f)).map_or(0, |i| (i + 1) % c.recent.len());
             if let Some(f) = c.recent.get(next).cloned() {
@@ -4646,6 +4650,7 @@ impl Shell {
         if shortcut(ui, self.config.key("sessions")) {
             self.sessions.toggle(ui);
             self.sessions_top |= self.sessions.open;
+            self.focus.take_if(|_| self.sessions.open);
         }
         let free = self.pick.as_ref().is_none_or(|p| p.2.closing) && self.focus.is_none() && !self.usage_open;
         if self.sessions.open && (self.sessions_top || !self.open) && free && ui.key(NamedKey::Escape) {
@@ -7101,7 +7106,7 @@ impl Shell {
             let key = self.config.key(id).to_string();
             let answer = matches!(id, "allow" | "deny");
             let needs_chat = matches!(group, "Chat" | "Chat card" | "Message box") && !answer && id != "chrome";
-            let off = key.is_empty() || (needs_chat && !chat) || (answer && !asking) || (id == "folder" && chat);
+            let off = key.is_empty() || (needs_chat && !chat) || (answer && !asking) || (id == "folder" && chat) || (matches!(id, "model" | "effort" | "mode" | "folder") && !self.sets_agents());
             all.push((group, Command { text: format!("{CHEVRON_RIGHT} {name}"), key, id: format!("key:{id}"), run: Some(Run::Key(id)), off }));
         }
         let s = self.setting_rows(ui);
