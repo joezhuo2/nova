@@ -7,6 +7,8 @@ use crate::rules::{Rule, Verdict};
 pub(super) const LESSONS: &str = "\u{E7BE}";
 pub(super) const NAME: &str = "Learn from mistakes";
 pub(super) const TIP: &str = "Nova notices when you correct an agent, undo or deny something, and when a command, a check or CI fails and gets fixed. Claude Haiku reads only those moments and proposes a lesson; the ones you accept are told to later chats, on every provider. Uses a little of your Claude plan";
+pub(super) const AUTO: &str = "Accept lessons without asking";
+pub(super) const AUTO_TIP: &str = "While Learn from mistakes is on, new lessons are used at once, also as a permission rule, a line in NOVA.md or a skill, and a notice says so. Lessons that already wait stay for you. Remove one in More > Code > Lessons";
 const EMPTY: &str = "Nothing learned yet. After you correct an agent, or it fixes something that kept failing, a lesson can wait here for you to accept";
 const OFF: &str = "Off. Turned on, Nova learns from your corrections and from what goes wrong, and proposes lessons here for you to accept";
 const PICK: &str = "Pick a lesson to see where it came from";
@@ -54,6 +56,25 @@ impl Shell {
         if !self.config.lessons {
             lessons::quiet(&self.lessons);
         }
+    }
+
+    pub fn lessons_fresh(&mut self) {
+        let fresh: Vec<Lesson> = {
+            let mut h = lessons::lock(&self.lessons);
+            let ids = std::mem::take(&mut h.fresh);
+            h.list.iter().filter(|l| l.state == State::Waiting && ids.contains(&l.id)).cloned().collect()
+        };
+        if fresh.is_empty() {
+            return;
+        }
+        let said = if !(self.config.lessons && self.config.accept_lessons) {
+            (true, "Nova learned something: a lesson waits for you in More > Code > Lessons".into())
+        } else if let Some(why) = fresh.iter().filter_map(|l| self.lesson_accept(l).err()).last() {
+            (false, format!("A lesson could not be used and waits for you in More > Code > Lessons: {why}"))
+        } else {
+            (true, "Nova learned something and uses it from now on. See or remove it in More > Code > Lessons".into())
+        };
+        lessons::lock(&self.lessons).said.push(said);
     }
 
     pub(super) fn lessons_news(&mut self) {
@@ -476,6 +497,29 @@ mod tests {
         assert_eq!(lessons::lock(&shell.lessons).list[1].state, State::On);
         click(&mut ui, &mut shell, "lessons-switch");
         assert!(!shell.config.lessons && has(&ui, "lesson:0"), "off, but the kept lessons stay in sight");
+    }
+
+    #[test]
+    fn new_lessons_are_accepted_by_themselves_only_when_switched_on() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config { lessons: true, ..Config::default() });
+        let rule = |id: &str, pattern: &str| Lesson { id: id.into(), state: State::Waiting, form: Form::Rule, rule: "Never run it".into(), pattern: pattern.into(), ..Lesson::default() };
+        let come = |shell: &mut Shell, l: Lesson| {
+            let mut h = lessons::lock(&shell.lessons);
+            h.fresh.push(l.id.clone());
+            h.list.push(l);
+            drop(h);
+            shell.lessons_fresh();
+            let h = lessons::lock(&shell.lessons);
+            (h.list.last().unwrap().state, h.said.last().unwrap().0)
+        };
+        assert_eq!(come(&mut shell, rule("a", "Bash(cargo fmt:*)")), (State::Waiting, true));
+        shell.config.accept_lessons = true;
+        assert_eq!(come(&mut shell, rule("b", "Bash(git push:*)")), (State::On, true));
+        assert_eq!(shell.rules.iter().map(|r| r.pattern.as_str()).collect::<Vec<_>>(), ["Bash(git push:*)"], "one that already waited stays for the user");
+        assert_eq!(come(&mut shell, rule("c", "Bash(")), (State::Waiting, false), "one that cannot be used waits and says why");
+        shell.config.lessons = false;
+        assert_eq!(come(&mut shell, rule("d", "Bash(rm:*)")).0, State::Waiting);
     }
 
     #[test]

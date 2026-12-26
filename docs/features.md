@@ -1731,6 +1731,10 @@ better at your projects the more they work on them.
   outright, such as "never run cargo fmt here", is proposed at once. A lesson
   Nova works out by itself is proposed after it shows up in a second chat. A
   skipped lesson is not proposed again.
+- **Accept lessons without asking**, in the same settings and off by default,
+  uses new lessons at once, also as a permission rule, a line in `NOVA.md` or a
+  skill, and a notice says so. Lessons that already wait stay for you, and one
+  that cannot be used waits too. You can remove any of them in the Lessons tab.
 - **How it is used**: an accepted lesson is told to later chats of every
   provider when its project, words or files match, once per chat. The chat does
   not show it. It can also become a permission rule that denies a command, a line

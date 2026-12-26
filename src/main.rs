@@ -3483,6 +3483,7 @@ impl State {
     }
 
     fn pump(&mut self) {
+        self.shell.lessons_fresh();
         self.take_restored();
         self.store.claude_login.clone_from(&self.shell.config.account);
         let (before, limits) = ((self.store.usage, self.store.usages.clone()), self.store.limits.clone());
