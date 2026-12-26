@@ -136,6 +136,9 @@ fn segments(command: &str) -> Vec<Vec<String>> {
 
 fn commands(command: &str) -> Vec<Touch> {
     let mut out = Vec::new();
+    if !command.contains("gh") {
+        return out;
+    }
     let mut loops: HashMap<String, Vec<u64>> = HashMap::new();
     for words in segments(command) {
         if let [f, name, list, values @ ..] = words.as_slice() && (f.as_str(), list.as_str()) == ("for", "in") {
