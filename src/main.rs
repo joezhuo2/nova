@@ -36,6 +36,7 @@ mod sites;
 mod meaning;
 mod memory;
 mod instructions;
+mod lessons;
 mod issue;
 mod joint;
 mod goal;
@@ -725,13 +726,15 @@ impl State {
     fn deliver_text(&mut self, id: &str, text: &str) -> bool {
         let told = if self.unmoded.remove(id) { format!("{}\n\n{text}", modes::ULTRA_OFF) } else { text.to_string() };
         let note = self.shell.role_due(id, text).filter(|_| !self.store.get(id).is_some_and(|a| make::is(&a.model)));
-        let told = format!("{told}{}", note.as_deref().unwrap_or_default());
+        let lessons = self.store.get(id).and_then(|a| self.lessons_for(id, (&a.home, &a.model), text));
+        let told = format!("{told}{}{}", note.as_deref().unwrap_or_default(), lessons.as_ref().map_or("", |l| &l.0));
         let sent = self.drivers.iter_mut().find(|d| d.id == id).map(|d| d.prompt(&told));
         match sent {
             Some(Ok(uuid)) => {
                 if note.is_some() {
                     self.shell.role_told(id);
                 }
+                self.lessons_told(id, lessons);
                 self.said(id, text, Some(uuid));
             }
             Some(Err(e)) => {
@@ -746,6 +749,43 @@ impl State {
             None => return self.resume(id, text),
         }
         true
+    }
+
+    fn learns(&self) -> bool {
+        self.shell.config.lessons && !self.demo
+    }
+
+    fn lessons_for(&self, id: &str, (home, model): (&std::path::Path, &str), text: &str) -> Option<(String, Vec<String>)> {
+        if !self.learns() || make::is(model) {
+            return None;
+        }
+        let files: Vec<&str> = self.store.get(id).into_iter().flat_map(|a| a.steps.iter().rev().take(20)).map(|s| s.path.as_str()).filter(|p| !p.is_empty()).collect();
+        lessons::note(&self.shell.lessons, id, (home, lessons::model(model)), text, &files)
+    }
+
+    fn lessons_told(&self, id: &str, said: Option<(String, Vec<String>)>) {
+        if let Some((a, (_, ids))) = self.store.get(id).zip(said) {
+            lessons::told(&self.shell.lessons, id, (&a.home, lessons::model(&a.model)), &ids);
+        }
+    }
+
+    fn noticed(&self, id: &str, kind: &'static str, text: &str) {
+        if self.learns() {
+            lessons::signal(&self.shell.lessons, root_of(&self.store, id), kind, text);
+        }
+    }
+
+    fn learn(&self, id: &str) {
+        let Some(a) = self.store.get(id).filter(|a| self.learns() && a.parent.is_none()) else { return };
+        let closing = a.messages.iter().rev().find(|m| !m.user && !m.thinking && !m.marker).map_or(String::new(), |m| m.text.clone());
+        let turn = lessons::Turn { chat: a.id.clone(), title: a.title.clone(), model: lessons::model(&a.model).into(), home: a.home.clone(), closing, mask: privacy::mask() };
+        let (hub, proxy) = (self.shell.lessons.clone(), self.proxy.clone());
+        let Some(input) = lessons::take(&hub, &turn, context::now()) else { return };
+        let env = self.shell.config.agent_env();
+        std::thread::spawn(move || {
+            lessons::took(&hub, &turn, lessons::ask(&env, &input), context::now());
+            _ = proxy.send_event(UserEvent::Lines);
+        });
     }
 
     fn config_of(&self, id: &str) -> Config {
@@ -1494,6 +1534,7 @@ impl State {
         }
         goals_fired(&self.shell.goals, &mut fired);
         self.joint_turns(&fired);
+        fired.iter().filter(|f| matches!(f.1, Alert::Finished | Alert::Failed)).for_each(|f| self.learn(&f.0));
         let told = self.report(&fired);
         let news: HashMap<String, (toast::Kind, [String; 2])> = fired.iter().filter_map(|(id, _)| self.shell.goals.get_mut(id)?.news().map(|(kind, what, why)| (id.clone(), (kind, [what.into(), toast::clean(why, 2, 180)])))).collect();
         let (c, now) = (&self.shell.config, SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
@@ -1787,10 +1828,14 @@ impl State {
                         team::Turn::Checking => l.checked(end, &first, &last, built.as_ref()),
                         _ => l.fixed(end, &last),
                     }
+                    let faults = (l.turn == team::Turn::Faults).then(|| (l.builder.clone(), l.faults.join("\n")));
                     if l.state == team::State::Halted && filed.is_none() {
                         self.reports.push(calls::Report { caller, chat, asks: false, stopped: false, at: Instant::now() });
                     } else {
                         self.shell.team.forms.remove(&chat);
+                    }
+                    if let Some((builder, faults)) = faults {
+                        self.noticed(&builder, "checker", &format!("A second agent checked the work and found: {faults}"));
                     }
                 }
             }
@@ -2542,6 +2587,12 @@ impl State {
             self.scene.sync(&self.store);
             return;
         }
+        if response["behavior"] == "deny" && permission.tool != "AskUserQuestion" {
+            let input = &permission.input;
+            let what = ["command", "file_path", "url", "plan"].iter().find_map(|k| input[*k].as_str()).unwrap_or(&permission.description);
+            let why = response["message"].as_str().filter(|m| !m.starts_with("Denied in Nova")).map_or(String::new(), |m| format!("\nThe user said: {m}"));
+            self.noticed(id, "denied", &format!("The user denied {}: {}{why}", permission.tool, what.chars().take(300).collect::<String>()));
+        }
         let root = root_of(&self.store, id);
         let folder = self.store.get(id).map(|a| a.folder.clone()).unwrap_or_default();
         if rules::keep(&mut self.shell.rules, &response, &folder) {
@@ -2737,6 +2788,9 @@ impl State {
             }
             return self.shell.unsown();
         };
+        if self.learns() {
+            lessons::asked(&self.shell.lessons, &id, prompt, true);
+        }
         self.scene.sync(&self.store);
         match self.shell.config.open_on_send {
             true => self.shell.open_aimed_with(&mut self.ui, id, ""),
@@ -2764,6 +2818,9 @@ impl State {
     }
 
     fn work(&mut self, id: &str, text: &str, act: workflows::Act) {
+        if act == workflows::Act::FixCi {
+            self.noticed(id, "ci", &format!("The pull request's checks failed. {text}"));
+        }
         let Some(a) = self.store.get(id).cloned() else { return };
         let Some(r) = workflows::routed(&self.shell.config, act, text).filter(|r| r.model != a.model.trim_end_matches("[1m]") && !self.shell.config.paused(id)).cloned() else { return self.send(id, text) };
         let c = &self.shell.config;
@@ -2974,13 +3031,15 @@ impl State {
         let effort = c.modes().effort(&c.model, &c.effort);
         let launch = Launch { folder, model: Some(c.model_for(&c.model)), effort: Some(effort.clone()), mode: Some(c.mode.clone()), resume: None, fork: false, args, env: c.agent_env(), modes: c.modes(), standards: c.rules(), login: c.login_key(&c.model) };
         let note = self.shell.role_note((&c.role, ""), &sent).filter(|_| !sent.is_empty() && !make::is(&c.model));
-        let (id, uuid) = self.start(&launch, &format!("{sent}{}", note.as_deref().unwrap_or_default()), token.as_ref())?;
+        let lessons = self.lessons_for("", (&home, &c.model), &sent);
+        let (id, uuid) = self.start(&launch, &format!("{sent}{}{}", note.as_deref().unwrap_or_default(), lessons.as_ref().map_or("", |l| &l.0)), token.as_ref())?;
         if self.shell.config.bring_back(&home) {
             self.shell.config.save();
         }
         self.shell.keep_role(&id, &c.role, if note.is_some() { &c.role } else { "" });
         self.took_calls(&id, None, token);
         self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder: launch.folder.clone(), model: c.model, mode: c.mode });
+        self.lessons_told(&id, lessons);
         self.watch_over(&id, &launch);
         self.store.apply(&id, AgentEvent::Effort(effort));
         self.store.apply(&id, AgentEvent::Chrome(c.chrome));
@@ -3670,9 +3729,13 @@ impl State {
                 self.shell.team.ahead(&id, ahead);
             }
             self.store.apply_live(&id, &line);
+            if self.learns() {
+                lessons::hear(&self.shell.lessons, &id, &line);
+            }
             let shrunk = self.store.get(&id).is_some_and(|a| agents::acp::provider(&a.model).is_some() && filled > 20_000 && a.context_tokens < filled / 2);
             if shrunk || (line["subtype"] == "compact_boundary" && line["parent_tool_use_id"].is_null()) {
                 self.shell.role_lost(&id);
+                lessons::compacted(&self.shell.lessons, &id);
                 if let Some(dir) = self.store.task(&id).filter(|_| self.pressed.remove(&id)) {
                     context::compacted(dir, &id);
                 }
@@ -3954,6 +4017,10 @@ impl State {
                 if let Some(g) = self.shell.goals.get_mut(&id).filter(|_| run.is_none() && goal::command(&text).is_none()) {
                     g.answered();
                 }
+                if run.is_none() && self.learns() {
+                    let first = self.store.get(&id).is_none_or(|a| !a.messages.iter().any(|m| !m.user));
+                    lessons::asked(&self.shell.lessons, &id, &text, first);
+                }
                 self.send(&id, &text);
                 if let Some(run) = run {
                     self.ran_by(&id, run);
@@ -3968,9 +4035,28 @@ impl State {
                 platform::send(if update { TrayEvent::Update } else { TrayEvent::Quit });
             }
             Some(Action::Respond(id, response)) => self.respond(&id, response),
-            Some(Action::Stop(id)) => self.stop(&id),
-            Some(Action::Rewind(id, at, restore, resend)) => self.rewind(&id, &at, restore, resend, None),
-            Some(Action::Undone(id, turns, paths, back)) => self.store.undo_turn(&id, &turns, &paths, back),
+            Some(Action::Stop(id)) => {
+                if let Some(a) = self.store.get(&id).filter(|a| a.busy()) {
+                    let last = a.steps.back().map_or("its reply".into(), |s| format!("{} {}", s.tool, s.arg));
+                    self.noticed(&id, "stopped", &format!("The user stopped the agent during: {last}"));
+                }
+                self.stop(&id);
+            }
+            Some(Action::Rewind(id, at, restore, resend)) => {
+                let old = self.store.get(&id).and_then(|a| a.messages.iter().chain(&a.past).find(|m| m.id.as_deref() == Some(at.as_str()))).map(|m| m.text.chars().take(300).collect::<String>());
+                if let Some((old, new)) = old.zip(resend.as_ref()) {
+                    self.noticed(&id, "rewind", &format!("The user went back to before this message{}: {old}\nand sent this instead: {new}", if restore { " and restored the files" } else { "" }));
+                    self.learn(&id);
+                }
+                self.rewind(&id, &at, restore, resend, None);
+            }
+            Some(Action::Undone(id, turns, paths, back)) => {
+                if !back && !paths.is_empty() {
+                    let names: Vec<_> = paths.iter().take(8).map(|p| p.to_string_lossy()).collect();
+                    self.noticed(&id, "undone", &format!("The user undid the agent's changes to {}", names.join(", ")));
+                }
+                self.store.undo_turn(&id, &turns, &paths, back);
+            }
             Some(Action::Export(id, title)) => {
                 let (tx, home, roots, proxy) = (self.exported.0.clone(), std::env::home_dir().unwrap_or_default(), self.shell.roots.clone(), self.proxy.clone());
                 std::thread::spawn(move || {
