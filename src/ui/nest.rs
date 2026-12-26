@@ -1,7 +1,7 @@
 use crate::agents::import::{Old, home, owner};
 use crate::agents::{Agent, Source, Store};
 use crate::config::{Config, folder_name, in_wsl};
-use std::collections::{HashMap, HashSet};
+use super::{FastMap as HashMap, FastSet as HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -99,7 +99,7 @@ fn roots(store: &Store) -> impl Iterator<Item = &Agent> {
 }
 
 pub fn sign(store: &Store, olds: &[Old], config: &Config) -> u64 {
-    let mut h = std::hash::DefaultHasher::new();
+    let mut h = super::hasher();
     (olds.as_ptr() as usize, olds.len(), &config.folder, &config.recent, &config.archived_folders).hash(&mut h);
     config.projects.iter().for_each(|p| (&p.folder, &p.folders).hash(&mut h));
     roots(store).for_each(|a| (&a.id, a.home.as_os_str(), &a.made_by, a.scripted, a.source == Source::Spawned, store.called.get(&a.id)).hash(&mut h));
@@ -141,7 +141,7 @@ pub fn nest(store: &Store, olds: &[Old], config: &Config, made: &HashMap<String,
     let own: HashSet<PathBuf> = chosen.into_iter().chain(all.values().filter(|o| o.hand && o.by.is_none()).map(|o| row(o.home))).filter(|f| !crate::usage::placed(&f.to_string_lossy())).collect();
     let top = |f: &Path| f.as_os_str().is_empty() || projects.contains(f) || own.contains(f);
 
-    let mut owners: HashMap<&Path, Option<&str>> = HashMap::new();
+    let mut owners: HashMap<&Path, Option<&str>> = HashMap::default();
     for (id, o) in all.iter().filter(|(_, o)| scratch(o.home) == Some(o.home)) {
         owners.entry(o.home).and_modify(|one| *one = None).or_insert(Some(id));
     }
@@ -173,7 +173,7 @@ pub fn nest(store: &Store, olds: &[Old], config: &Config, made: &HashMap<String,
             None => _ = out.homes.insert(id.to_string(), TEMP.into()),
         }
     }
-    let mut at: HashMap<&Path, usize> = HashMap::new();
+    let mut at: HashMap<&Path, usize> = HashMap::default();
     for o in olds {
         if out.under.contains_key(&o.id) {
             out.kin.push(o.clone());
@@ -212,7 +212,7 @@ mod tests {
     }
 
     fn settled(olds: &[Old], config: &Config) -> Nest {
-        nest(&Store::default(), olds, config, &HashMap::new(), &[])
+        nest(&Store::default(), olds, config, &HashMap::default(), &[])
     }
 
     fn groups(n: &Nest) -> Vec<(&str, Vec<&str>)> {
@@ -245,7 +245,7 @@ mod tests {
         let id = "77c12c55-9882-4367-8a68-1701e0ac4191";
         let pad = format!("/tmp/claude/87f9/{id}/scratchpad/work");
         let olds = [old(id, "/code/nova", None, true), old("pad", &pad, None, false), old("own", "/x/nova/scratch/1-2", None, false), old("in", "/x/nova/scratch/1-2/live", None, false), old("t1", "/x/nova/scratch/3-4", None, false), old("t2", "/x/nova/scratch/3-4", None, false), old("which", "/x/nova/scratch/3-4/live", None, false), old("called", "/tmp/one", None, false)];
-        let made = HashMap::from([("called".to_string(), id.to_string())]);
+        let made = HashMap::from_iter([("called".to_string(), id.to_string())]);
         let n = nest(&Store::default(), &olds, &Config::default(), &made, &[]);
         assert_eq!([seat(&n, "pad"), seat(&n, "called"), seat(&n, "in"), seat(&n, "which")], [Some((id, "work")), Some((id, "one")), Some(("own", "live")), None], "two chats of one scratch folder are no answer");
         assert_eq!(groups(&n)[1], (TEMP, vec!["own", "t1", "t2", "which"]));
@@ -260,9 +260,9 @@ mod tests {
         store.apply_line("work", &serde_json::json!({"type": "derived-from", "sessions": [{"type": "session", "id": "lead", "via": "subprocess"}]}));
         store.apply("thread", init(Source::Spawned, "/pub/other"));
         store.called.insert("thread".into(), "lead".into());
-        assert_eq!(started(&store, &HashMap::new()).collect::<Vec<_>>(), [Path::new("/code/nova")]);
+        assert_eq!(started(&store, &HashMap::default()).collect::<Vec<_>>(), [Path::new("/code/nova")]);
         let olds = [old("past", "/pub/neb/9/work", Some("lead"), false)];
-        let n = nest(&store, &olds, &Config::default(), &HashMap::new(), &[]);
+        let n = nest(&store, &olds, &Config::default(), &HashMap::default(), &[]);
         let all: Vec<&Agent> = store.agents.iter().collect();
         let (mut list, mut rest) = (all.clone(), Vec::new());
         let tree = arrange(&n, &mut list, &mut rest, n.kin.iter().collect());
@@ -288,7 +288,7 @@ mod tests {
         let mut store = Store::default();
         store.apply("live", AgentEvent::Init { source: Source::Spawned, folder: fix.clone().into(), model: String::new(), mode: String::new() });
         let mut list: Vec<&Agent> = store.agents.iter().collect();
-        let n = nest(&store, &olds, &config, &HashMap::new(), &[]);
+        let n = nest(&store, &olds, &config, &HashMap::default(), &[]);
         let tree = arrange(&n, &mut list, &mut Vec::new(), Vec::new());
         assert_eq!(tree.place(list[0]), Path::new(&api), "a live chat sits in the group of the saved ones");
     }

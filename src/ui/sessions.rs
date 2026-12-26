@@ -9,7 +9,7 @@ use crate::privacy::{Kind, Name};
 use crate::config::Config;
 use accesskit::Role;
 use glam::Vec2;
-use std::collections::{HashMap, HashSet};
+use super::{FastMap as HashMap, FastSet as HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -131,7 +131,7 @@ fn matches(a: &Agent, q: &str) -> bool {
 type Subs<'a> = HashMap<&'a str, Vec<&'a Agent>>;
 
 fn subs(store: &Store) -> Subs<'_> {
-    let mut out = Subs::new();
+    let mut out = Subs::default();
     for s in store.agents.iter().rev() {
         if let Some(p) = &s.parent {
             out.entry(p).or_default().push(s);
@@ -398,7 +398,7 @@ impl Sessions {
             menu: None,
             import: None,
             restage: false,
-            ran: HashMap::new(),
+            ran: HashMap::default(),
             cards: json!({}),
         }
         .restored(load_cards())
@@ -686,7 +686,7 @@ impl Sessions {
             (self.kept.iter().chain(&f.hits).cloned().collect::<Vec<_>>(), f.done)
         });
         if !hits.is_empty() {
-            let mut seen: std::collections::HashSet<String> = list.iter().map(|a| a.id.clone()).chain(hidden.iter().cloned()).chain(rest.iter().flat_map(|g| &g.1).chain(&kin).map(|o| o.id.clone())).collect();
+            let mut seen: HashSet<String> = list.iter().map(|a| a.id.clone()).chain(hidden.iter().cloned()).chain(rest.iter().flat_map(|g| &g.1).chain(&kin).map(|o| o.id.clone())).collect();
             hits.retain(|h| seen.insert(h.id.clone()));
         }
         let smooth = |t: f32| super::anim::bezier(super::anim::EASE, t);
@@ -1621,13 +1621,13 @@ mod tests {
         let nova = "work/nova";
         let store = folders(&[("a", nova), ("b", nova), ("c", nova)]);
         let list = listed(&store, "", 2, SystemTime::now());
-        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &HashSet::new(), Some(2), &[])), [format!("[{nova}] 3"), "a".into(), "b".into(), format!("  {nova}+1")]);
-        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[nova.into()], &HashSet::new(), Some(2), &[])).len(), 4, "Show more lists the whole group");
-        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "c", &[], &HashSet::new(), Some(2), &[])).len(), 4, "a search is never cut short");
+        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &HashSet::default(), Some(2), &[])), [format!("[{nova}] 3"), "a".into(), "b".into(), format!("  {nova}+1")]);
+        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[nova.into()], &HashSet::default(), Some(2), &[])).len(), 4, "Show more lists the whole group");
+        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "c", &[], &HashSet::default(), Some(2), &[])).len(), 4, "a search is never cut short");
     }
 
     fn grouped_olds(olds: Vec<Old>) -> Vec<(PathBuf, Vec<Old>)> {
-        nest::nest(&Store::default(), &olds, &Config::default(), &HashMap::new(), &[]).groups
+        nest::nest(&Store::default(), &olds, &Config::default(), &HashMap::default(), &[]).groups
     }
 
     fn old(id: &str, folder: &str) -> Old {
@@ -1643,7 +1643,7 @@ mod tests {
         assert_eq!(all.iter().map(|g| (g.0.to_str().unwrap(), g.1.len())).collect::<Vec<_>>(), [(nova, 2), (halo, 1), (TEMP, 2)]);
         let rest: Vec<(&Path, Vec<&Old>)> = all.iter().map(|g| (g.0.as_path(), g.1.iter().collect())).collect();
         let want = [format!("[{nova}] 3"), "a".into(), "old:x".into(), format!("  {nova}+1"), format!("[{halo}] 1"), "old:y".into(), format!("[{TEMP}] 2"), "old:t".into(), "old:u".into()];
-        assert_eq!(shape(&grouped(&subs(&store), &list, &rest, &Tree::default(), "", &[], &HashSet::new(), Some(2), &[])), want);
+        assert_eq!(shape(&grouped(&subs(&store), &list, &rest, &Tree::default(), "", &[], &HashSet::default(), Some(2), &[])), want);
     }
 
     #[test]
@@ -1993,9 +1993,9 @@ mod tests {
         assert_eq!(ids(&store, &["c"], &[]), ["c", "a", "b", "d"], "a starred session comes first");
         assert_eq!(ids(&store, &[], &["a"]), ["b", "c", "d"], "an archived one is left out");
         let list = shelved(listed(&store, "", 2, now), &["d".into()], &[]);
-        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &HashSet::new(), None, &[])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2"), "a".into(), "c".into()], "groups in the order of their first session, the star first within its group");
-        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &HashSet::from([Path::new(nova)]), None, &[])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2 shut")], "a folded group keeps only its header");
-        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &HashSet::new(), None, &[PathBuf::from(nova)]))[0], format!("[{nova}] 2"), "a folder dragged to the top stays there");
+        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &HashSet::default(), None, &[])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2"), "a".into(), "c".into()], "groups in the order of their first session, the star first within its group");
+        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &HashSet::from_iter([Path::new(nova)]), None, &[])), [format!("[{tickr}] 2"), "d".into(), "b".into(), format!("[{nova}] 2 shut")], "a folded group keeps only its header");
+        assert_eq!(shape(&grouped(&subs(&store), &list, &[], &Tree::default(), "", &[], &HashSet::default(), None, &[PathBuf::from(nova)]))[0], format!("[{nova}] 2"), "a folder dragged to the top stays there");
         store.apply("b", AgentEvent::Status(Status::NeedsPermission));
         assert_eq!(ids(&store, &["c"], &[]), ["b", "c", "a", "d"], "a permission request still leads the star");
         store.apply("a", AgentEvent::Status(Status::Error));
@@ -2012,7 +2012,7 @@ mod tests {
         let all = grouped_olds(vec![old("x", tree), old("y", nova)]);
         assert_eq!(all.iter().map(|g| (g.0.as_path(), g.1.len())).collect::<Vec<_>>(), [(Path::new(nova), 2)]);
         let rest: Vec<(&Path, Vec<&Old>)> = all.iter().map(|g| (g.0.as_path(), g.1.iter().collect())).collect();
-        assert_eq!(shape(&grouped(&subs(&store), &list, &rest, &Tree::default(), "", &[], &HashSet::new(), None, &[])).iter().filter(|r| r.starts_with('[')).collect::<Vec<_>>(), ["[work/nova] 5", "[work/tickr] 1"]);
+        assert_eq!(shape(&grouped(&subs(&store), &list, &rest, &Tree::default(), "", &[], &HashSet::default(), None, &[])).iter().filter(|r| r.starts_with('[')).collect::<Vec<_>>(), ["[work/nova] 5", "[work/tickr] 1"]);
     }
 
     #[test]

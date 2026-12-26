@@ -248,7 +248,9 @@ pub struct Quad {
 }
 
 type TextKey = u64;
-pub type Keyed<V> = HashMap<TextKey, V, foldhash::fast::RandomState>;
+pub type FastMap<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
+pub type FastSet<K> = std::collections::HashSet<K, foldhash::fast::RandomState>;
+pub type Keyed<V> = FastMap<TextKey, V>;
 
 pub const THUMB: u32 = 128;
 pub const THUMB_SLOTS: usize = 16;
