@@ -2490,7 +2490,7 @@ impl State {
         self.ui.hold_ring();
         let tab = self.ui.spare_tab || self.ui.input.keys.contains(&Key::Named(NamedKey::Tab));
         if self.ui.ring.is_none() && tab && self.shell.wants_keys() {
-            let from = if self.shell.in_vault() && self.shell.sky.typing { Some("sky-search".to_string()) } else { self.shell.focus_key().filter(|k| k == "number-field") };
+            let from = self.shell.focus_key().filter(|k| k == "number-field");
             self.ui.ring = self.ui.tab_from(from.as_deref(), self.ui.input.mods.shift_key()).map(|a| a.key.clone());
         }
         let Some(at) = self.ui.ring.clone() else { return };
@@ -5040,13 +5040,16 @@ impl State {
         let vault = self.shell.in_vault();
         let cam = &mut self.scene.camera;
         match key {
-            Key::Text(t) if t == "/" => self.shell.open_prompt(&mut self.ui, "/"),
-            Key::Named(NamedKey::Tab) if vault => self.shell.sky.typing = true,
+            Key::Text(t) if t == "/" && !vault => self.shell.open_prompt(&mut self.ui, "/"),
             Key::Named(NamedKey::Tab) => self.shell.focus_bar(),
             Key::Shortcut(c) if c == self.shell.config.key("next_agent") => self.cycle(false),
             Key::Shortcut(c) if c == self.shell.config.key("prev_agent") => self.cycle(true),
             Key::Shortcut(c) if c == "Ctrl+V" => {
-                self.shell.open_prompt(&mut self.ui, "");
+                if vault {
+                    self.shell.sky.typing = true;
+                } else {
+                    self.shell.open_prompt(&mut self.ui, "");
+                }
                 self.ui.input.keys.push(Key::Shortcut(c));
             }
             Key::Named(NamedKey::Enter) if self.selected.is_none() && self.shell.resume_offer.is_some() => self.act(Some(Action::Interrupted(true))),

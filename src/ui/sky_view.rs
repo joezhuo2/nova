@@ -2,6 +2,7 @@ use super::inspect::Taken;
 use super::vault_card::{title, DEMO, NO_FOLDER};
 use super::*;
 use crate::ui::theme::{NOTE_NEW, NOTE_TINTS};
+use crate::ui::{HEAD, RULE};
 use crate::atlas::{self, Atlas, Node};
 use crate::scene::galaxy::{self, Dot, Galaxy, Link};
 use crate::scene::srgb;
@@ -23,22 +24,39 @@ const GHOST: &str = "Search your notes";
 const SEEN: &str = "\u{E890}";
 const UNSEEN: &str = "\u{ED1A}";
 const TOP_LEVEL: &str = "Top level";
+const NO_MATCH: &str = "No note matches";
+const SHOW_ALL: &str = "Show every note";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Which {
-    Place,
     Folder,
     Tag,
     Date,
+    Show,
     Hide,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Chip {
-    Menu(Which),
-    New,
-    Important,
-    Clear,
+#[derive(Clone)]
+enum Row {
+    Still,
+    Place(PathBuf),
+    Folder(Option<String>),
+    Tag(Option<String>),
+    Days(u64),
+    Show(bool, bool),
+    Hiding,
+    Hide(Option<String>),
+}
+
+struct Seg {
+    which: Which,
+    key: &'static str,
+    label: String,
+    text: String,
+    on: bool,
+    live: bool,
+    tip: String,
+    w: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -55,6 +73,9 @@ type Sorted = (Pick, usize, bool, Vec<PathBuf>, u64);
 pub struct Sky {
     pub input: usize,
     pub typing: bool,
+    usable: bool,
+    count: String,
+    seg_w: [Glide; 4],
     pub t: f32,
     pub lens: Mat4,
     pub fly: Option<Vec<(Vec3, f32)>>,
@@ -158,6 +179,12 @@ fn base(n: &Node) -> f32 {
     0.55 + 1.1 * n.weight()
 }
 
+impl Which {
+    fn owns(self, menu: Which) -> bool {
+        menu == self || (menu == Which::Hide && self == Which::Folder)
+    }
+}
+
 impl Pick {
     fn any(&self) -> bool {
         *self != Pick::default()
@@ -179,7 +206,7 @@ impl Pick {
     fn read(v: &Value) -> Pick {
         let text = |k: &str| v[k].as_str().map(String::from);
         let days = v["days"].as_u64().filter(|d| DATES.iter().any(|x| x.1 == *d)).unwrap_or(0);
-        Pick { folder: text("folder"), tag: text("tag"), days, fresh: v["new"] == true, important: v["important"] == true }
+        Pick { folder: text("folder"), tag: text("tag"), days, fresh: v["new"] == true, important: v["important"] == true && v["new"] != true }
     }
 }
 
@@ -188,6 +215,9 @@ impl Sky {
         Sky {
             input,
             typing: false,
+            usable: false,
+            count: String::new(),
+            seg_w: Default::default(),
             t: 0.0,
             lens: Mat4::IDENTITY,
             fly: None,
@@ -230,8 +260,12 @@ impl Sky {
         }
     }
 
-    pub fn menu_open(&self) -> bool {
-        self.menu.as_ref().is_some_and(|m| !m.2.closing)
+    pub(super) fn open_menu(&self) -> Option<&Menu> {
+        self.menu.as_ref().map(|m| &m.2)
+    }
+
+    fn narrow(&self) -> bool {
+        self.pick.any() || !self.asked.is_empty()
     }
 
     fn project(&self, p: Vec3, size: Vec2) -> Option<(Vec2, f32)> {
@@ -260,7 +294,7 @@ impl Sky {
     }
 
     pub fn framed(&self, balls: &[(Vec3, f32)], view: Mat4, size: Vec2) -> (Vec3, f32) {
-        let (top, low) = ((self.bar.y + self.bar.h).min(size.y * 0.4), size.y * 0.1);
+        let (top, low) = (size.y * 0.08, size.y * 0.12);
         let tall = std::f32::consts::FRAC_PI_8.tan();
         let fits = Vec2::new(tall * size.x / size.y, tall * (1.0 - (top + low) / size.y)) * 0.94;
         let turned: Vec<(Vec3, f32)> = balls.iter().map(|b| (view.transform_vector3(b.0), b.1)).collect();
@@ -506,8 +540,7 @@ impl Shell {
             ui.set_input(self.sky.input, &query);
             self.sky.kept = (self.sky.pick.clone(), query);
         }
-        let demo = self.repos.demo.is_some();
-        let places = if demo { Vec::new() } else { self.config.notes_places() };
+        let (demo, places) = (self.repos.demo.is_some(), self.sky_places());
         let place = self.sky_place(&places).cloned();
         let (busy, failed, ready) = self.sky_load(ui, place.as_ref());
         let hidden = self.config.vault_hidden.clone();
@@ -550,13 +583,22 @@ impl Shell {
         let cover = std::mem::replace(&mut ui.cover, covers);
         let (alpha, first) = (std::mem::replace(&mut ui.alpha, self.sky.t), ui.access.len());
         let mut action = None;
-        if ready || busy || places.len() > 1 {
+        self.sky.usable = ready || busy;
+        if self.sky.usable {
             self.sky_keys(ui, searching, busy);
-            self.sky_bar(ui, &places, searching, lost.is_some());
         } else {
-            self.sky.bar = Rect::default();
-            (self.sky.typing, self.sky.menu) = (false, None);
+            self.sky.typing = false;
+            self.sky.menu.take_if(|_| places.len() < 2);
         }
+        self.sky.count = match (self.sky.narrow(), self.sky.order.len()) {
+            _ if searching && ui.time - self.sky.since > WAIT => "Searching…".into(),
+            _ if lost.is_some() => "Search failed".into(),
+            (true, 0) if !searching => NO_MATCH.into(),
+            (narrow, n) => {
+                let all = self.sky.shown.iter().filter(|s| **s).count();
+                if narrow { format!("{n} of {all}") } else { inspect::plural(all, "note") }
+            }
+        };
         let said = self.sky_said(place.as_ref(), demo, busy, failed, lost, &hidden);
         if let Some((text, button)) = said {
             if self.sky_message(ui, &text, button) {
@@ -565,20 +607,19 @@ impl Shell {
                         self.config.vault_hidden.retain(|h| !place.as_ref().is_some_and(|x| h.starts_with(&x.root)));
                         self.config.save();
                     }
+                    SHOW_ALL => {
+                        self.sky.pick = Pick::default();
+                        ui.set_input(self.sky.input, "");
+                    }
                     _ => action = Some(self.vault_again(place.as_ref())),
                 }
             }
-        }
-        if (self.sky.typing || self.sky.menu_open()) && !self.open {
-            ui.scope(first, false);
         }
         if !on {
             ui.access.truncate(first);
         }
         (ui.alpha, ui.cover, ui.input.cursor) = (alpha, cover, cursor);
-        if pressed && self.sky.typing && !ui.ring.is_some() {
-            self.sky.typing = cursor.is_some_and(|c| self.sky.bar.contains(c)) || self.sky.menu.is_some();
-        }
+        self.sky.typing &= !pressed || cursor.is_some_and(|c| self.sky.bar.contains(c));
         self.sky.aim(ui.dt, ui.time, ui.reduced, self.sky.pick.any() || hits.is_some());
         ui.unsettled |= self.sky.keep_at.is_some() || self.sky.refresh.is_some();
         self.sky_keep(ui, false);
@@ -630,11 +671,18 @@ impl Shell {
 
     fn sky_keys(&mut self, ui: &mut Ui, searching: bool, busy: bool) {
         let palette = self.palette.as_ref().is_some_and(|m| !m.closing);
-        if self.open || self.sky.menu.is_some() || self.focus.is_some() || self.sessions.searching() || self.bar_menu().is_some() || palette || self.config.first_run {
+        if self.open || self.sessions.searching() || self.bar_menu().is_some() || palette || self.config.first_run {
             return;
         }
         if shortcut(ui, "Ctrl+F") {
-            self.sky.typing = true;
+            (self.sky.typing, self.focus) = (true, None);
+        }
+        if self.focus.is_some() {
+            return;
+        }
+        if self.sky.typing && (ui.key(NamedKey::Tab) || ui.key(NamedKey::F6)) {
+            self.sky.typing = false;
+            return self.focus_bar();
         }
         let written = self.sky.typing && ui.input.keys.iter().any(|k| matches!(k, Key::Text(_)));
         if (busy || !self.sky.atlas.nodes.is_empty()) && ui.key(NamedKey::Enter) {
@@ -650,9 +698,8 @@ impl Shell {
             self.sky_go(ui, by);
         }
         if (self.sky.typing || !self.sessions.open) && ui.key(NamedKey::Escape) {
-            if !self.sky.asked.is_empty() {
+            if self.sky.typing || !self.sky.asked.is_empty() {
                 ui.set_input(self.sky.input, "");
-            } else if self.sky.typing {
                 self.sky.typing = false;
             } else {
                 self.sky.at = None;
@@ -661,166 +708,302 @@ impl Shell {
         }
     }
 
+    fn sky_places(&self) -> Vec<Place> {
+        if self.repos.demo.is_some() { Vec::new() } else { self.config.notes_places() }
+    }
+
+    fn sky_segs(&self, ui: &mut Ui) -> Vec<Seg> {
+        let (p, places, usable) = (&self.sky.pick, self.sky_places(), self.sky.usable);
+        let (size, pad, gap) = (ui.px(13.0), ui.px(S8), ui.px(S4));
+        let place = self.sky_place(&places).filter(|_| places.len() > 1);
+        let whole = place.map_or("All folders".to_string(), |x| crate::privacy::dir(&x.root).to_string());
+        let whose = place.map_or(String::new(), |x| format!("Notes from {}. ", crate::privacy::place(&x.root)));
+        let date = DATES.iter().find(|d| d.1 == p.days).map_or(DATES[0].0, |d| d.0);
+        let show = if p.fresh { "New" } else if p.important { "Important" } else { "All notes" };
+        let segs = [
+            (Which::Folder, "sky-folder", p.folder.as_ref().map_or(whole, |f| folder_name(f).to_string()), p.folder.is_some(), format!("{whose}Show one folder, or hide some")),
+            (Which::Tag, "sky-tag", p.tag.as_ref().map_or("Any tag".into(), |t| format!("#{t}")), p.tag.is_some(), "Show the notes with one tag".into()),
+            (Which::Date, "sky-date", date.into(), p.days > 0, "Show the notes edited lately".into()),
+            (Which::Show, "sky-show", show.into(), p.fresh || p.important, "Show every note, new ones or important ones".into()),
+        ];
+        let icon = ui.measure(FOLDER_ICON, size, Font::Icon) + pad;
+        let widths = segs.each_ref().map(|s| ui.measure(&s.2, size, Font::Label));
+        let room = ui.size.x - pad * 2.0 - self.sky_cell(ui) * 3.0 - gap * 8.0 - icon - pad * 8.0;
+        let cap = shrink(widths[0], widths[1], widths.iter().sum::<f32>() - room).min(ui.px(200.0));
+        segs.into_iter().map(|(which, key, label, on, tip)| {
+            let text = if matches!(which, Which::Folder | Which::Tag) { ui.fit(&label, size, Font::Label, cap) } else { label.clone() };
+            let live = usable || (which == Which::Folder && place.is_some());
+            let tip = if !live { "There are no notes to filter yet".into() } else if text != label { format!("{label}\n{tip}") } else { tip };
+            let w = ui.measure(&text, size, Font::Label) + pad * 2.0 + if which == Which::Folder { icon } else { 0.0 };
+            Seg { which, key, label, text, on, live, tip, w }
+        }).collect()
+    }
+
+    fn sky_cell(&self, ui: &mut Ui) -> f32 {
+        ui.measure(GEAR, ui.px(13.0), Font::Icon) + ui.px(S8) * 2.0
+    }
+
+    fn vault_rect(&self, ui: &Ui, w: f32) -> Rect {
+        let (h, edge) = (ui.px(ROW_HEAD), ui.px(S8));
+        Rect::new(((self.span - w) * 0.5).min(ui.size.x - w - edge).max(edge).round(), ui.size.y - h - ui.px(S16), w, h)
+    }
+
+    pub(super) fn vault_pill(&self, ui: &mut Ui) -> Rect {
+        let w = self.sky_segs(ui).iter().map(|s| s.w.round()).sum::<f32>() + self.sky_cell(ui) * 3.0 + ui.px(S4) * 8.0;
+        self.vault_rect(ui, w)
+    }
+
+    pub(super) fn vault_bar(&mut self, ui: &mut Ui, away: f32, target: Option<&Agent>, tasks: usize) -> Option<Action> {
+        let (size, pad, gap, cell, dt) = (ui.px(13.0), ui.px(S8), ui.px(S4), self.sky_cell(ui), ui.motion_dt());
+        let segs = self.sky_segs(ui);
+        let widths: Vec<f32> = segs.iter().zip(&mut self.sky.seg_w).map(|(s, g)| {
+            if g.get() == 0.0 {
+                *g = Glide::new(s.w);
+            }
+            g.toward(s.w, dt).round()
+        }).collect();
+        let pill = self.vault_rect(ui, widths.iter().sum::<f32>() + cell * 3.0 + gap * 8.0);
+        let wide = self.bar_total.max(pill.w);
+        let shape = Rect { x: (ui.size.x - wide) * 0.5, w: wide, ..pill }.toward(&pill, away);
+        let typing = self.sky.typing && !self.open;
+        let k = bezier(EASE, ui.transition("bar:search", typing, BASE));
+        let field = self.vault_rect(ui, ui.px(640.0).min(ui.size.x - ui.px(S16)));
+        let shape = shape.toward(&field, k);
+        let shape = Rect::new(shape.x.round(), shape.y, shape.w.round(), shape.h);
+        self.sky.bar = if typing { field } else { Rect::default() };
+        ui.floor = pill.y;
+        self.field = None;
+        self.usage_open = false;
+        for m in self.pick.iter_mut().map(|p| &mut p.2).chain(&mut self.speed).chain(&mut self.roles_menu) {
+            m.closing = true;
+        }
+        ui.lens(shape, pill.h * 0.5, 1.0);
+        if ui.flat > 0.0 {
+            let [r, g, b] = super::super::TILE;
+            ui.fill(shape, pill.h * 0.5, [r, g, b, ui.flat]);
+            ui.outline(shape, pill.h * 0.5, veil(super::super::PILL_EDGE, ui.flat));
+        }
+        if !self.in_vault() {
+            ui.input.cursor = None;
+        }
+        let (alpha, cursor, first) = (ui.alpha * (away * 2.0 - 1.0), ui.input.cursor, ui.access.len());
+        ui.alpha = alpha * (1.0 - k) * (1.0 - k);
+        if typing || k > 0.5 {
+            ui.input.cursor = None;
+        }
+        let mut spot = Rect::new(pill.x + gap, pill.y + gap, cell, pill.h - gap * 2.0);
+        let round = spot.h * 0.5;
+        let gear_clicked = self.gear_button(ui, spot);
+        let mut stops = vec![("settings".to_string(), spot)];
+        spot.x += cell + gap;
+        let mut flip = None;
+        for (s, w) in segs.iter().zip(widths) {
+            let seg = Rect { w, ..spot };
+            let mut open = false;
+            if let Some(m) = self.sky.menu.as_mut().filter(|m| s.which.owns(m.0)) {
+                (m.1, open) = (seg, !m.2.closing);
+            }
+            if s.live && ui.round_button(seg, round) {
+                flip = Some(s.key);
+            }
+            if !open {
+                ui.hint(seg, &s.tip);
+            }
+            let name = match s.which { Which::Show => "Notes".into(), w => format!("{w:?}") };
+            ui.describe(s.key, Role::Button, format!("{name}: {}. {}", s.label, s.tip), seg);
+            let faded = ui.alpha;
+            ui.alpha *= if s.live { 1.0 } else { 0.45 };
+            let mut x = seg.x + pad;
+            if s.which == Which::Folder {
+                ui.text_in(FOLDER_ICON, Rect { x, ..seg }, size, DIM, Font::Icon, None);
+                x += ui.measure(FOLDER_ICON, size, Font::Icon) + pad;
+            }
+            ui.text_in(&s.text, Rect { x, ..seg }, size, if s.on || open { TEXT } else { DIM }, Font::Label, Some(Rect { w: seg.w - pad * 0.5, ..seg }));
+            ui.alpha = faded;
+            stops.push((s.key.into(), seg));
+            spot.x += w + gap;
+        }
+        let rolled = ui.count_n("bar:tasks", tasks);
+        let more_clicked = self.more_button(ui, spot, tasks, rolled);
+        self.bar_at = (Rect::default(), Rect::default(), spot, rolled);
+        stops.push(("more".into(), spot));
+        spot.x += cell + gap;
+        let (kept, usable) = (!self.sky.asked.is_empty(), self.sky.usable);
+        let find_clicked = usable && ui.round_button(spot, round);
+        let faded = ui.alpha;
+        ui.alpha *= if usable { 1.0 } else { 0.45 };
+        ui.press_icon("bar:find", spot, FIND, size, if kept { TEXT } else { DIM });
+        if kept {
+            ui.text(DOT, Vec2::new(spot.x + spot.w - ui.px(13.0), spot.y + ui.px(5.0)), ui.px(7.0), super::super::AMBER, Font::Icon, None);
+        }
+        ui.alpha = faded;
+        let tip = match (usable, kept) {
+            (false, _) => "There are no notes to search yet".to_string(),
+            (_, true) => format!("Searching for “{}”: {}. Click to change it", inspect::short(&self.sky.asked, 40), self.sky.count),
+            _ if self.sky.narrow() => format!("Search your notes: click, or just start typing (Ctrl+F). Showing {}", self.sky.count),
+            _ => "Search your notes: click, or just start typing (Ctrl+F)".into(),
+        };
+        ui.hint(spot, &tip);
+        ui.describe("find-notes", Role::Button, tip, spot);
+        stops.push(("find-notes".into(), spot));
+        let rects: Vec<Rect> = stops[1..=segs.len()].iter().map(|s| s.1).collect();
+        let keyed = self.bar_keys(ui, stops, target);
+        let keyed = keyed.as_deref();
+        if let Some((s, seg)) = segs.iter().zip(rects).find(|(s, _)| s.live && flip.or(keyed) == Some(s.key)) {
+            match self.sky.menu.as_mut().filter(|m| s.which.owns(m.0) && !m.2.closing) {
+                Some(m) => m.2.closing = true,
+                None => self.sky.menu = Some((s.which, seg, Menu { sel: usize::MAX, rows: 12, ..Menu::default() })),
+            }
+        }
+        if find_clicked || (usable && keyed == Some("find-notes")) {
+            if self.open {
+                self.dismiss();
+                self.open = false;
+            }
+            (self.sky.typing, self.focus) = (true, None);
+        }
+        if gear_clicked || keyed == Some("settings") {
+            self.toggle_settings(ui);
+        }
+        if more_clicked || keyed == Some("more") {
+            self.more_flip();
+        }
+        if typing || k > 0.5 {
+            ui.access.truncate(first);
+        }
+        (ui.alpha, ui.input.cursor) = (alpha * (k * 2.0 - 1.0).max(0.0), cursor);
+        if typing || k > 0.5 {
+            self.sky_field(ui, field, typing);
+        }
+        None
+    }
+
+    fn sky_field(&mut self, ui: &mut Ui, field: Rect, typing: bool) {
+        let (size, small, pad) = (ui.px(14.0), ui.px(12.0), ui.px(S16));
+        let input = self.sky.input;
+        ui.text_in(FIND, Rect { x: field.x + pad, ..field }, small, DIM, Font::Icon, None);
+        let x = field.x + pad + ui.measure(FIND, small, Font::Icon) + ui.px(S8);
+        let clear = Rect::new(field.x + field.w - field.h + ui.px(S4), field.y + ui.px(S4), field.h - ui.px(S8), field.h - ui.px(S8));
+        let written = !ui.inputs[input].text().is_empty();
+        let end = if written { clear.x - ui.px(S8) } else { field.x + field.w - pad };
+        let w = ui.measure(&self.sky.count, small, Font::Text);
+        let side = Rect::new(end - w, field.y, w, field.h);
+        ui.text_in(&self.sky.count, side, small, DIM, Font::Text, None);
+        ui.describe("sky-count", Role::Label, self.sky.count.clone(), side);
+        if self.sky.atlas.left > 0 {
+            ui.hint(side, &format!("{} too large or not plain text, so left out", inspect::plural(self.sky.atlas.left, "note")));
+        }
+        if written {
+            if ui.round_button(clear, clear.h * 0.5) {
+                ui.set_input(input, "");
+            }
+            ui.press_icon("bar:clear", clear, CROSS, small, DIM);
+            ui.hint(clear, "Clear the search");
+            ui.describe("sky-clear", Role::Button, "Clear the search", clear);
+        }
+        let line = (size * LINE).round();
+        let text = Rect::new(x, field.y + ((field.h - line) * 0.5).round(), side.x - ui.px(S12) - x, line);
+        if typing && self.focus.is_none() && self.bar_menu().is_none() {
+            ui.input_field(input, text, size);
+        } else {
+            ui.input_text(input, text, size);
+        }
+        let query = ui.inputs[input].text();
+        if query.is_empty() {
+            ui.text_in(GHOST, Rect { x: text.x + ui.caret_room(), ..text }, size, DIM, Font::Text, Some(text));
+            ui.hint(text, "Enter flies to the best match, and Enter again opens it");
+        }
+        let n = ui.access.len();
+        ui.describe("sky-search", Role::SearchInput, format!("{GHOST}, Ctrl+F"), Rect { w: side.x - field.x, ..field });
+        ui.access[n].value = Some(query);
+    }
+
     fn sky_place<'a>(&self, places: &'a [Place]) -> Option<&'a Place> {
         places.iter().find(|x| Some(&x.root) == self.vault_view.root.as_ref()).or(places.first())
     }
 
-    fn sky_chips(&self, places: &[Place]) -> Vec<(Chip, String, bool, String)> {
-        let (p, place) = (&self.sky.pick, self.sky_place(places).cloned().unwrap_or_default());
-        let root = &place.root;
-        let mut chips = Vec::new();
-        if places.len() > 1 {
-            chips.push((Chip::Menu(Which::Place), crate::privacy::dir(root).to_string(), false, format!("Which notes to show: {}", crate::privacy::place(root))));
-        }
-        let folder = p.folder.as_ref().map_or("Folder".to_string(), |f| folder_name(f).to_string());
-        let tag = p.tag.as_ref().map_or("Tag".to_string(), |t| format!("#{t}"));
-        let date = DATES.iter().find(|d| d.1 == p.days && d.1 > 0).map_or("Date", |d| d.0);
-        let off = self.config.vault_hidden.iter().filter(|h| h.starts_with(root)).count();
-        let hide = if off > 0 { format!("{off} hidden") } else { "Hide".into() };
-        chips.extend([
-            (Chip::Menu(Which::Folder), folder, p.folder.is_some(), "Show the notes of one folder".to_string()),
-            (Chip::Menu(Which::Tag), tag, p.tag.is_some(), "Show the notes with one tag".into()),
-            (Chip::Menu(Which::Date), date.into(), p.days > 0, "Show the notes edited lately".into()),
-            (Chip::New, "New".into(), p.fresh, format!("Only notes added or edited in the last {NEW_DAYS} days; they are orange")),
-            (Chip::Important, "Important".into(), p.important, "Only pinned notes and notes that many others link to".into()),
-            (Chip::Menu(Which::Hide), hide, off > 0, "Hide folders you do not want to see here".into()),
-        ]);
-        if p.any() {
-            chips.push((Chip::Clear, "Clear filters".into(), false, "Show every note again".into()));
-        }
-        chips
-    }
-
-    fn sky_bar(&mut self, ui: &mut Ui, places: &[Place], searching: bool, lost: bool) {
-        let (small, row, pad, gap) = (ui.px(12.0), ui.px(ROW), ui.px(S12), ui.px(S8));
-        let chips = self.sky_chips(places);
-        let w = ui.px(640.0).min(ui.size.x - ui.px(S16) * 2.0);
-        let x0 = ((ui.size.x - w) * 0.5).round();
-        let most = ui.px(168.0);
-        let mut spots = Vec::new();
-        let (mut x, mut line) = (0.0, 0.0);
-        for (chip, label, ..) in &chips {
-            let drop = matches!(chip, Chip::Menu(_));
-            let text = ui.fit(label, small, Font::Text, most);
-            let cw = ui.measure(&text, small, Font::Text) + gap * 2.0 + if drop { ui.px(S16) } else { 0.0 };
-            if x > 0.0 && x + cw > w - pad * 2.0 {
-                (x, line) = (0.0, line + 1.0);
-            }
-            spots.push((text, Rect::new(x0 + pad + x, line, cw, row - gap)));
-            x += cw + ui.px(S4);
-        }
-        let top = ui.px(super::super::CAPTION) + ui.px(S4);
-        let panel = Rect::new(x0, top, w, pad * 2.0 + row + gap + (line + 1.0) * (row - ui.px(S4)) - ui.px(S4));
-        ui.panel(panel, ui.px(ROUND_CARD), self.sky.t);
-        self.sky.bar = panel;
-        let head = Rect::new(panel.x + pad, panel.y + pad, w - pad * 2.0, row);
-        let (all, some) = (self.sky.shown.iter().filter(|s| **s).count(), self.sky.order.len());
-        let narrow = self.sky.pick.any() || !self.sky.asked.is_empty();
-        let slow = searching && ui.time - self.sky.since > WAIT;
-        let said = match (narrow, some) {
-            _ if slow => "Searching…".to_string(),
-            _ if lost => "Search failed".into(),
-            (true, 0) if !searching => "No note matches".into(),
-            (true, n) => format!("{n} of {all}"),
-            _ => inspect::plural(all, "note"),
-        };
-        let sw = ui.measure(&said, small, Font::Text);
-        let side = Rect::new(head.x + head.w - sw, head.y, sw, head.h);
-        ui.text_in(&said, side, small, DIM, Font::Text, Some(panel));
-        ui.describe("sky-count", Role::Label, &said, side);
-        if self.sky.atlas.left > 0 {
-            ui.hint(side, &format!("{} too large or not plain text, so left out", inspect::plural(self.sky.atlas.left, "note")));
-        }
-        let field = Rect { w: (side.x - ui.px(S12) - head.x).max(ui.px(120.0)), ..head };
-        if ui.clicked(field) {
-            self.sky.typing = true;
-        }
-        let typing = self.sky.typing && !self.open && self.sky.menu.is_none() && self.focus.is_none();
-        search_bar(ui, self.sky.input, field, typing, GHOST, "Enter flies to the best match, and Enter again opens it", "sky");
-        let mut did = None;
-        for ((chip, _, on, tip), (text, spot)) in chips.iter().zip(spots) {
-            let r = Rect { y: head.y + row + gap + spot.y * (row - ui.px(S4)), ..spot };
-            let drop = matches!(chip, Chip::Menu(_));
-            let open = matches!((chip, &self.sky.menu), (Chip::Menu(w), Some(m)) if m.0 == *w && !m.2.closing);
-            ui.fill(r, ui.px(ROUND), if *on || open { SELECTED } else { super::super::KEY });
-            ui.button(r);
-            ui.text_in(&text, Rect { x: r.x + gap, ..r }, small, TEXT, Font::Text, Some(r));
-            if drop {
-                ui.text_in(CHEVRON_DOWN, Rect { x: r.x + r.w - ui.px(S8 + 10.0), y: r.y + ui.px(1.0), ..r }, ui.px(10.0), DIM, Font::Icon, Some(r));
-            }
-            if !open {
-                ui.hint(r, tip);
-            }
-            let (key, role) = match chip {
-                Chip::Menu(w) => (format!("sky-{}", format!("{w:?}").to_lowercase()), Role::ComboBox),
-                Chip::New => ("sky-new".into(), Role::CheckBox),
-                Chip::Important => ("sky-important".into(), Role::CheckBox),
-                Chip::Clear => ("sky-clear".into(), Role::Button),
-            };
-            ui.describe(key, role, format!("{text}{}. {tip}", if *on { ", on" } else { "" }), r);
-            if ui.clicked(r) {
-                did = Some((*chip, r));
-            }
-            if let (Chip::Menu(w), Some(m)) = (chip, self.sky.menu.as_mut()) {
-                if m.0 == *w {
-                    m.1 = r;
-                }
-            }
-        }
-        match did {
-            Some((Chip::New, _)) => self.sky.pick.fresh ^= true,
-            Some((Chip::Important, _)) => self.sky.pick.important ^= true,
-            Some((Chip::Clear, _)) => self.sky.pick = Pick::default(),
-            Some((Chip::Menu(w), r)) => match self.sky.menu.as_mut().filter(|m| m.0 == w && !m.2.closing) {
-                Some(m) => m.2.closing = true,
-                None => self.sky.menu = Some((w, r, Menu { rows: 12, ..Menu::default() })),
-            },
-            None => {}
-        }
-        self.sky_menu(ui, places, did.is_some());
-    }
-
-    fn sky_menu(&mut self, ui: &mut Ui, places: &[Place], fresh: bool) {
-        let Some((which, anchor, mut menu)) = self.sky.menu.take() else { return };
-        let Some(root) = self.sky_place(places).map(|x| x.root.clone()) else { return };
+    pub(super) fn sky_menu(&mut self, ui: &mut Ui) {
+        let Some((mut which, anchor, mut menu)) = self.sky.menu.take() else { return };
+        let places = self.sky_places();
+        let Some(root) = self.sky_place(&places).map(|x| x.root.clone()) else { return };
         let a = if self.sky.atlas.place.root == root { self.sky.atlas.clone() } else { Arc::default() };
         let mark = |on: bool| if on { format!(" {CHECK}") } else { String::new() };
         let all = if matches!(which, Which::Folder | Which::Hide) { folders(&a) } else { Vec::new() };
         let count = |n: usize| inspect::plural(n, "note");
-        let items: Vec<String> = match which {
-            Which::Place => places.iter().map(|x| format!("{}{}\t{}", crate::privacy::dir(&x.root), mark(x.root == root), crate::privacy::place(&x.root))).collect(),
-            Which::Folder => std::iter::once(format!("Every folder{}\t{}", mark(self.sky.pick.folder.is_none()), count(a.nodes.len()))).chain(all.iter().map(|(f, n)| format!("{}{}\t{}", folder_name(f), mark(self.sky.pick.folder.as_ref() == Some(f)), count(*n)))).collect(),
-            Which::Tag if a.tags.is_empty() => vec!["No tags in these notes".into()],
-            Which::Tag => std::iter::once(format!("Any tag{}", mark(self.sky.pick.tag.is_none()))).chain(a.tags.iter().take(300).map(|(t, n)| format!("#{t}{}\t{}", mark(self.sky.pick.tag.as_ref() == Some(t)), count(*n)))).collect(),
-            Which::Date => DATES.iter().map(|d| format!("{}{}", d.0, mark(self.sky.pick.days == d.1))).collect(),
-            Which::Hide => std::iter::once(format!("{SEEN} Show every folder")).chain(all.iter().map(|(f, n)| {
-                let off = hides(&self.config.vault_hidden, &root, f);
-                format!("{} {}\t{}{}", if off { UNSEEN } else { SEEN }, folder_name(f), count(*n), if off { ", hidden" } else { "" })
-            })).collect(),
-        };
-        let width = ui.px(200.0);
-        let picked = ui.menu(&mut menu, anchor, false, width, &items);
-        menu.closing |= (picked.is_some() && which != Which::Hide) || self.open || !self.in_vault() || ui.key(NamedKey::Escape) || (!fresh && strayed(ui, &menu, anchor));
-        if let Some(k) = picked {
-            let p = &mut self.sky.pick;
-            match which {
-                Which::Place => self.vault_view.root = places.get(k).map(|x| x.root.clone()),
-                Which::Folder => {
-                    p.folder = k.checked_sub(1).and_then(|k| all.get(k)).map(|f| f.0.clone());
-                    let chosen = p.folder.clone();
-                    let balls = a.groups.iter().filter(|g| g.notes > 0 && chosen.as_ref().is_none_or(|f| under(&g.name, f))).map(|g| (g.pos, g.radius));
-                    self.sky.fly = Some(balls.collect());
+        let p = &self.sky.pick;
+        let mut rows: Vec<(String, Row)> = Vec::new();
+        match which {
+            Which::Folder => {
+                if places.len() > 1 {
+                    rows.push((format!("{HEAD}Notes from"), Row::Still));
+                    rows.extend(places.iter().map(|x| (format!("{}{}\t{}", crate::privacy::dir(&x.root), mark(x.root == root), crate::privacy::place(&x.root)), Row::Place(x.root.clone()))));
                 }
-                Which::Tag => p.tag = k.checked_sub(1).and_then(|k| a.tags.get(k)).map(|t| t.0.clone()),
-                Which::Date => p.days = DATES[k].1,
-                Which::Hide => {
-                    match k.checked_sub(1).and_then(|k| all.get(k)) {
-                        Some((f, _)) => toggle_hidden(&mut self.config.vault_hidden, &root, f, &all),
-                        None => self.config.vault_hidden.retain(|h| !h.starts_with(&root)),
+                if !all.is_empty() {
+                    if places.len() > 1 {
+                        rows.push((RULE.into(), Row::Still));
                     }
-                    self.config.save();
+                    let off = all.iter().filter(|f| hides(&self.config.vault_hidden, &root, &f.0)).count();
+                    rows.push((format!("Every folder{}\t{}", mark(p.folder.is_none()), count(a.nodes.len())), Row::Folder(None)));
+                    rows.push((format!("Hide folders…{}", if off > 0 { format!("\t{off} hidden") } else { String::new() }), Row::Hiding));
+                    rows.push((RULE.into(), Row::Still));
+                    rows.extend(all.iter().map(|(f, n)| (format!("{}{}\t{}", folder_name(f), mark(p.folder.as_ref() == Some(f)), count(*n)), Row::Folder(Some(f.clone())))));
                 }
             }
+            Which::Tag if a.tags.is_empty() && p.tag.is_none() => {
+                menu.locked = vec![0];
+                rows.push(("No tags in these notes".into(), Row::Still));
+            }
+            Which::Tag => {
+                rows.push((format!("Any tag{}", mark(p.tag.is_none())), Row::Tag(None)));
+                rows.extend(a.tags.iter().take(300).map(|(t, n)| (format!("#{t}{}\t{}", mark(p.tag.as_ref() == Some(t)), count(*n)), Row::Tag(Some(t.clone())))));
+            }
+            Which::Date => rows.extend(DATES.iter().map(|d| (format!("{}{}", d.0, mark(p.days == d.1)), Row::Days(d.1)))),
+            Which::Show => rows.extend([
+                (format!("All notes{}", mark(!p.fresh && !p.important)), Row::Show(false, false)),
+                (format!("New{}\tLast {NEW_DAYS} days, in orange", mark(p.fresh)), Row::Show(true, false)),
+                (format!("Important{}\tPinned or often linked", mark(p.important)), Row::Show(false, true)),
+            ]),
+            Which::Hide => {
+                rows.push((format!("{SEEN} Show every folder"), Row::Hide(None)));
+                rows.extend(all.iter().map(|(f, n)| {
+                    let off = hides(&self.config.vault_hidden, &root, f);
+                    (format!("{} {}\t{}{}", if off { UNSEEN } else { SEEN }, folder_name(f), count(*n), if off { ", hidden" } else { "" }), Row::Hide(Some(f.clone())))
+                }));
+            }
+        }
+        if rows.is_empty() {
+            return;
+        }
+        if menu.sel == usize::MAX {
+            menu.sel = rows.iter().position(|r| r.0.contains(CHECK) && !matches!(r.1, Row::Place(_))).unwrap_or(0);
+        }
+        let (items, picks): (Vec<String>, Vec<Row>) = rows.into_iter().unzip();
+        let picked = ui.menu(&mut menu, anchor, true, ui.px(200.0), &items).map(|k| picks[k].clone());
+        let stays = matches!(picked, Some(Row::Hiding | Row::Hide(_)));
+        menu.closing |= (picked.is_some() && !stays) || self.open || !self.in_vault() || ui.key(NamedKey::Escape) || strayed(ui, &menu, anchor);
+        let p = &mut self.sky.pick;
+        match picked {
+            Some(Row::Place(to)) => {
+                p.folder.take_if(|_| to != root);
+                self.vault_view.root = Some(to);
+            }
+            Some(Row::Folder(to)) => {
+                let balls = a.groups.iter().filter(|g| g.notes > 0 && to.as_ref().is_none_or(|f| under(&g.name, f))).map(|g| (g.pos, g.radius));
+                self.sky.fly = Some(balls.collect());
+                p.folder = to;
+            }
+            Some(Row::Tag(to)) => p.tag = to,
+            Some(Row::Days(to)) => p.days = to,
+            Some(Row::Show(fresh, important)) => (p.fresh, p.important) = (fresh, important),
+            Some(Row::Hiding) => (which, menu.sel) = (Which::Hide, 0),
+            Some(Row::Hide(to)) => {
+                match to {
+                    Some(f) => toggle_hidden(&mut self.config.vault_hidden, &root, &f, &all),
+                    None => self.config.vault_hidden.retain(|h| !h.starts_with(&root)),
+                }
+                self.config.save();
+            }
+            Some(Row::Still) | None => {}
         }
         if !menu.done() {
             self.sky.menu = Some((which, anchor, menu));
@@ -844,7 +1027,10 @@ impl Shell {
             return Some((text, "Choose another folder"));
         }
         let all = !hidden.is_empty() && a.groups.iter().filter(|g| g.notes > 0).all(|g| hides(hidden, &x.root, &g.name));
-        all.then(|| ("Every folder is hidden, so there are no stars to show".into(), "Show every folder"))
+        if all {
+            return Some(("Every folder is hidden, so there are no stars to show".into(), "Show every folder"));
+        }
+        (self.sky.count == NO_MATCH && !self.sky.typing).then(|| ("No note matches your search and filters".into(), SHOW_ALL))
     }
 
     fn sky_message(&mut self, ui: &mut Ui, text: &str, button: &str) -> bool {
@@ -874,7 +1060,7 @@ impl Shell {
         let wide = ui.measure(button, small, Font::Text) + ui.px(S16);
         let c = word_chip(ui, button, at.x + wide, at, card);
         ui.describe("sky-choose", Role::Button, button, c);
-        ui.clicked(c) || (!self.open && !self.sky.typing && !self.sky.menu_open() && self.sky.atlas.nodes.is_empty() && ui.key(NamedKey::Enter))
+        ui.clicked(c) || (!self.open && !self.sky.typing && self.bar_menu().is_none() && self.focus.is_none() && self.sky.atlas.nodes.is_empty() && ui.key(NamedKey::Enter))
     }
 
     pub(super) fn sky_names(&mut self, ui: &mut Ui) {
@@ -959,10 +1145,10 @@ impl Shell {
             if k <= 0.02 || p.x < 0.0 || p.x > size.x || y < 0.0 || y > size.y {
                 continue;
             }
-            let name = folder_name(&g.name);
             let small = ui.px(12.0);
+            let name = &ui.fit(folder_name(&g.name), small, Font::Title, ui.px(240.0));
             let (w, h) = (ui.measure(name, small, Font::Title), (small * LINE).round());
-            let r = Rect::new((p.x - w * 0.5).round(), (y - h).round(), w, h);
+            let r = Rect::new((p.x - w * 0.5).clamp(air, (ui.size.x - w - air).max(air)).round(), (y - h).round(), w, h);
             if !taken.hits(&r) {
                 taken.add(Rect::new(r.x - air * 2.0, r.y - air, r.w + air * 4.0, r.h + air * 2.0));
                 inspect::halo(ui, name, Vec2::new(r.x, r.y), small, k, Font::Title, true);
@@ -1065,14 +1251,14 @@ mod tests {
     fn notes_are_searched_flown_to_and_opened_with_the_keyboard() {
         let (base, mut ui, mut shell, mut cam) = vault("keys", &NOTES);
         let (ui, shell, cam) = (&mut ui, &mut shell, &mut cam);
-        until(ui, shell, cam, "every star shows", |ui, _| said(ui, "sky-count") == "6 notes");
-        assert_eq!(shell.sky.galaxy.dots.len(), 6);
+        until(ui, shell, cam, "every star shows", |_, s| s.sky.galaxy.dots.len() == 6);
+        assert!(has(ui, "sky-search").is_none() && shell.sky.bar == Rect::default(), "nothing is typed, so the bar keeps its buttons");
         assert!(!shell.wants_keys() && !shell.covers_scene());
         shell.sky.typing = true;
         assert!(shell.wants_keys() && !shell.holds_clicks(), "typing a search leaves the stars clickable");
         draw(ui, shell, cam, typed("certificate"), None);
         draw(ui, shell, cam, vec![Key::Named(NamedKey::Enter)], None);
-        until(ui, shell, cam, "one match", |ui, s| said(ui, "sky-count") == "1 of 6" && s.sky.at.is_some());
+        until(ui, shell, cam, "one match", |_, s| s.sky.count == "1 of 6" && s.sky.at.is_some());
         let at = shell.sky.at.unwrap();
         assert_eq!(shell.sky.atlas.nodes[at].path, "work/release.md");
         assert!(shell.panels.is_empty(), "the first Enter only flies there");
@@ -1087,7 +1273,8 @@ mod tests {
         shell.open = false;
         (0..60).for_each(|_| _ = draw(ui, shell, cam, Vec::new(), None));
         draw(ui, shell, cam, vec![Key::Named(NamedKey::Escape)], None);
-        until(ui, shell, cam, "Esc brings every note back", |ui, _| said(ui, "sky-count") == "6 notes");
+        until(ui, shell, cam, "Esc brings every note back and the buttons with them", |ui, s| s.sky.order.len() == 6 && has(ui, "sky-search").is_none() && has(ui, "sky-folder").is_some());
+        assert!(!shell.wants_keys());
         (0..400).for_each(|_| _ = draw(ui, shell, cam, Vec::new(), None));
         assert!(shell.sky.galaxy.resting() && !shell.sky.animating() && !ui.unsettled && !ui.breathing, "nothing moves once it rests");
         let stamp = shell.sky.galaxy.stamp;
@@ -1100,7 +1287,7 @@ mod tests {
     fn filters_and_hidden_folders_narrow_the_stars_and_are_remembered() {
         let (base, mut ui, mut shell, mut cam) = vault("filters", &NOTES);
         let (ui, shell, cam) = (&mut ui, &mut shell, &mut cam);
-        until(ui, shell, cam, "every star shows", |ui, _| said(ui, "sky-count") == "6 notes");
+        until(ui, shell, cam, "every star shows", |_, s| s.sky.count == "6 notes");
         (0..60).for_each(|_| _ = draw(ui, shell, cam, Vec::new(), None));
         let pick = |ui: &mut Ui, shell: &mut Shell, cam: &mut Camera, chip: &str, row: &str| {
             let at = has(ui, chip).unwrap();
@@ -1111,28 +1298,65 @@ mod tests {
             (0..40).for_each(|_| _ = draw(ui, shell, cam, Vec::new(), None));
         };
         pick(ui, shell, cam, "sky-folder", ":work");
-        assert_eq!(said(ui, "sky-count"), "3 of 6");
+        assert_eq!(shell.sky.count, "3 of 6");
         pick(ui, shell, cam, "sky-folder", ":Every folder");
         pick(ui, shell, cam, "sky-tag", ":#plants");
-        assert_eq!(said(ui, "sky-count"), "2 of 6");
-        let at = has(ui, "sky-clear").unwrap();
-        draw(ui, shell, cam, Vec::new(), Some(at));
-        let at = has(ui, "sky-important").unwrap();
-        draw(ui, shell, cam, Vec::new(), Some(at));
-        draw(ui, shell, cam, Vec::new(), None);
-        assert_eq!(said(ui, "sky-count"), "1 of 6");
+        assert_eq!(shell.sky.count, "2 of 6");
+        pick(ui, shell, cam, "sky-tag", ":Any tag");
+        pick(ui, shell, cam, "sky-show", ":Important");
+        assert_eq!(shell.sky.count, "1 of 6");
         let back = Pick::read(&serde_json::from_str(&shell.sky.pick.json().to_string()).unwrap());
         assert!(back == shell.sky.pick && back.important);
         until(ui, shell, cam, "the filter is kept", |_, s| s.sessions.vault_view()["important"] == true);
         shell.sky.pick = Pick::default();
-        pick(ui, shell, cam, "sky-hide", ":home");
+        pick(ui, shell, cam, "sky-folder", ":Hide folders…");
+        let row = |ui: &Ui, name: &str| ui.access.iter().find(|a| a.key.starts_with("menu:") && a.key.ends_with(name)).map(|a| Vec2::new(a.rect.x + 20.0, a.rect.y + a.rect.h * 0.5)).unwrap();
+        let at = row(ui, ":home");
+        draw(ui, shell, cam, Vec::new(), Some(at));
         assert_eq!(shell.config.vault_hidden, [base.join("home")]);
-        assert!(shell.sky.menu_open(), "the list stays open to hide more");
+        assert!(shell.sky.open_menu().is_some_and(|m| !m.closing), "the list stays open to hide more");
         draw(ui, shell, cam, vec![Key::Named(NamedKey::Escape)], None);
-        assert_eq!(said(ui, "sky-count"), "4 notes");
+        (0..40).for_each(|_| _ = draw(ui, shell, cam, Vec::new(), None));
+        assert_eq!(shell.sky.count, "4 notes");
+        shell.sky.pick.days = 1;
+        shell.sky.pick.tag = Some("gone".into());
+        (0..3).for_each(|_| _ = draw(ui, shell, cam, Vec::new(), None));
+        assert_eq!((said(ui, "sky-message").as_str(), said(ui, "sky-choose").as_str()), ("No note matches your search and filters", SHOW_ALL));
+        let at = has(ui, "sky-choose").unwrap();
+        draw(ui, shell, cam, Vec::new(), Some(at));
+        assert_eq!(shell.sky.pick, Pick::default());
         shell.config.vault_hidden = vec![base.join("home"), base.join("work"), base.clone()];
         draw(ui, shell, cam, Vec::new(), None);
         assert!(said(ui, "sky-message").contains("hidden") && has(ui, "sky-choose").is_some());
+        _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn the_vault_bar_has_filters_in_place_of_agent_settings_and_its_search_opens_like_the_pencil() {
+        let (base, mut ui, mut shell, mut cam) = vault("bar", &NOTES);
+        let (ui, shell, cam) = (&mut ui, &mut shell, &mut cam);
+        until(ui, shell, cam, "every star shows", |ui, s| s.sky.count == "6 notes" && has(ui, "find-notes").is_some());
+        (0..60).for_each(|_| _ = draw(ui, shell, cam, Vec::new(), None));
+        assert_eq!(shell.bar_stops, ["settings", "sky-folder", "sky-tag", "sky-date", "sky-show", "more", "find-notes"]);
+        assert!(["bar:0", "bar:1", "speed", "role", "usage:rings", "compose"].iter().all(|k| has(ui, k).is_none()), "nothing here starts an agent");
+        let at = has(ui, "find-notes").unwrap();
+        draw(ui, shell, cam, Vec::new(), Some(at));
+        draw(ui, shell, cam, typed("basil"), None);
+        assert_eq!(ui.inputs[shell.sky.input].text(), "basil", "keys typed while it opens are kept");
+        until(ui, shell, cam, "the bar becomes the search", |ui, s| has(ui, "sky-search").is_some() && has(ui, "sky-folder").is_none() && s.sky.count == "2 of 6");
+        draw(ui, shell, cam, Vec::new(), Some(Vec2::new(40.0, 400.0)));
+        until(ui, shell, cam, "a click elsewhere keeps the words", |ui, s| has(ui, "sky-search").is_none() && s.sky.count == "2 of 6");
+        assert!(said(ui, "find-notes").contains("basil"));
+        draw(ui, shell, cam, vec![Key::Shortcut("Ctrl+F".into())], None);
+        until(ui, shell, cam, "Ctrl+F opens it again", |ui, _| has(ui, "sky-search").is_some());
+        draw(ui, shell, cam, vec![Key::Named(NamedKey::Tab)], None);
+        assert!(!shell.sky.typing && shell.focus_key().as_deref() == Some("sky-folder"), "Tab goes on to the filters");
+        until(ui, shell, cam, "the buttons are back", |ui, _| has(ui, "sky-folder").is_some());
+        draw(ui, shell, cam, vec![Key::Named(NamedKey::Enter)], None);
+        (0..30).for_each(|_| _ = draw(ui, shell, cam, Vec::new(), None));
+        draw(ui, shell, cam, vec![Key::Named(NamedKey::ArrowUp)], None);
+        draw(ui, shell, cam, vec![Key::Named(NamedKey::Enter)], None);
+        assert_eq!(shell.sky.pick.folder.as_deref(), Some("work/deep"), "the keys work in the menu");
         _ = std::fs::remove_dir_all(base);
     }
 
@@ -1152,7 +1376,7 @@ mod tests {
         shell.config.layout = "orbit".into();
         (0..200).for_each(|_| _ = draw(ui, shell, cam, Vec::new(), None));
         shell.config.layout = "vault".into();
-        until(ui, shell, cam, "coming back to Vault reads the notes again", |ui, _| said(ui, "sky-count") == "1 note");
+        until(ui, shell, cam, "coming back to Vault reads the notes again", |_, s| s.sky.galaxy.dots.len() == 1);
         shell.config.notes_folder = None;
         shell.sky.typing = true;
         draw(ui, shell, cam, Vec::new(), None);
@@ -1173,7 +1397,7 @@ mod tests {
             assert_eq!(said(ui, "sky-message"), "");
             std::thread::sleep(Duration::from_millis(2));
         }
-        assert_eq!(said(ui, "sky-count"), "6 notes");
+        assert_eq!(shell.sky.count, "6 notes");
         _ = std::fs::remove_dir_all(base);
     }
 
@@ -1184,12 +1408,10 @@ mod tests {
         let gone = base.with_extension("gone");
         shell.config.projects.push(crate::config::Project { folder: base.clone(), notes: Some(gone.clone()), ..Default::default() });
         shell.config.vault_hidden = vec![base.join("home")];
-        until(ui, shell, cam, "one folder is hidden", |ui, _| said(ui, "sky-count") == "4 notes");
+        until(ui, shell, cam, "one folder is hidden", |_, s| s.sky.count == "4 notes");
         shell.vault_view.root = Some(gone);
         until(ui, shell, cam, "the other place is missing", |ui, _| said(ui, "sky-choose") == "Choose again");
-        assert!(said(ui, "sky-hide").starts_with("Hide"));
-        let at = has(ui, "sky-hide").unwrap();
-        draw(ui, shell, cam, Vec::new(), Some(at));
+        shell.sky.menu = Some((Which::Hide, Rect::new(300.0, 700.0, 80.0, 30.0), Menu::default()));
         (0..40).for_each(|_| _ = draw(ui, shell, cam, Vec::new(), None));
         let at = ui.access.iter().find(|a| a.key.starts_with("menu:") && a.key.ends_with("Show every folder")).map(|a| Vec2::new(a.rect.x + 20.0, a.rect.y + a.rect.h * 0.5)).unwrap();
         draw(ui, shell, cam, Vec::new(), Some(at));
@@ -1201,7 +1423,7 @@ mod tests {
     fn the_chosen_star_keeps_its_place_in_the_list_and_a_quick_undo_settles() {
         let (base, mut ui, mut shell, mut cam) = vault("place", &NOTES);
         let (ui, shell, cam) = (&mut ui, &mut shell, &mut cam);
-        until(ui, shell, cam, "every star shows", |ui, _| said(ui, "sky-count") == "6 notes");
+        until(ui, shell, cam, "every star shows", |_, s| s.sky.count == "6 notes");
         (0..3).for_each(|_| _ = draw(ui, shell, cam, vec![Key::Named(NamedKey::ArrowDown)], None));
         let at = shell.sky.at.unwrap();
         assert_eq!(shell.sky.pos, 2);
@@ -1223,7 +1445,7 @@ mod tests {
         let notes: Vec<(&str, &str)> = notes.iter().map(|n| (n.0.as_str(), n.1.as_str())).collect();
         let (base, mut ui, mut shell, mut cam) = vault("names", &notes);
         let (ui, shell, cam) = (&mut ui, &mut shell, &mut cam);
-        until(ui, shell, cam, "every star shows", |ui, _| said(ui, "sky-count") == "600 notes");
+        until(ui, shell, cam, "every star shows", |_, s| s.sky.count == "600 notes");
         (0..5).for_each(|_| _ = draw(ui, shell, cam, Vec::new(), None));
         assert!(ui.access.iter().any(|a| a.key == "sky-group:f0"), "far away the folders are named");
         for (i, dist) in [(3, 9.0), (100, 14.0), (300, 6.0)] {

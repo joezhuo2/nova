@@ -1705,6 +1705,11 @@ fn icon_menu(ui: &mut Ui, m: &mut Menu, anchor: Rect, items: &[(&str, &str, &str
     picked.filter(|i| !m.locked.contains(i))
 }
 
+fn task_badge(ui: &mut Ui, n: usize, icon: &str, at: Rect) {
+    let spot = Vec2::new(at.x + ui.px(S8) + ui.measure(icon, ui.px(13.0), Font::Icon) - ui.px(5.0), at.y + ui.px(3.0));
+    ui.count_badge(n, spot);
+}
+
 fn strayed(ui: &Ui, menu: &Menu, anchor: Rect) -> bool {
     ui.input.pressed && !ui.input.cursor.is_some_and(|p| menu.rect.contains(p) || anchor.contains(p))
 }
@@ -2516,7 +2521,7 @@ impl Shell {
     }
 
     fn holds_keys(&self) -> bool {
-        self.open || self.sessions.searching() || self.focus.is_some() || self.blocks_hover() || self.sky.menu_open()
+        self.open || self.sessions.searching() || self.focus.is_some() || self.blocks_hover()
     }
 
     pub fn blocks_hover(&self) -> bool {
@@ -2652,7 +2657,7 @@ impl Shell {
     }
 
     pub fn focus_bar(&mut self) {
-        self.focus = Some(2);
+        self.focus = Some(if self.in_vault() { 1 } else { 2 });
     }
 
     pub fn focus_key(&self) -> Option<String> {
@@ -4325,7 +4330,7 @@ impl Shell {
     }
 
     fn bar_menu(&self) -> Option<&Menu> {
-        self.pick.as_ref().map(|p| &p.2).into_iter().chain(&self.speed).chain(&self.roles_menu).chain(&self.more).find(|m| !m.closing)
+        self.pick.as_ref().map(|p| &p.2).into_iter().chain(&self.speed).chain(&self.roles_menu).chain(&self.more).chain(self.sky.open_menu()).find(|m| !m.closing)
     }
 
     fn keep_for_menu(&mut self, ui: &mut Ui) -> Option<(Vec<Key>, Option<(Vec2, bool, f32)>)> {
@@ -4876,6 +4881,7 @@ impl Shell {
             }
         }
         action = self.bar_menus(ui, target, tasks).or(action);
+        self.sky_menu(ui);
         if ui.input.pressed && !ui.input.cursor.is_some_and(|p| ui.over_ui(p) || self.sky_star(ui, p).is_some()) {
             (self.open, self.focus) = (false, None);
             self.dismiss();
@@ -7279,7 +7285,7 @@ impl Shell {
         if !(ui.key(NamedKey::Enter) || space) {
             return None;
         }
-        let Some(&pick) = f.checked_sub(2).and_then(|k| PICKS.get(k)) else { return Some(stops[f].0.clone()) };
+        let Some(&pick) = stops[f].0.strip_prefix("bar:").and_then(|k| PICKS.get(k.parse::<usize>().ok()?)) else { return Some(stops[f].0.clone()) };
         if !(target.is_some() && pick == Pick::Folder) {
             let index = match pick {
                 Pick::Folder => 0,
@@ -7434,7 +7440,45 @@ impl Shell {
         action
     }
 
+    pub(super) fn gear_button(&self, ui: &mut Ui, at: Rect) -> bool {
+        let clicked = ui.round_button(at, at.h * 0.5);
+        ui.press_icon("bar:settings", at, GEAR, ui.px(13.0), if self.shows("settings") { TEXT } else { DIM });
+        let tip = format!("Settings ({})", self.config.key("settings"));
+        ui.hint(at, &tip);
+        ui.describe("settings", Role::Button, tip, at);
+        clicked
+    }
+
+    pub(super) fn more_button(&self, ui: &mut Ui, at: Rect, tasks: usize, rolled: usize) -> bool {
+        let clicked = ui.round_button(at, at.h * 0.5);
+        let open = self.more.as_ref().is_some_and(|m| !m.closing);
+        ui.press_icon("bar:more", at, MENU, ui.px(13.0), if tasks > 0 || open { TEXT } else { DIM });
+        if tasks > 0 {
+            task_badge(ui, rolled, MENU, at);
+        }
+        let tip = match tasks {
+            0 => "More: session list, library, setup, manage, code, dashboard, usage history, system, release notes, updates, feedback, bug reports and about".to_string(),
+            n => format!("More ({} running)", inspect::plural(n, "background task")),
+        };
+        if !open {
+            ui.hint(at, &tip);
+        }
+        ui.describe("more", Role::Button, tip, at);
+        clicked
+    }
+
+    pub(super) fn more_flip(&mut self) {
+        match &mut self.more {
+            Some(m) => m.closing = !m.closing,
+            None => self.more = Some(Menu { right: true, tips: true, rows: 14, ..Menu::default() }),
+        }
+    }
+
     fn bar(&mut self, ui: &mut Ui, (usage, limits, names): (Option<Usage>, &BTreeMap<String, Limits>, &BTreeMap<String, String>), now: u64, (target, ran, mute): (Option<&Agent>, Option<(String, String)>, bool), signed_out: bool, tasks: usize, needs: &[(String, String)]) -> Option<Action> {
+        let away = bezier(EASE, self.sky.t);
+        if away >= 0.5 {
+            return self.vault_bar(ui, away, target, tasks);
+        }
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(ROW_HEAD), ui.px(S8), ui.px(S4));
         let (sets, ends) = rolled_sets(ui, "ring", &self.config.providers, (usage, limits, names), now);
         for (shown, end) in sets.iter().zip(&ends).flat_map(|(a, b)| a.3.lines().zip(b.3.lines())) {
@@ -7548,6 +7592,7 @@ impl Shell {
             Rect::new(r.x.round(), r.y.round(), r.w.round(), r.h.round())
         });
         self.field = goal.map(|to| (shape, to, k));
+        let shape = if away > 0.0 { shape.toward(&self.vault_pill(ui), away) } else { shape };
         ui.lens(shape, h * 0.5, 1.0);
         if ui.flat > 0.0 {
             let [r, g, b] = super::TILE;
@@ -7557,8 +7602,8 @@ impl Shell {
         let mut action = None;
         self.bar_mark = ui.access.len();
         let bar = Rect { x: bar.x - (ui.px(16.0) * k).round(), ..bar };
-        ui.alpha *= (1.0 - k) * (1.0 - k);
-        if k > 0.5 {
+        ui.alpha *= (1.0 - k) * (1.0 - k) * (1.0 - away * 2.0);
+        if k > 0.5 || away > 0.0 {
             ui.input.cursor = None;
         }
         if tail_t > 0.0 {
@@ -7585,11 +7630,7 @@ impl Shell {
         }
         let list = Rect::new(bar.x + gap, bar.y + gap, gear_w, h - gap * 2.0);
         let round = list.h * 0.5;
-        let gear_clicked = ui.round_button(list, round);
-        ui.press_icon("bar:settings", list, GEAR, size, if self.shows("settings") { TEXT } else { DIM });
-        let tip = format!("Settings ({})", self.config.key("settings"));
-        ui.hint(list, &tip);
-        ui.describe("settings", Role::Button, tip, list);
+        let gear_clicked = self.gear_button(ui, list);
         let rings = Rect { x: list.x + gear_w + gap, w: drawn.len() as f32 * (gear_w + gap) - gap + marks.iter().sum::<f32>() + numbers.iter().flatten().map(|n| n.2).sum::<f32>(), ..list };
         let (mut x, mut spots) = (rings.x, Vec::new());
         for (k, (set, mark)) in drawn.iter().zip(&marks).enumerate() {
@@ -7667,10 +7708,6 @@ impl Shell {
         let mut stops: Vec<(String, Rect)> = [("settings", list), ("usage:rings", rings), ("bar:0", segs[0]), ("bar:1", segs[1]), ("bar:2", segs[2]), ("bar:3", segs[3]), ("speed", speed), ("role", role)].map(|s| (s.0.to_string(), s.1)).into();
         let mut at = Rect { x: role.x + gear_w + gap, ..role };
         let rolled = ui.count_n("bar:tasks", tasks);
-        let badge = |ui: &mut Ui, icon: &str, at: Rect| {
-            let spot = Vec2::new(at.x + pad + ui.measure(icon, size, Font::Icon) - ui.px(5.0), at.y + ui.px(3.0));
-            ui.count_badge(rolled, spot);
-        };
         let mut pinned = None;
         let faded = ui.alpha;
         for (text, id) in &drawn_pins {
@@ -7687,7 +7724,7 @@ impl Shell {
             }
             ui.press_icon(&format!("bar:{key}"), spot, icon, size, if busy || self.shows(id) { TEXT } else { DIM });
             if busy {
-                badge(ui, icon, spot);
+                task_badge(ui, rolled, icon, spot);
             }
             if live {
                 ui.hint(spot, &format!("{name}\n{about}"));
@@ -7698,21 +7735,7 @@ impl Shell {
         ui.alpha = faded;
         at.x = at.x.round();
         let pill = Rect { x: at.x + gear_w + gap, w: pill_w, ..at };
-        let more_clicked = ui.round_button(at, round);
-        let tasks = if pins.iter().any(|p| counts_tasks(p.1)) { 0 } else { tasks };
-        let open = self.more.as_ref().is_some_and(|m| !m.closing);
-        ui.press_icon("bar:more", at, MENU, size, if tasks > 0 || open { TEXT } else { DIM });
-        if tasks > 0 {
-            badge(ui, MENU, at);
-        }
-        let tip = match tasks {
-            0 => "More: session list, library, setup, manage, code, dashboard, usage history, system, release notes, updates, feedback, bug reports and about".to_string(),
-            n => format!("More ({} running)", inspect::plural(n, "background task")),
-        };
-        if !open {
-            ui.hint(at, &tip);
-        }
-        ui.describe("more", Role::Button, tip, at);
+        let more_clicked = self.more_button(ui, at, if pins.iter().any(|p| counts_tasks(p.1)) { 0 } else { tasks }, rolled);
         let mut jump = false;
         if pill_w > 0.0 {
             ui.alpha = faded * ((bar.x + bar.w - pill.x) / (pill_w + gap)).clamp(0.0, 1.0);
@@ -7784,10 +7807,7 @@ impl Shell {
             self.next_needing(ui, needs);
         }
         if more_clicked || keyed == Some("more") {
-            match &mut self.more {
-                Some(m) => m.closing = !m.closing,
-                None => self.more = Some(Menu { right: true, tips: true, rows: 14, ..Menu::default() }),
-            }
+            self.more_flip();
         }
         self.bar_at = (speed, role, at, rolled);
         at.x += gear_w + gap;
