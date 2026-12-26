@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0] - 2026-12-26
+
+- **Agents learn from their mistakes and from you.** Turn on **Settings > Behaviour > Learn from mistakes** (off by default) and Nova notices when you correct an agent, undo its changes, go back to an earlier message or deny something, and when a command, a check or CI fails and then gets fixed. Claude Haiku reads only those moments and turns them into at most two short lessons (#439).
+- **You decide what is kept.** Lessons wait in the new **Lessons** tab of the Code card: accept, edit or skip each one. What you ask for outright is proposed at once; a lesson Nova works out by itself needs the same mistake in two chats.
+- **Later chats are told what fits**, on every provider: a project's lessons with the first message, others when the words or files match. A lesson can also become a permission rule, a line in `NOVA.md` or a skill.
+- **Lessons that do not work get stronger.** Nova counts how often a mistake comes back after its lesson and then proposes a clearer or stricter one. A lesson no chat needed for 100 chats is retired.
+
 ## [0.7.6] - 2026-12-26
 
 - **Vault has a bottom bar of its own.** Vault is for reading notes, not for starting agents, so the project, model, effort and mode buttons make way for **Folder**, **Tag**, **Date** and **All notes, New, Important** dropdowns. Hiding folders is in the Folder dropdown.
