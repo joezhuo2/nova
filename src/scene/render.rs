@@ -1,4 +1,5 @@
 use super::Scene;
+use super::galaxy::{Dot, Galaxy, Link};
 use super::strand::POINTS;
 use crate::ui::Ui;
 use crate::ui::render::UiRenderer;
@@ -9,6 +10,7 @@ use wgpu::util::DeviceExt;
 use winit::window::Window;
 
 const FIRST_STRANDS: usize = 64;
+const FIRST_NOTES: usize = 256;
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const BLOOM_LEVELS: u32 = 6;
 const SMALL: (u32, u32) = (8, 8);
@@ -37,6 +39,7 @@ struct Globals {
     viewport: [f32; 4],
     cursor: [f32; 4],
     misc: [f32; 4],
+    fade: [f32; 4],
 }
 
 #[repr(C)]
@@ -55,6 +58,15 @@ struct Targets {
     down: Vec<wgpu::BindGroup>,
     up: Vec<wgpu::BindGroup>,
     composite: wgpu::BindGroup,
+}
+
+struct Notes {
+    dots: wgpu::Buffer,
+    links: wgpu::Buffer,
+    dot_bg: wgpu::BindGroup,
+    link_bg: wgpu::BindGroup,
+    room: usize,
+    stamp: Option<u64>,
 }
 
 pub struct Popup {
@@ -80,6 +92,9 @@ pub struct Renderer {
     star_bg: wgpu::BindGroup,
     nucleus_bg: wgpu::BindGroup,
     strand_bg: wgpu::BindGroup,
+    note_pipe: wgpu::RenderPipeline,
+    link_pipe: wgpu::RenderPipeline,
+    notes: Option<Notes>,
     down_first: wgpu::RenderPipeline,
     down: wgpu::RenderPipeline,
     up: wgpu::RenderPipeline,
@@ -248,6 +263,8 @@ impl Renderer {
         let star_pipe = pipeline(&device, None, &scene_mod, "vs_star", "fs_star", HDR, Some(ADD));
         let nucleus_pipe = pipeline(&device, None, &scene_mod, "vs_nucleus", "fs_nucleus", HDR, Some(ADD));
         let strand_pipe = pipeline_of(wgpu::PrimitiveTopology::TriangleStrip, &device, None, &scene_mod, "vs_strand", "fs_strand", HDR, Some(ADD));
+        let note_pipe = pipeline(&device, None, &scene_mod, "vs_note", "fs_note", HDR, Some(ADD));
+        let link_pipe = pipeline(&device, None, &scene_mod, "vs_link", "fs_link", HDR, Some(ADD));
         let g = globals.as_entire_binding();
         let star_bg = bind_group(&device, &star_pipe.get_bind_group_layout(0), &[g.clone(), stars.as_entire_binding()]);
         let nucleus_bg = bind_group(&device, &nucleus_pipe.get_bind_group_layout(0), &[g.clone()]);
@@ -309,6 +326,9 @@ impl Renderer {
             star_bg,
             nucleus_bg,
             strand_bg,
+            note_pipe,
+            link_pipe,
+            notes: None,
             down_first,
             down,
             up,
@@ -348,6 +368,48 @@ impl Renderer {
             ],
         });
         (points, strands, bind)
+    }
+
+    fn note_buffers(&self, room: usize) -> Notes {
+        let storage = |label, bytes: usize| {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: bytes as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let (dots, links) = (storage("notes", room * size_of::<Dot>()), storage("links", room * size_of::<Link>()));
+        let bind = |pipe: &wgpu::RenderPipeline, binding: u32, buffer: &wgpu::Buffer| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &pipe.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() },
+                ],
+            })
+        };
+        let (dot_bg, link_bg) = (bind(&self.note_pipe, 4, &dots), bind(&self.link_pipe, 5, &links));
+        Notes { dots, links, dot_bg, link_bg, room, stamp: None }
+    }
+
+    fn write_notes(&mut self, g: &Galaxy) {
+        if g.shown <= 0.0 || g.dots.is_empty() {
+            self.notes = None;
+            return;
+        }
+        let need = g.dots.len().max(g.links.len());
+        if self.notes.as_ref().is_none_or(|n| n.room < need) {
+            self.notes = Some(self.note_buffers(need.next_power_of_two().max(FIRST_NOTES)));
+        }
+        if let Some(n) = self.notes.as_mut().filter(|n| n.stamp != Some(g.stamp)) {
+            n.stamp = Some(g.stamp);
+            self.queue.write_buffer(&n.dots, 0, bytemuck::cast_slice(&g.dots));
+            if !g.links.is_empty() {
+                self.queue.write_buffer(&n.links, 0, bytemuck::cast_slice(&g.links));
+            }
+        }
     }
 
     fn targets(
@@ -500,13 +562,14 @@ impl Renderer {
     }
 
     /// Returns the time spent waiting for the swap chain, so callers can report CPU work alone.
-    pub fn render(&mut self, scene: &Scene, ui: &mut Ui, scale: f32, lens: (Vec2, f32), show: bool, flat: bool) -> Duration {
+    pub fn render(&mut self, scene: &Scene, galaxy: &Galaxy, ui: &mut Ui, scale: f32, lens: (Vec2, f32), show: bool, flat: bool) -> Duration {
         let size = self.size();
         let (look, words) = ui.signature();
-        let look = look.filter(|_| flat);
+        let resting = !flat && galaxy.resting() && scene.camera.settled();
+        let look = look.filter(|_| flat || resting).map(|l| if resting { l ^ galaxy.stamp.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ scene.camera.stamp() ^ (scene.shown_stars as u64) << 32 ^ show as u64 } else { l });
         let same = look.is_some() && self.shown.is_some_and(|s| Some(s.0) == look);
         (self.same, self.changed) = if same { (self.same + 1, self.changed) } else { (0, Instant::now()) };
-        if same && ui.pulsing().is_none() && self.shown.is_some_and(|s| s.1.elapsed() < REPAINT) {
+        if same && ui.pulsing().is_none() && self.shown.is_some_and(|s| resting || s.1.elapsed() < REPAINT) {
             return Duration::ZERO;
         }
         self.shown = None;
@@ -529,14 +592,16 @@ impl Renderer {
         let globals = Globals {
             view_proj: vp.to_cols_array_2d(),
             cam_right: right.extend(crowd(scene.strands.iter().filter(|s| s.fork.is_none()).count())).to_array(),
-            cam_up: up.extend((scene.blink && !scene.reduced) as u8 as f32).to_array(),
+            cam_up: up.extend((scene.blink && !scene.reduced && galaxy.shown <= 0.0) as u8 as f32).to_array(),
             viewport: [size.x, size.y, scale, scene.time],
             cursor: [lens.0.x, lens.0.y, lens.1, pieces as f32],
             misc: [scene.breath, scene.flare, scene.usage, filaments(scene.strands.len()) as f32],
+            fade: [1.0 - galaxy.shown, galaxy.shown, 0.0, 0.0],
         };
+        self.write_notes(galaxy);
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
-        let strands = &scene.strands[..];
+        let strands = if galaxy.full() { &[] } else { &scene.strands[..] };
         if strands.len() > self.capacity {
             self.capacity = strands.len().next_power_of_two();
             (self.points, self.strands, self.strand_bg) = Self::strand_buffers(&self.device, &self.globals, &self.strand_pipe, self.capacity);
@@ -577,6 +642,7 @@ impl Renderer {
         let out = frame.texture.create_view(&Default::default());
         let mut enc = self.device.create_command_encoder(&Default::default());
         let t = &self.targets;
+        let stars = scene.shown_stars.min(scene.stars.len()) as f32 * (1.0 - 0.75 * galaxy.shown);
         let covered = || wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() });
         {
             let space = wgpu::Color { r: 0.0012, g: 0.0014, b: 0.0022, a: 1.0 };
@@ -584,10 +650,20 @@ impl Renderer {
             if show {
                 p.set_pipeline(&self.star_pipe);
                 p.set_bind_group(0, &self.star_bg, &[]);
-                p.draw(0..6, 0..scene.shown_stars.min(scene.stars.len()) as u32);
-                p.set_pipeline(&self.nucleus_pipe);
-                p.set_bind_group(0, &self.nucleus_bg, &[]);
-                p.draw(0..6, 0..1);
+                p.draw(0..6, 0..stars as u32);
+                if !galaxy.full() {
+                    p.set_pipeline(&self.nucleus_pipe);
+                    p.set_bind_group(0, &self.nucleus_bg, &[]);
+                    p.draw(0..6, 0..1);
+                }
+            }
+            if let Some(n) = self.notes.as_ref().filter(|_| show) {
+                p.set_pipeline(&self.link_pipe);
+                p.set_bind_group(0, &n.link_bg, &[]);
+                p.draw(0..6, 0..galaxy.links.len() as u32);
+                p.set_pipeline(&self.note_pipe);
+                p.set_bind_group(0, &n.dot_bg, &[]);
+                p.draw(0..6, 0..galaxy.dots.len() as u32);
             }
             if show && !strands.is_empty() {
                 p.set_pipeline(&self.strand_pipe);
@@ -618,6 +694,7 @@ impl Renderer {
         }
         self.queue.submit([enc.finish()]);
         self.queue.present(frame);
+        self.shown = look.map(|l| (l, Instant::now()));
         waited
     }
 }
@@ -625,6 +702,13 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_scene_shader_is_valid() {
+        let module = wgpu::naga::front::wgsl::parse_str(include_str!("scene.wgsl")).unwrap();
+        wgpu::naga::valid::Validator::new(Default::default(), Default::default()).validate(&module).unwrap();
+        assert!(["vs_note", "fs_note", "vs_link", "fs_link"].iter().all(|n| module.entry_points.iter().any(|e| e.name == *n)));
+    }
 
     #[test]
     fn a_crowded_nucleus_saturates_instead_of_summing() {

@@ -512,6 +512,15 @@ impl Sessions {
         Some([w[0].as_f64()? as f32, w[1].as_f64()? as f32])
     }
 
+    pub fn vault_view(&self) -> Value {
+        self.cards["vault"].clone()
+    }
+
+    pub fn keep_vault(&mut self, view: Value) {
+        self.cards["vault"] = view;
+        save_cards(&self.cards);
+    }
+
     pub fn keep_widths(&mut self, widths: [f32; 2]) {
         if self.widths() != Some(widths) {
             self.cards["console"] = json!(widths);

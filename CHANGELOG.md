@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.5] - 2026-12-26
+
+- **Vault, a third layout next to Orbit and Console: your long-term notes as stars.** Every note in your notes folder is a star, grouped by folder or project, with lines between groups whose notes link to each other. Pinned notes and notes many others link to are bigger and brighter, new and recently edited ones are orange, and a star blinks while you or an agent reads or changes its note. Stars keep their place between restarts. Choose it in **Settings > Visual** or press `Alt+Shift+O` (#433).
+- **Fly to any note.** Start typing to search by word and by meaning: matches light up, the rest dims, `Enter` flies to the best one and `Enter` again opens it. Rest the pointer on a star for its name, zoom in to see the names of all stars around you, and click one to read it (#433).
+- **Show only what you want**: filter by folder, tag, date, new and important, or hide folders such as photos. Filters, hidden folders and the search stay after a restart (#433).
+
 ## [0.7.4] - 2026-12-26
 
 - **Past chats load faster at start, with less CPU.** Nova skips the parts of Claude's transcripts it never shows, such as API request logs and hook output, and reads the pictures in a chat only when you open it.

@@ -145,7 +145,7 @@ pub fn plural(n: usize, word: &str) -> String {
 const LEAN_LABELS: usize = 48;
 const HALO: [(f32, f32); 3] = [(4.5, 16.0), (3.0, 30.0), (1.5, 90.0)];
 
-fn halo(ui: &mut Ui, text: &str, at: Vec2, size: f32, alpha: f32, font: Font, lean: bool) {
+pub(super) fn halo(ui: &mut Ui, text: &str, at: Vec2, size: f32, alpha: f32, font: Font, lean: bool) {
     for (reach, a) in &HALO[if lean { 2 } else { 0 }..] {
         let (d, shade) = (ui.px(*reach), [super::HALO[0], super::HALO[1], super::HALO[2], (a * alpha) as u8]);
         for k in (0..8).step_by(if lean { 2 } else { 1 }) {
@@ -155,20 +155,27 @@ fn halo(ui: &mut Ui, text: &str, at: Vec2, size: f32, alpha: f32, font: Font, le
     }
 }
 
-struct Taken(f32, Vec<Vec<Rect>>);
+pub(super) struct Taken(f32, Vec<Vec<Rect>>);
 
 impl Taken {
+    pub(super) fn around(ui: &Ui, row: f32) -> Taken {
+        let mut taken = Taken(row, vec![Vec::new(); (ui.size.y / row).max(0.0) as usize + 1]);
+        taken.add(Rect::new(0.0, 0.0, ui.size.x, ui.px(super::CAPTION)));
+        ui.hits.iter().for_each(|h| taken.add(*h));
+        taken
+    }
+
     fn rows(&self, r: &Rect) -> std::ops::Range<usize> {
         let row = |y: f32| (y / self.0).clamp(0.0, self.1.len() as f32 - 1.0) as usize;
         row(r.y)..row(r.y + r.h) + 1
     }
 
-    fn add(&mut self, r: Rect) {
+    pub(super) fn add(&mut self, r: Rect) {
         let rows = self.rows(&r);
         self.1[rows].iter_mut().for_each(|row| row.push(r));
     }
 
-    fn hits(&self, r: &Rect) -> bool {
+    pub(super) fn hits(&self, r: &Rect) -> bool {
         self.1[self.rows(r)].iter().flatten().any(|o| o.overlaps(r))
     }
 }
@@ -183,9 +190,7 @@ pub fn labels(ui: &mut Ui, tips: Vec<Tip>, folders: Vec<(Vec2, String)>) -> Vec<
     let (size, gap) = (ui.px(12.0), ui.px(6.0));
     let orb = (size * 1.4).round();
     let row = (size * LINE).round().max(1.0);
-    let mut placed = Taken(row, vec![Vec::new(); (ui.size.y / row).max(0.0) as usize + 1]);
-    placed.add(Rect::new(0.0, 0.0, ui.size.x, ui.px(super::CAPTION)));
-    ui.hits.iter().for_each(|h| placed.add(*h));
+    let mut placed = Taken::around(ui, row);
     let (mut strands, mut key) = (Vec::new(), String::new());
     for t in order.iter().map(|o| &tips[o.2]) {
         let r = ui.px(9.0);

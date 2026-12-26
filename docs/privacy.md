@@ -148,12 +148,15 @@
   `instructions.json`) are in `%APPDATA%/nova`; the two records hold
   fingerprints, not the contents of a server's settings.
 - Long-term notes are off until you choose a folder. Nova then reads the `.md`
-  files in it on this PC, only when you or an agent search or read them, and
+  files in it on this PC, only when you or an agent search or read them or you
+  open the Vault layout, and
   keeps their text in memory while it runs. Names that start with a dot, links,
   and the subfolders you exclude are never read. An agent gets the short parts
   its search finds and the notes it opens, so its provider gets them too. Keys
   and passwords Nova recognizes are starred first, and so is what privacy mode
-  hides while it is on. Proposed notes wait in `notes-proposals.json` and
+  hides while it is on. The Vault layout keeps the
+  place of each star, with the paths of the notes, in `vault-places.json`.
+  Proposed notes wait in `notes-proposals.json` and
   `notes-drafts` in `%APPDATA%/nova`.
 - **Search by meaning**, off until you download it, ranks notes and shared memory with a small
   model (minishlab/potion-base-8M, MIT licence) that runs on this PC; no note or

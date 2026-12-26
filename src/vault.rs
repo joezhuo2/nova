@@ -118,6 +118,18 @@ struct Note {
     len: u64,
     at: Option<SystemTime>,
     parts: Vec<Part>,
+    links: Vec<String>,
+    tags: Vec<String>,
+    pinned: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Leaf {
+    pub path: String,
+    pub links: Vec<String>,
+    pub tags: Vec<String>,
+    pub pinned: bool,
+    pub at: u64,
 }
 
 struct Part {
@@ -143,6 +155,8 @@ pub struct Hub {
     pub busy: HashSet<String>,
     pub said: Vec<(bool, String)>,
     pub found: Found,
+    pub sky: Found,
+    pub touched: Vec<(PathBuf, String)>,
     pub look: Option<Look>,
 }
 
@@ -178,8 +192,10 @@ impl Hub {
 
     pub fn keep_only(&mut self, places: &[Place]) {
         self.books.retain(|b| places.iter().any(|p| p.root == b.0));
-        if self.found.asked.as_ref().is_some_and(|a| !places.contains(&a.0)) {
-            self.found = Found::default();
+        for found in [&mut self.found, &mut self.sky] {
+            if found.asked.as_ref().is_some_and(|a| !places.contains(&a.0)) {
+                *found = Found::default();
+            }
         }
     }
 
@@ -377,6 +393,74 @@ fn clip(text: &str, most: usize) -> String {
     }
 }
 
+fn told_by_front(text: &str) -> (Vec<String>, bool) {
+    let (mut tags, mut pinned, mut listing) = (Vec::new(), false, false);
+    let clean = |t: &str| t.trim().trim_matches(['"', '\'', '#']).trim().to_string();
+    for line in front(text).lines().skip(1) {
+        if let Some(item) = line.trim_start().strip_prefix("- ").filter(|_| listing) {
+            tags.push(clean(item));
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':').filter(|_| !line.starts_with([' ', '\t'])) else { continue };
+        listing = matches!(key.trim().to_lowercase().as_str(), "tags" | "tag");
+        if listing {
+            tags.extend(value.trim().trim_start_matches('[').trim_end_matches(']').split(',').map(clean));
+        } else if key.trim().eq_ignore_ascii_case("pinned") {
+            pinned = matches!(value.trim().to_lowercase().as_str(), "true" | "yes");
+        }
+    }
+    (tags, pinned)
+}
+
+fn plain_url(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(bytes.len()), 0);
+    while i < bytes.len() {
+        let code = (bytes[i] == b'%').then(|| text.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())).flatten();
+        out.push(code.unwrap_or(bytes[i]));
+        i += if code.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn links_and_tags(text: &str) -> (Vec<String>, Vec<String>, bool) {
+    let (mut tags, mut pinned) = told_by_front(text);
+    let (mut links, mut fence) = (Vec::new(), false);
+    for line in text[front(text).len()..].lines() {
+        let start = line.trim_start();
+        if start.starts_with("~~~") || start.strip_prefix("```").is_some_and(|r| !r.trim_start_matches('`').contains('`')) {
+            fence = !fence;
+        }
+        if fence {
+            continue;
+        }
+        for part in line.split("[[").skip(1) {
+            links.extend(part.split_once("]]").map(|p| p.0.split(['|', '#']).next().unwrap_or_default().trim_end_matches('\\').trim().to_string()));
+        }
+        for part in line.split("](").skip(1) {
+            let to = part.trim_start_matches('<').split(['>', ')', '#']).next().unwrap_or_default();
+            if !to.contains("://") && markdown(to) {
+                links.push(format!("./{}", plain_url(to)));
+            }
+        }
+        for word in line.split_whitespace().filter_map(|w| w.strip_prefix('#')) {
+            let end = word.find(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '/')).unwrap_or(word.len());
+            if word[..end].contains(char::is_alphabetic) {
+                tags.push(word[..end].to_string());
+            }
+        }
+    }
+    links.retain(|l| !l.is_empty());
+    tags.iter_mut().for_each(|t| *t = t.to_lowercase());
+    tags.retain(|t| !t.is_empty());
+    for list in [&mut links, &mut tags] {
+        list.sort_unstable();
+        list.dedup();
+    }
+    pinned |= tags.iter().any(|t| t == "pinned");
+    (links, tags, pinned)
+}
+
 fn parts(text: &str) -> Vec<Part> {
     let all = sections(text);
     let starts = std::iter::once((0, String::new())).chain(all.iter().map(|s| (s.from, s.trail.clone())));
@@ -438,7 +522,9 @@ impl Book {
         let found = fresh.len();
         let read = &|(path, real, len, at): &(String, PathBuf, u64, Option<SystemTime>)| {
             let text = String::from_utf8(std::fs::read(real).ok()?).ok()?;
-            Some((path.clone(), Note { len: *len, at: *at, parts: parts(&mask.text(&text)) }))
+            let text = mask.text(&text);
+            let (links, tags, pinned) = links_and_tags(&text);
+            Some((path.clone(), Note { len: *len, at: *at, parts: parts(&text), links, tags, pinned }))
         };
         let notes: Vec<_> = std::thread::scope(|s| {
             let jobs: Vec<_> = fresh.chunks(found.div_ceil(READERS).max(1)).map(|c| s.spawn(move || c.iter().filter_map(read).collect::<Vec<_>>())).collect();
@@ -547,6 +633,14 @@ fn search(hub: &Shared, place: &Place, mask: &Mask, query: &str) -> Result<(Vec<
     Ok((book.search(query, crate::meaning::rank), book.left))
 }
 
+pub fn leaves(hub: &Shared, place: &Place, mask: &Mask) -> Result<(Vec<Leaf>, usize), String> {
+    let book = lock(hub).book(&place.root);
+    let mut book = book.lock().unwrap_or_else(|e| e.into_inner());
+    book.refresh(place, mask)?;
+    let secs = |at: Option<SystemTime>| at.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    Ok((book.notes.iter().map(|(path, n)| Leaf { path: path.clone(), links: n.links.clone(), tags: n.tags.clone(), pinned: n.pinned, at: secs(n.at) }).collect(), book.left))
+}
+
 fn told(hits: &[Hit], left: usize, most: usize, mask: &Mask) -> String {
     let mut out = if hits.is_empty() { "No note matches. Try other words.".to_string() } else { SAID.to_string() };
     let mut n = 0;
@@ -570,7 +664,10 @@ fn told(hits: &[Hit], left: usize, most: usize, mask: &Mask) -> String {
 fn read(hub: &Shared, place: &Place, who: &Asker, asked: &str, under: &str) -> Result<String, String> {
     let path = resolve(place, asked)?;
     let raw = load(&path, asked)?;
-    lock(hub).read.insert((who.id.clone(), path), stamp(&raw));
+    let mut held = lock(hub);
+    held.read.insert((who.id.clone(), path), stamp(&raw));
+    held.touched.push((place.root.clone(), clean(asked)?.join("/")));
+    drop(held);
     let text = who.mask.text(&raw);
     let part = if under.trim().is_empty() { &text[..] } else { &text[heading(&text, under)?] };
     let shown = clip(part, READ_CHARS);
@@ -753,31 +850,33 @@ pub fn edit(hub: &Shared, id: &str, text: &str) -> Result<(), String> {
     hub.save()
 }
 
-pub fn find(hub: &Shared, place: Place, mask: Mask, query: String) {
+pub fn find(hub: &Shared, slot: fn(&mut Hub) -> &mut Found, place: Place, mask: Mask, query: String) {
     let mut h = lock(hub);
-    h.found.asked = Some((place, query));
-    if std::mem::replace(&mut h.found.busy, true) {
+    let found = slot(&mut h);
+    found.asked = Some((place, query));
+    if std::mem::replace(&mut found.busy, true) {
         return;
     }
     drop(h);
     let hub = hub.clone();
     std::thread::spawn(move || {
         loop {
-            let Some((place, query)) = lock(&hub).found.asked.clone() else { break };
+            let Some((place, query)) = slot(&mut lock(&hub)).asked.clone() else { break };
             let got = search(&hub, &place, &mask, &query);
             let mut h = lock(&hub);
+            let found = slot(&mut h);
             let done = (place, query);
-            if h.found.asked.as_ref() != Some(&done) {
+            if found.asked.as_ref() != Some(&done) {
                 continue;
             }
             let (hits, left, failed) = match got {
                 Ok((hits, left)) => (hits, left, None),
                 Err(e) => (Vec::new(), 0, Some(e)),
             };
-            (h.found.hits, h.found.left, h.found.failed, h.found.shown, h.found.busy) = (Arc::new(hits), left, failed, Some(done), false);
+            (found.hits, found.left, found.failed, found.shown, found.busy) = (Arc::new(hits), left, failed, Some(done), false);
             return;
         }
-        lock(&hub).found.busy = false;
+        slot(&mut lock(&hub)).busy = false;
     });
 }
 
@@ -884,6 +983,16 @@ mod tests {
         let near = book.lock().unwrap().search("quiet harbour", |_, all| Some(all.iter().map(|t| if t.contains("Note 7\n") { 0.9 } else { 0.1 }).collect()));
         assert_eq!(near.iter().map(|h| h.path.as_str()).collect::<HashSet<_>>(), HashSet::from(["work/n7.md"]), "the model finds what no word matches");
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn links_tags_and_pins_are_read_and_code_is_left_out() {
+        let text = "---\ntags: [Work, \"big idea\"]\npinned: true\n---\n# Head\nSee [[projects/nova|Nova]], [[me#Goals]] and [b](../b%20c.md#x) or [web](https://x.y/z.md) #todo, #12 a#b\n```\n[[not]] #nor\n```\n";
+        let (links, tags, pinned) = links_and_tags(text);
+        assert_eq!(links, ["./../b c.md", "me", "projects/nova"]);
+        assert_eq!((tags, pinned), (vec!["big idea".to_string(), "todo".into(), "work".into()], true));
+        let (links, tags, pinned) = links_and_tags("---\ntags:\n  - one\n  - pinned\nname: x\n---\n[[a\\|b]] é%zz\n```code```\n[q](é%.md)");
+        assert_eq!((links, tags, pinned), (vec!["./é%.md".to_string(), "a".into()], vec!["one".to_string(), "pinned".into()], true));
     }
 
     #[test]

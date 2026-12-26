@@ -4,6 +4,7 @@ mod accounts;
 mod agents;
 mod apps;
 mod artifacts;
+mod atlas;
 mod calls;
 mod channel;
 mod computer;
@@ -427,6 +428,8 @@ struct State {
     cursor: Option<Vec2>,
     lens: Vec2,
     lens_on: f32,
+    vaulted: bool,
+    stand: Option<scene::camera::Stand>,
     text_scale: f32,
     framed: bool,
     dragging: bool,
@@ -526,11 +529,17 @@ impl State {
     }
 
     fn over_nucleus(&self, p: Vec2) -> bool {
+        if self.shell.in_vault() {
+            return false;
+        }
         let (centre, radius) = self.nucleus();
         (p - centre).length() <= radius
     }
 
     fn strand_at(&self, p: Vec2) -> Option<String> {
+        if self.shell.in_vault() {
+            return None;
+        }
         let radius = PICK_RADIUS * self.window.scale_factor() as f32;
         let id = &self.scene.strands[self.scene.pick(p, self.renderer.size(), radius)?].id;
         self.store.get(id).map(|a| a.id.clone())
@@ -569,8 +578,26 @@ impl State {
         }
     }
 
+    fn fly(&mut self) {
+        let (on, still) = (self.shell.in_vault(), self.scene.reduced);
+        let (cam, sky) = (&mut self.scene.camera, &mut self.shell.sky);
+        if std::mem::replace(&mut self.vaulted, on) != on {
+            if let Some(s) = self.stand.replace(cam.stand()) {
+                cam.take(s, still);
+            }
+            (self.selected, self.hover) = (None, None);
+        }
+        if on {
+            (cam.range, cam.reach) = (sky.range, sky.reach);
+            if let Some(balls) = sky.fly.take() {
+                let (at, dist) = sky.framed(&balls, cam.view(), self.renderer.size());
+                cam.look(at, dist, still);
+            }
+        }
+    }
+
     fn bend(&mut self, dt: f32) {
-        let at = self.cursor.filter(|_| !self.over_ui() && !self.scene.reduced);
+        let at = self.cursor.filter(|_| !self.over_ui() && !self.scene.reduced && !self.shell.in_vault());
         if let Some(p) = at {
             if self.lens_on < 0.01 {
                 self.lens = p;
@@ -2182,7 +2209,7 @@ impl State {
 
     fn cycle(&mut self, back: bool) {
         let size = self.renderer.size();
-        let ids: Vec<&String> = self.scene.strands.iter().filter(|s| self.scene.tip_on_screen(s, size)).map(|s| &s.id).filter(|id| self.store.get(id).is_some()).collect();
+        let ids: Vec<&String> = self.scene.strands.iter().filter(|s| self.shell.in_vault() || self.scene.tip_on_screen(s, size)).map(|s| &s.id).filter(|id| self.store.get(id).is_some()).collect();
         if ids.is_empty() {
             return;
         }
@@ -2193,8 +2220,11 @@ impl State {
             (Some(i), false) => (i + 1) % ids.len(),
             (Some(i), true) => (i + ids.len() - 1) % ids.len(),
         };
-        self.selected = Some(ids[next].clone());
-        self.hover = None;
+        let next = ids[next].clone();
+        (self.selected, self.hover) = (Some(next.clone()), None);
+        if self.shell.in_vault() {
+            self.open_strand(next);
+        }
     }
 
     fn open_strand(&mut self, id: String) {
@@ -2246,7 +2276,7 @@ impl State {
             }
             TrayEvent::FrameRate | TrayEvent::StarDensity | TrayEvent::Privacy | TrayEvent::Theme | TrayEvent::Zoom | TrayEvent::Quick => {}
             TrayEvent::Downloaded { ok: false, manual: true } => self.toast(&toast::note(toast::Kind::Asked, "Update failed", "The download did not finish. Try again from the More menu.")),
-            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::BendSpace | TrayEvent::BendStrands | TrayEvent::OpenOnSend | TrayEvent::LinksInPreview | TrayEvent::BlinkingStars | TrayEvent::Console | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::ToolsInMessages | TrayEvent::ExpandSteps | TrayEvent::CostEstimate | TrayEvent::StatusChannel | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::AlertSubagents | TrayEvent::AlertScripted | TrayEvent::AlertPermission | TrayEvent::AlertQuestion | TrayEvent::AlertPlan | TrayEvent::AlertFinished | TrayEvent::AlertFailed | TrayEvent::AlertLimit | TrayEvent::AlertUpdates | TrayEvent::AlertRunning | TrayEvent::QuietHours | TrayEvent::Notifications => {
+            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::BendSpace | TrayEvent::BendStrands | TrayEvent::OpenOnSend | TrayEvent::LinksInPreview | TrayEvent::BlinkingStars | TrayEvent::Layout | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::ToolsInMessages | TrayEvent::ExpandSteps | TrayEvent::CostEstimate | TrayEvent::StatusChannel | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::AlertSubagents | TrayEvent::AlertScripted | TrayEvent::AlertPermission | TrayEvent::AlertQuestion | TrayEvent::AlertPlan | TrayEvent::AlertFinished | TrayEvent::AlertFailed | TrayEvent::AlertLimit | TrayEvent::AlertUpdates | TrayEvent::AlertRunning | TrayEvent::QuietHours | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
@@ -2270,7 +2300,7 @@ impl State {
                     TrayEvent::OpenOnSend => c.open_on_send ^= true,
                     TrayEvent::LinksInPreview => c.links_in_preview ^= true,
                     TrayEvent::BlinkingStars => c.blinking_stars ^= true,
-                    TrayEvent::Console => c.layout = if c.layout == "console" { "orbit" } else { "console" }.into(),
+                    TrayEvent::Layout => c.layout = config::next_layout(&c.layout).into(),
                     TrayEvent::UsageNumbers => c.usage_numbers ^= true,
                     TrayEvent::UsageLetters => c.usage_letters ^= true,
                     TrayEvent::UsageAlerts => c.usage_alerts ^= true,
@@ -2460,7 +2490,8 @@ impl State {
         self.ui.hold_ring();
         let tab = self.ui.spare_tab || self.ui.input.keys.contains(&Key::Named(NamedKey::Tab));
         if self.ui.ring.is_none() && tab && self.shell.wants_keys() {
-            self.ui.ring = self.ui.tab_from(self.shell.focus_key().filter(|k| k == "number-field").as_deref(), self.ui.input.mods.shift_key()).map(|a| a.key.clone());
+            let from = if self.shell.in_vault() && self.shell.sky.typing { Some("sky-search".to_string()) } else { self.shell.focus_key().filter(|k| k == "number-field") };
+            self.ui.ring = self.ui.tab_from(from.as_deref(), self.ui.input.mods.shift_key()).map(|a| a.key.clone());
         }
         let Some(at) = self.ui.ring.clone() else { return };
         let stops = self.ui.tab_stops();
@@ -4808,7 +4839,7 @@ impl State {
         let free = !self.over_ui();
         let now = Instant::now();
         let strip = if self.shell.console() { DRAG_STRIP * self.ui.scale } else { DRAG_STRIP * self.window.scale_factor() as f32 };
-        let caption = free && !self.scripted && self.cursor.is_some_and(|p| p.y < strip && !self.over_nucleus(p) && self.strand_at(p).is_none() && self.shell.label_at(p).is_none());
+        let caption = free && !self.scripted && self.cursor.is_some_and(|p| p.y < strip && !self.over_nucleus(p) && self.strand_at(p).is_none() && self.shell.label_at(p).is_none() && self.shell.sky_star(&self.ui, p).is_none());
         if pressed && !std::mem::take(&mut self.ring_press) {
             (self.ui.ring, self.ui.ring_held) = (None, None);
         }
@@ -4831,12 +4862,14 @@ impl State {
             (i.down, i.pressed, i.double) = (true, true, double);
             self.last_press = now;
             self.dragging = free;
-            self.press_at = self.cursor.filter(|_| free && !self.shell.holds_clicks());
+            self.press_at = self.cursor.filter(|p| free && (!self.shell.holds_clicks() || self.shell.sky_star(&self.ui, *p).is_some()));
             return;
         }
         (i.down, self.dragging) = (false, false);
         if let (Some(a), Some(p)) = (self.press_at.take(), self.cursor) {
             if a.distance(p) >= 5.0 {
+            } else if let Some(i) = self.shell.sky_star(&self.ui, p) {
+                self.shell.sky_open(&mut self.ui, i);
             } else if self.over_nucleus(p) {
                 self.shell.open_prompt(&mut self.ui, "");
             } else if let Some(id) = self.strand_at(p).or_else(|| self.shell.label_at(p)) {
@@ -4849,6 +4882,10 @@ impl State {
     fn wheel(&mut self, steps: f32) {
         if self.over_ui() || self.shell.peeking().is_some() {
             self.ui.input.scroll += steps;
+        } else if let Some(p) = self.cursor.filter(|_| self.shell.in_vault()) {
+            let cam = &mut self.scene.camera;
+            let at = self.shell.sky.hovered().unwrap_or(cam.under(p, self.renderer.size(), None));
+            cam.zoom_at(steps, at);
         } else {
             self.scene.camera.zoom(steps);
         }
@@ -5000,9 +5037,11 @@ impl State {
             }
             return;
         }
+        let vault = self.shell.in_vault();
         let cam = &mut self.scene.camera;
         match key {
             Key::Text(t) if t == "/" => self.shell.open_prompt(&mut self.ui, "/"),
+            Key::Named(NamedKey::Tab) if vault => self.shell.sky.typing = true,
             Key::Named(NamedKey::Tab) => self.shell.focus_bar(),
             Key::Shortcut(c) if c == self.shell.config.key("next_agent") => self.cycle(false),
             Key::Shortcut(c) if c == self.shell.config.key("prev_agent") => self.cycle(true),
@@ -5012,6 +5051,7 @@ impl State {
             }
             Key::Named(NamedKey::Enter) if self.selected.is_none() && self.shell.resume_offer.is_some() => self.act(Some(Action::Interrupted(true))),
             Key::Named(NamedKey::Escape) if self.shell.resume_offer.is_some() => self.act(Some(Action::Interrupted(false))),
+            Key::Named(NamedKey::Enter | NamedKey::Escape) if vault => self.ui.input.keys.push(key),
             Key::Named(NamedKey::Enter) => match self.selected.clone() {
                 Some(id) => self.open_strand(id),
                 None => self.shell.open_prompt(&mut self.ui, ""),
@@ -5020,6 +5060,10 @@ impl State {
             Key::Named(NamedKey::F6) => self.shell.focus_bar(),
             Key::Text(t) if t == "+" || t == "=" => cam.zoom(1.0),
             Key::Text(t) if t == "-" => cam.zoom(-1.0),
+            Key::Text(t) if vault && !t.trim().is_empty() && !t.chars().any(char::is_control) => {
+                self.shell.sky.typing = true;
+                self.ui.input.keys.push(Key::Text(t));
+            }
             Key::Text(t) if !t.trim().is_empty() && !t.chars().any(char::is_control) => self.shell.open_prompt(&mut self.ui, &t),
             Key::Named(NamedKey::ArrowLeft) => cam.orbit(-40.0, 0.0),
             Key::Named(NamedKey::ArrowRight) => cam.orbit(40.0, 0.0),
@@ -5043,12 +5087,14 @@ impl State {
         let typed = self.last_input.elapsed() < INPUT_ACTIVE;
         let busy = !self.calling.is_empty() || !self.script.is_empty() || self.hold > 0 || self.dropping;
         let covered = self.shell.covers_scene();
-        let close = !covered && self.scene.camera.home_ratio() < CLOSE_UP && !self.scene.reduced;
-        let moving = (self.scene.animating() && !covered) || self.ui.counting() || self.ui.breathing || self.ui.unsettled;
+        let vault = self.shell.sky.galaxy.full();
+        let close = !covered && !vault && self.scene.camera.home_ratio() < CLOSE_UP && !self.scene.reduced;
+        let scene = !covered && if vault { !self.scene.camera.settled() } else { self.scene.animating() };
+        let moving = scene || self.shell.sky.animating() || self.ui.counting() || self.ui.breathing || self.ui.unsettled;
         let (cap, pulsing) = (self.shell.config.frame_cap(), self.ui.pulsing());
         let fast = if self.focused && self.scene.strands.len() < CROWD { ANIMATED_FRAME.max(self.display_frame) } else { BACKGROUND_ANIMATED };
         let ambient = if self.focused { AMBIENT_FRAME } else { BACKGROUND_AMBIENT };
-        let still = self.renderer.calm() && !moving && !busy && !close && !self.stale;
+        let still = self.renderer.calm() && !moving && !busy && !close && !self.stale && (pulsing.is_none() || self.shell.flat());
         if self.covered && !busy {
             return (self.last_frame + CALM_FRAME, None);
         }
@@ -5099,16 +5145,21 @@ impl State {
             }
             self.shell.drag_over(&mut self.ui, at);
         }
-        if let Some((id, since)) = self.shell.fly.take().filter(|f| f.1.elapsed() < OPEN_WAIT && !self.shell.covers_scene()) {
+        if let Some((id, since)) = self.shell.fly.take().filter(|f| !self.shell.in_vault() && f.1.elapsed() < OPEN_WAIT && !self.shell.covers_scene()) {
             match self.scene.strands.iter().find(|s| s.id == id).map(|s| s.goal()) {
                 Some(tip) => self.scene.camera.face(tip, self.scene.reduced),
                 None => self.shell.fly = Some((id, since)),
             }
         }
+        self.fly();
         self.bend(dt);
         let ray = self.cursor_ray().filter(|_| self.shell.config.bend_strands);
         if !self.shell.covers_scene() {
-            self.scene.update(dt, ray);
+            if self.shell.sky.galaxy.full() {
+                self.scene.camera.update(dt);
+            } else {
+                self.scene.update(dt, ray);
+            }
         }
         self.update_hover(dt);
         let simulated = Instant::now();
@@ -5126,9 +5177,10 @@ impl State {
         let project = self.scene.camera.projector(size);
         let mut folders: Vec<(Vec2, String)> = Vec::new();
         let (mut seen, mut drawn) = (HashSet::new(), 0);
-        let mut longest: Vec<(f32, Vec3)> = self.scene.strands.iter().filter(|s| s.branch.is_none()).map(|s| (s.length, s.dir)).collect();
+        let strands = if self.shell.sky.galaxy.full() { &[][..] } else { &self.scene.strands[..] };
+        let mut longest: Vec<(f32, Vec3)> = strands.iter().filter(|s| s.branch.is_none()).map(|s| (s.length, s.dir)).collect();
         longest.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-        for s in &self.scene.strands {
+        for s in strands {
             let Some(a) = agent_of(s) else { continue };
             drawn += 1;
             if s.branch.is_none() && seen.insert(a.home.as_os_str()) {
@@ -5144,7 +5196,7 @@ impl State {
             }
             let Some((pos, depth)) = project(s.pts[POINTS - 1]) else { continue };
             let r = 12.0 * scale;
-            if (self.read_aloud || self.scripted) && !self.shell.console() {
+            if (self.read_aloud || self.scripted) && self.shell.config.layout == "orbit" {
                 let named = privacy::agent(a);
                 let title = if a.title.is_empty() { "Untitled agent" } else { &*named };
                 self.ui.describe(format!("strand:{}", a.id), Role::Button, format!("{title}, {}", a.status.label()), ui::Rect::new(pos.x - r, pos.y - r, r * 2.0, r * 2.0));
@@ -5156,10 +5208,11 @@ impl State {
             tips.push(Tip { id: &a.id, pos, depth, fade: s.fade, title: &a.title, mode: self.shell.moded.get(&a.id).map_or("", |m| ui::bar::mode_icon(m)), status: a.status, selected: self.selected.as_ref() == Some(&a.id), sub: s.branch.is_some(), hover: self.hover.as_ref().is_some_and(|h| h.0 == a.id), folder: &a.home });
         }
         let hidden = self.store.agents.len().saturating_sub(drawn) + self.watchers.iter().map(|w| w.waiting).sum::<usize>();
-        if hidden > 0 {
+        if hidden > 0 && !self.shell.in_vault() {
             let (centre, radius) = self.nucleus();
             folders.push((centre + Vec2::Y * (radius + 18.0 * scale), format!("{} hidden", ui::inspect::plural(hidden, "agent"))));
         }
+        self.shell.sky.lens = self.scene.camera.view_proj(size.x / size.y);
         let drivers = &self.drivers;
         let view = View {
             store: &self.store,
@@ -5216,7 +5269,7 @@ impl State {
         });
         // strands are described only while a screen reader listens: two strings each, every frame
         self.read_aloud = read;
-        if self.ime != self.shell.prompt_open() {
+        if self.ime != (self.shell.prompt_open() || self.shell.sky.typing) {
             self.ime = !self.ime;
             self.window.set_ime_allowed(self.ime);
         }
@@ -5227,7 +5280,7 @@ impl State {
         self.ime_at = caret;
         let built = Instant::now();
         (self.scene.blink, self.scene.shown_stars) = (self.shell.config.blinking_stars, self.shell.config.stars());
-        let waited = self.renderer.render(&self.scene, &mut self.ui, scale, (self.lens, if self.shell.config.bend_space { self.lens_on } else { 0.0 }), !self.shell.zoomed(), self.shell.flat());
+        let waited = self.renderer.render(&self.scene, &self.shell.sky.galaxy, &mut self.ui, scale, (self.lens, if self.shell.config.bend_space { self.lens_on } else { 0.0 }), !self.shell.zoomed(), self.shell.flat());
         self.ui.end();
         if !report {
             return;
@@ -5402,6 +5455,8 @@ impl ApplicationHandler<UserEvent> for App {
             cursor: None,
             lens: Vec2::ZERO,
             lens_on: 0.0,
+            vaulted: false,
+            stand: None,
             text_scale: 1.0,
             framed: false,
             dragging: false,
@@ -5592,6 +5647,7 @@ impl ApplicationHandler<UserEvent> for App {
                     if s.cli_at.is_none_or(|t| t.elapsed() > Duration::from_secs(600)) {
                         s.refresh_cli();
                     }
+                    s.shell.sky.stale = true;
                     s.apply_settings();
                     s.shell.stale_accounts();
                     s.settle_logins();
