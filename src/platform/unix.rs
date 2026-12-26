@@ -228,6 +228,8 @@ fn received(text: String) {
 
 pub fn round_corners(_: &Window) {}
 
+pub fn ignore_new_taskbars(_: &Window) {}
+
 pub fn frame_color(_: &Window, _: bool) {}
 
 pub fn foreground() -> usize {

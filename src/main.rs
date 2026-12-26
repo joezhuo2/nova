@@ -5312,6 +5312,7 @@ impl ApplicationHandler<UserEvent> for App {
         let window = Arc::new(el.create_window(attrs).expect("create window"));
         let access = accesskit_winit::Adapter::with_event_loop_proxy(el, &window, self.proxy.clone());
         platform::round_corners(platform::hwnd(&window));
+        platform::ignore_new_taskbars(platform::hwnd(&window));
         let scene = Scene::new(self.args.strands, self.args.working);
         let renderer = pollster::block_on(Renderer::new(window.clone(), &scene));
         let mut ui = Ui::new();

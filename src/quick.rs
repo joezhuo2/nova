@@ -146,6 +146,7 @@ impl State {
                 };
                 let Ok(window) = el.create_window(attrs).map(Arc::new) else { return };
                 platform::round_corners(platform::hwnd(&window));
+                platform::ignore_new_taskbars(platform::hwnd(&window));
                 window.set_ime_allowed(true);
                 let Some(popup) = self.renderer.popup(window.clone()) else { return };
                 let mut ui = Ui::bare();
