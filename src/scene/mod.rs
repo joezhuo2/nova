@@ -1,5 +1,6 @@
 pub mod camera;
 pub mod fake;
+pub mod galaxy;
 pub mod live;
 pub mod render;
 pub mod strand;
@@ -76,9 +77,13 @@ impl Scene {
     }
 
     pub fn update(&mut self, dt: f32, cursor_ray: Option<(Vec3, Vec3)>) {
+        self.camera.update(dt);
+        self.update_strands(dt, cursor_ray);
+    }
+
+    pub fn update_strands(&mut self, dt: f32, cursor_ray: Option<(Vec3, Vec3)>) {
         let drift = if self.reduced { 0.0 } else { dt };
         self.time += drift;
-        self.camera.update(dt);
         let working = self.strands.iter().filter(|s| s.working).count().min(12) as f32;
         self.breath += drift * (0.6 + 0.15 * working);
         self.flare *= (-3.0 * dt).exp();

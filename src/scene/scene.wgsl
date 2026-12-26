@@ -5,6 +5,17 @@ struct Globals {
     viewport: vec4<f32>, // width px, height px, scale factor, time
     cursor: vec4<f32>,   // lens x px, y px, strength 0..1, pieces drawn between two strand points
     misc: vec4<f32>,     // nucleus breath, flare, 5h usage, filaments per strand
+    fade: vec4<f32>,
+};
+
+struct Dot {
+    pos: vec4<f32>,
+    light: vec4<f32>,
+};
+
+struct Link {
+    a: vec4<f32>,
+    b: vec4<f32>,
 };
 
 struct Strand {
@@ -19,6 +30,8 @@ struct Strand {
 @group(0) @binding(1) var<storage, read> stars: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read> points: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read> strands: array<Strand>;
+@group(0) @binding(4) var<storage, read> dots: array<Dot>;
+@group(0) @binding(5) var<storage, read> links: array<Link>;
 
 const PTS: u32 = 48u;
 const OFFSCREEN = vec4<f32>(2.0, 2.0, 2.0, 1.0);
@@ -108,7 +121,98 @@ fn fs_nucleus(i: NucleusOut) -> @location(0) vec4<f32> {
     let body = exp(-pow(r / 0.16, 2.0)) * 2.2;
     let halo = exp(-r / 0.12) * 0.6 * breath * (1.0 - smoothstep(0.7, 1.0, r));
     let col = (vec3<f32>(1.0, 0.93, 0.82) * hot + orange * (body + halo)) * (1.0 + 0.8 * flare);
-    return vec4<f32>(col, 1.0);
+    return vec4<f32>(col * g.fade.x, 1.0);
+}
+
+struct NoteOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) col: vec3<f32>,
+};
+
+const NOTE_QUAD: f32 = 5.0;
+
+@vertex
+fn vs_note(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> NoteOut {
+    let d = dots[ii];
+    var o: NoteOut;
+    var clip = g.view_proj * vec4<f32>(d.pos.xyz, 1.0);
+    if (clip.w <= 0.15 || d.light.w <= 0.002) {
+        o.pos = OFFSCREEN;
+        return o;
+    }
+    let scale = g.viewport.z;
+    let real = d.pos.w * 1.2071 * g.viewport.y / clip.w;
+    let px = clamp(real, 1.15 * scale, 13.0 * scale);
+    let c = quad_corner(vi);
+    clip = vec4<f32>(clip.xy + px_to_ndc(c * px * NOTE_QUAD) * clip.w, clip.zw);
+    o.pos = clip;
+    o.uv = c;
+    let far = mix(0.4, 1.0, clamp(real / (1.15 * scale), 0.0, 1.0));
+    let near = smoothstep(0.15, 1.2, clip.w);
+    o.col = d.light.rgb * d.light.w * far * near * g.fade.y;
+    return o;
+}
+
+@fragment
+fn fs_note(i: NoteOut) -> @location(0) vec4<f32> {
+    let r = length(i.uv) * NOTE_QUAD;
+    let core = exp(-r * r * 1.1);
+    let halo = exp(-r * 1.15) * 0.16 * (1.0 - smoothstep(3.6, NOTE_QUAD, r));
+    let heart = exp(-r * r * 3.2) * dot(i.col, vec3<f32>(0.4));
+    return vec4<f32>(i.col * (core * 1.5 + halo) + vec3<f32>(heart), 1.0);
+}
+
+struct LinkOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) across: f32,
+    @location(1) along: f32,
+    @location(2) glow: f32,
+};
+
+@vertex
+fn vs_link(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> LinkOut {
+    let l = links[ii];
+    var o: LinkOut;
+    let near = 0.2;
+    var a = g.view_proj * vec4<f32>(l.a.xyz, 1.0);
+    var b = g.view_proj * vec4<f32>(l.b.xyz, 1.0);
+    if ((a.w < near && b.w < near) || l.a.w <= 0.002) {
+        o.pos = OFFSCREEN;
+        return o;
+    }
+    var ta = 0.0;
+    var tb = 1.0;
+    if (a.w < near) {
+        ta = (near - a.w) / (b.w - a.w);
+    }
+    if (b.w < near) {
+        tb = (near - a.w) / (b.w - a.w);
+    }
+    let a0 = mix(a, b, ta);
+    let b0 = mix(a, b, tb);
+    let c = quad_corner(vi);
+    let d = to_px(b0) - to_px(a0);
+    let n = vec2<f32>(-d.y, d.x) / max(length(d), 0.001);
+    let end = c.x > 0.0;
+    var clip = a0;
+    if (end) {
+        clip = b0;
+    }
+    let half = (l.b.w * 0.5 + 0.8) * g.viewport.z;
+    clip = vec4<f32>(clip.xy + px_to_ndc(n * c.y * half) * clip.w, clip.zw);
+    o.pos = clip;
+    o.across = c.y * half;
+    o.along = select(ta, tb, end);
+    o.glow = l.a.w * g.fade.y;
+    return o;
+}
+
+@fragment
+fn fs_link(i: LinkOut) -> @location(0) vec4<f32> {
+    let edge = 1.0 - smoothstep(0.3, 1.0, abs(i.across) / max(g.viewport.z * 1.3, 0.5));
+    let ends = smoothstep(0.0, 0.18, i.along) * (1.0 - smoothstep(0.82, 1.0, i.along));
+    return vec4<f32>(vec3<f32>(0.36, 0.45, 0.8) * i.glow * edge * (0.35 + 0.65 * ends), 1.0);
 }
 
 struct StrandOut {
@@ -192,5 +296,5 @@ fn vs_strand(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
 @fragment
 fn fs_strand(i: StrandOut) -> @location(0) vec4<f32> {
     let a = 1.0 - smoothstep(0.3, 1.0, abs(i.across));
-    return vec4<f32>(i.col * a, 1.0);
+    return vec4<f32>(i.col * a * g.fade.x, 1.0);
 }
