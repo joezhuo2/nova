@@ -210,7 +210,7 @@ const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
-const TOGGLES: [(&str, TrayEvent); 40] = [
+const TOGGLES: [(&str, TrayEvent); 41] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -238,6 +238,7 @@ const TOGGLES: [(&str, TrayEvent); 40] = [
     ("Usage numbers on the bar", TrayEvent::UsageNumbers),
     ("Provider letters on the bar", TrayEvent::UsageLetters),
     ("Privacy mode", TrayEvent::Privacy),
+    (CHANNEL_ROW[0], TrayEvent::StatusChannel),
     ("Auto update", TrayEvent::AutoUpdate),
     ("Install updates automatically", TrayEvent::InstallUpdates),
     ("Launch at login", TrayEvent::Login),
@@ -254,7 +255,7 @@ const TOGGLES: [(&str, TrayEvent); 40] = [
 ];
 // no Launch at login: it starts Nova in the tray, which only Windows has
 #[cfg(unix)]
-const TOGGLES: [(&str, TrayEvent); 35] = [
+const TOGGLES: [(&str, TrayEvent); 36] = [
     ("Reduce motion", TrayEvent::ReduceMotion),
     ("Frame rate", TrayEvent::FrameRate),
     ("Notifications", TrayEvent::Notifications),
@@ -280,6 +281,7 @@ const TOGGLES: [(&str, TrayEvent); 35] = [
     ("Usage numbers on the bar", TrayEvent::UsageNumbers),
     ("Provider letters on the bar", TrayEvent::UsageLetters),
     ("Privacy mode", TrayEvent::Privacy),
+    (CHANNEL_ROW[0], TrayEvent::StatusChannel),
     ("Auto update", TrayEvent::AutoUpdate),
     ("Vim keys in the message box", TrayEvent::VimKeys),
     ("Tool calls in the Messages tab", TrayEvent::ToolsInMessages),
@@ -311,7 +313,7 @@ const LAUNCH: [(&str, &str); 20] = [
     ("Claude Artifacts", "Claude can publish pages to claude.ai, private to you, and asks first. The tools add about 13K tokens to each chat and need a paid Claude plan. Applies to new and resumed Claude chats"),
     ("Computer use", "New chats get tools to see your main screen and to click, type, press keys and scroll in your apps, and ask before each kind of action. Press Esc twice anywhere to stop them. Rules such as Computer(app:chrome) set what they may touch. Off stops every chat at once. Windows only"),
     ("Plan timeline", "New Claude chats write a plan for any task of more than two steps and keep it current, and the chat shows it as a row of dots above its stats. Off leaves it to the agent; one that keeps a todo list on its own still shows it"),
-    ("Time estimates", "The agent now and then says how much working time it still needs, and the chat shows it after the time of its last message, like ~25m left. A chat that started others adds what they still need. Applies to new and resumed chats"),
+    ("Time estimates", "The agent now and then says how much working time it still needs, and the chat shows it when you rest the cursor on the time of its last message. A chat that started others adds what they still need. Applies to new and resumed chats"),
 ];
 const AUTO_ULTRA_ROW: [&str; 2] = ["Auto ultracode", "A new chat whose task looks large, such as an audit, a migration or a prompt of many pages, starts in ultracode, and a notice says so. Only when no other mode is on"];
 const NUMBERS: [[&str; 2]; 11] = [
@@ -395,6 +397,7 @@ pub(super) const CARD_GLASS: f32 = 10.0;
 const WIDE_CARD: [f32; 2] = [760.0, 452.0];
 pub(super) const RAIL_W: f32 = 164.0;
 const PR_SWITCHES: [(&str, &str); 3] = [("Auto-fix CI", "auto_fix"), ("Auto-merge when green", "auto_merge"), ("Auto-send review comments", "auto_comments")];
+const CHANNEL_ROW: [&str; 2] = ["Let other local apps show and answer chats", "A program signed in as you, such as Luma's taskbar, can list the chats Nova runs with their folder, status, usage limits and open question, answer it and open a chat. Nothing leaves this computer. Off ends every connection"];
 const MERGE_ROW: usize = 8;
 const COMPACT_ROW: usize = 15;
 const STEP_ROW: [&str; 2] = ["Current step line shows", "The line above a collapsed chat's stats"];
@@ -834,7 +837,7 @@ pub struct Shell {
     pub card: Option<Rect>,
     tip_card: Option<(String, Vec2, f32)>,
     pub resize: Vec2,
-    pressed: Option<(String, bool, f32)>,
+    pub pressed: Option<(String, bool, f32)>,
     always: bool,
     ran: Arc<Mutex<Vec<Result<String, String>>>>,
     ran_at: f32,
@@ -1381,7 +1384,7 @@ struct DiffMenu {
     menu: Menu,
 }
 
-fn elicit(p: &Permission, a: &Asked) -> Result<Value, String> {
+pub(crate) fn elicit(p: &Permission, a: &Asked) -> Result<Value, String> {
     let answer = ask::elicited(p, a)?;
     if let Some(url) = p.input["url"].as_str().filter(|u| answer["action"] == "accept" && (u.starts_with("https://") || u.starts_with("http://"))) {
         crate::platform::browse(url);
@@ -8151,7 +8154,7 @@ impl Shell {
                 let at = title.x + ui.measure(&shown, big, Font::Title) + ui.px(S16);
                 let room = Rect { x: at, w: (title.x + title.w - at).max(0.0), ..row };
                 let cost = self.cost(v.store, a);
-                let (_, [ring, changes]) = inspect::stats(ui, a, &touched, room, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)], v.store.left(&a.id), cost, 0.0);
+                let (_, [ring, changes]) = inspect::stats(ui, a, &touched, room, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)], v.store.left(&a.id), cost);
                 p.ring = ring;
                 action = self.context_ring(ui, a, ring).or(action);
                 self.changed_files(ui, a, &touched, changes);
@@ -8661,7 +8664,7 @@ impl Shell {
                 0.0
             } else {
                 let cost = self.cost(v.store, a);
-                let (w, [ring, changes]) = inspect::stats(ui, a, &touched, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)], v.store.left(&a.id), cost, if line.is_some() { ui.px(78.0) } else { 0.0 });
+                let (w, [ring, changes]) = inspect::stats(ui, a, &touched, row, v.now, repo.as_ref().and_then(|r| r.pr.as_ref()).filter(|p| p.open).and_then(|p| p.ci), [self.context_open(&a.id), self.files_open(&a.id)], v.store.left(&a.id), cost);
                 action = self.context_ring(ui, a, ring).or(action);
                 self.changed_files(ui, a, &touched, changes);
                 w + ui.px(S16)
@@ -9650,6 +9653,7 @@ impl Shell {
             TrayEvent::ToolsInMessages => c.tools_in_messages,
             TrayEvent::ExpandSteps => c.expand_steps,
             TrayEvent::CostEstimate => c.cost_estimate,
+            TrayEvent::StatusChannel => c.status_channel,
             TrayEvent::KeepAwake => c.keep_awake,
             TrayEvent::QuietFullscreen => c.quiet_fullscreen,
             TrayEvent::AlertSubagents => c.alert_subagents,
@@ -10494,6 +10498,9 @@ impl Shell {
                 }
                 if muted {
                     ui.hint(shown, "Notifications are off, so this one does not show either");
+                }
+                if event == TrayEvent::StatusChannel {
+                    ui.hint(shown, CHANNEL_ROW[1]);
                 }
                 ui.describe(item_key(i, color_rows.len()), Role::CheckBox, name, shown);
                 ui.access[node].value = Some(if on { "on" } else { "off" }.into());

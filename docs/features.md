@@ -68,7 +68,7 @@ When an agent keeps a todo list (Claude's `TodoWrite`, or `TaskCreate` and `Task
 
 ### Time estimates
 
-**Time estimates** in Settings > Behaviour, off by default, lets an agent say how much working time it still needs for everything you asked. The chat shows it on its stats row, right after the time of the last message, like `~25m left`; rest the cursor on it to see when it was last updated.
+**Time estimates** in Settings > Behaviour, off by default, lets an agent say how much working time it still needs for everything you asked. Rest the cursor on the time of the last message in the chat's stats row to see it, when it was last updated, and the total time the agent has spent on the chat. The time spent shows with the switch off too.
 
 - Nova gives the chat a `time_left` tool and adds a line to its prompt that asks for an estimate at the start of a longer task and when the picture changes. A quick answer gets none, and the tool never asks for permission unless one of your permission rules says so.
 - The number is the agent's own working time, with the subagents it runs itself. A chat that started other chats shows one total: its own estimate plus the latest one of each of those chats that still works.
@@ -1247,6 +1247,19 @@ rows stay, and so does the thinking orb.
       **Always** for those.
     - Nova cannot see screen shares on macOS and Linux, so there the choices are
       **Always** and **Off** (the default).
+  - **Let other local apps show and answer chats** (off by default) lets a
+    program signed in as you, such as Luma's taskbar, connect to Nova on this
+    computer.
+    - It sees the chats Nova runs, newest 100: title, project folder name,
+      provider, model, status, and the open permission request or question. It
+      also sees the usage limits of each login. Chats running in your own
+      terminals are left out, and so are messages and files.
+    - It can allow or deny a request, answer a question and open a chat in Nova.
+      A request that was already handled is refused, never applied to a newer one.
+    - While privacy mode hides, it gets the same stand-ins that Nova shows.
+    - Off ends every connection at once. Each time you turn it on, programs need
+      the new key Nova writes to `status-channel.json` in its settings folder.
+    - Only one window shares its chats: the first one with the switch on.
   - **Auto update** and **Launch at login**, which starts Nova in the tray when
     you sign in to Windows.
   - **Vim keys in the message box**: `Esc` leaves insert mode, and normal
@@ -1266,7 +1279,8 @@ rows stay, and so does the thinking orb.
     thoughts, 5 tool calls", in every chat at once. A row you open or close
     yourself stays that way until Nova closes. Requests that wait for you are never folded.
   - **Cost estimate** (Behaviour, off by default) shows what a Claude or Codex
-    chat would cost at API prices, like ~$0.42, after its token count. It counts
+    chat would cost at API prices, like ~$0.42, when you rest the cursor on its
+    token count. It counts
     input, output, cache reads and cache writes by model, subagents included,
     from the whole transcript, so a resumed chat keeps its total. It is not what
     a subscription is charged. A chat that used a model without a known price

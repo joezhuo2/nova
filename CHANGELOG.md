@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.3] - 2026-12-25
+
+- **Other apps on this computer can show and answer your chats**, such as Luma's taskbar: which chats run, which one waits, how much of each plan is used, and Allow, Deny or an answer without opening Nova. Off by default, in **Settings > General > Let other local apps show and answer chats** (#432).
+- **Text no longer shifts while a number counts** to a value of the same length, such as the line under a chat: digits after a sign like `+` or `$` now all have one width.
+- **A shorter line under each chat.** The cost estimate shows when you rest the cursor on the tokens, and the time left on the time of the last message, together with the total time spent (#430).
+- **Nova no longer waits for Windows Explorer when a taskbar starts.** A restart of Explorer or of Luma's taskbar could leave the window not responding while Explorer was busy.
+
 ## [0.7.2] - 2026-12-25
 
 - **Much less CPU while an agent works.** The shimmer and the moving dots are redrawn on their own, at the same frame rate, instead of laying out every open chat 60 times a second, or 240 after a key or mouse move.

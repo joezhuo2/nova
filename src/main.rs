@@ -5,6 +5,7 @@ mod agents;
 mod apps;
 mod artifacts;
 mod calls;
+mod channel;
 mod computer;
 mod config;
 mod context;
@@ -460,6 +461,8 @@ struct State {
     ring_back: Option<String>,
     ring_press: bool,
     calls: Option<calls::Server>,
+    channel: Option<channel::Channel>,
+    may_share: bool,
     joining: Option<Join>,
     reports: Vec<calls::Report>,
     team: (Sender<team::News>, Receiver<team::News>),
@@ -1354,6 +1357,7 @@ impl State {
             self.open_chat(chat, since, note);
         }
         self.alert();
+        self.share();
     }
 
     fn servers_answered(&mut self) {
@@ -2242,7 +2246,7 @@ impl State {
             }
             TrayEvent::FrameRate | TrayEvent::StarDensity | TrayEvent::Privacy | TrayEvent::Theme | TrayEvent::Zoom | TrayEvent::Quick => {}
             TrayEvent::Downloaded { ok: false, manual: true } => self.toast(&toast::note(toast::Kind::Asked, "Update failed", "The download did not finish. Try again from the More menu.")),
-            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::BendSpace | TrayEvent::BendStrands | TrayEvent::OpenOnSend | TrayEvent::LinksInPreview | TrayEvent::BlinkingStars | TrayEvent::Console | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::ToolsInMessages | TrayEvent::ExpandSteps | TrayEvent::CostEstimate | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::AlertSubagents | TrayEvent::AlertScripted | TrayEvent::AlertPermission | TrayEvent::AlertQuestion | TrayEvent::AlertPlan | TrayEvent::AlertFinished | TrayEvent::AlertFailed | TrayEvent::AlertLimit | TrayEvent::AlertUpdates | TrayEvent::AlertRunning | TrayEvent::QuietHours | TrayEvent::Notifications => {
+            TrayEvent::ReduceMotion | TrayEvent::AlertSound | TrayEvent::AutoUpdate | TrayEvent::InstallUpdates | TrayEvent::HoverTips | TrayEvent::EmptyHint | TrayEvent::CursorTrail | TrayEvent::BendSpace | TrayEvent::BendStrands | TrayEvent::OpenOnSend | TrayEvent::LinksInPreview | TrayEvent::BlinkingStars | TrayEvent::Console | TrayEvent::UsageNumbers | TrayEvent::UsageLetters | TrayEvent::UsageAlerts | TrayEvent::VimKeys | TrayEvent::ToolsInMessages | TrayEvent::ExpandSteps | TrayEvent::CostEstimate | TrayEvent::StatusChannel | TrayEvent::KeepAwake | TrayEvent::QuietFullscreen | TrayEvent::AlertSubagents | TrayEvent::AlertScripted | TrayEvent::AlertPermission | TrayEvent::AlertQuestion | TrayEvent::AlertPlan | TrayEvent::AlertFinished | TrayEvent::AlertFailed | TrayEvent::AlertLimit | TrayEvent::AlertUpdates | TrayEvent::AlertRunning | TrayEvent::QuietHours | TrayEvent::Notifications => {
                 let c = &mut self.shell.config;
                 match e {
                     TrayEvent::ReduceMotion => c.reduced_motion = Some(!self.ui.reduced),
@@ -2253,6 +2257,7 @@ impl State {
                     TrayEvent::ToolsInMessages => c.tools_in_messages ^= true,
                     TrayEvent::ExpandSteps => c.expand_steps ^= true,
                     TrayEvent::CostEstimate => c.cost_estimate ^= true,
+                    TrayEvent::StatusChannel => c.status_channel ^= true,
                     TrayEvent::KeepAwake => c.keep_awake ^= true,
                     TrayEvent::QuietFullscreen => c.quiet_fullscreen ^= true,
                     TrayEvent::AlertSubagents => c.alert_subagents ^= true,
@@ -2317,7 +2322,7 @@ impl State {
         let chat = self.shell.showing().map(|id| root_of(&self.store, id).to_string());
         match update::run_installer(&update::installer_args(relaunch, self.hidden, chat.as_deref())) {
             Ok(()) => {
-                self.tray = None;
+                (self.tray, self.channel) = (None, None);
                 self.shell.save_drafts(&self.ui);
                 if self.tracked {
                     crash::end(relaunch);
@@ -2531,6 +2536,45 @@ impl State {
             }
             None => {}
         }
+    }
+
+    fn share(&mut self) {
+        let on = self.shell.config.status_channel && self.may_share;
+        if on != self.channel.is_some() {
+            self.channel = None;
+        }
+        if on && self.channel.is_none() {
+            let proxy = Mutex::new(self.proxy.clone());
+            let dir = config::dir().ok_or_else(|| std::io::Error::other("there is no settings folder"));
+            match dir.and_then(|d| channel::Channel::start(&d, move || _ = proxy.lock().map(|p| p.send_event(UserEvent::Lines)))) {
+                Ok(c) => self.channel = Some(c),
+                Err(e) => {
+                    self.shell.config.status_channel = false;
+                    self.shell.config.save();
+                    (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("Other apps cannot connect: {e}")));
+                }
+            }
+        }
+        for act in self.channel.as_ref().map_or(Vec::new(), channel::Channel::asked) {
+            act.answer(self.shared(&act));
+        }
+        if let Some(c) = &mut self.channel {
+            c.publish(&self.store);
+        }
+    }
+
+    fn shared(&mut self, act: &channel::Act) -> channel::Said {
+        let a = channel::asker(&self.store, act)?;
+        if act.opens() {
+            self.show();
+            self.open_chat(act.chat.clone(), Instant::now(), None);
+            return Ok(());
+        }
+        let (id, response) = (a.id.clone(), channel::response(a, act)?);
+        self.shell.pressed.take_if(|p| p.0 == id);
+        self.respond(&id, response);
+        self.window.request_redraw();
+        if channel::asker(&self.store, act).is_ok() { Err(channel::FAILED) } else { Ok(()) }
     }
 
     fn close_ask(&mut self, id: &str) {
@@ -5137,7 +5181,11 @@ impl State {
         self.shell.previews.place(&self.ui, false);
         self.shell.apps.place(&self.ui, &self.shell.previews);
         self.ask_pages();
+        let acted = action.is_some();
         self.act(action);
+        if acted {
+            self.share();
+        }
         if let Some(folder) = self.shell.want.take() {
             match self.shell.repos.demo.is_some() {
                 true => self.learn_commands(folder, agents::demo::commands()),
@@ -5264,6 +5312,7 @@ impl ApplicationHandler<UserEvent> for App {
         let window = Arc::new(el.create_window(attrs).expect("create window"));
         let access = accesskit_winit::Adapter::with_event_loop_proxy(el, &window, self.proxy.clone());
         platform::round_corners(platform::hwnd(&window));
+        platform::ignore_new_taskbars(platform::hwnd(&window));
         let scene = Scene::new(self.args.strands, self.args.working);
         let renderer = pollster::block_on(Renderer::new(window.clone(), &scene));
         let mut ui = Ui::new();
@@ -5387,6 +5436,8 @@ impl ApplicationHandler<UserEvent> for App {
             ring_back: None,
             ring_press: false,
             calls: None,
+            channel: None,
+            may_share: Args::plain() || !config::dir().is_some_and(|d| d.join(channel::FILE).exists()),
             joining: None,
             reports: Vec::new(),
             team: channel(),
@@ -5497,6 +5548,7 @@ impl ApplicationHandler<UserEvent> for App {
                 s.window.request_redraw();
             }
         }
+        s.share();
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {

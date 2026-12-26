@@ -136,6 +136,14 @@ pub fn attach_console() {}
 
 pub fn trim_heap() {}
 
+pub fn private_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::os::unix::fs::OpenOptionsExt::mode(std::fs::OpenOptions::new().write(true).create_new(true), 0o600).open(path)
+}
+
+pub fn end_socket(s: &std::net::TcpStream) {
+    _ = s.shutdown(std::net::Shutdown::Both);
+}
+
 pub fn trim_working_set() {}
 
 pub fn reduced_motion() -> bool {
@@ -219,6 +227,8 @@ fn received(text: String) {
 }
 
 pub fn round_corners(_: &Window) {}
+
+pub fn ignore_new_taskbars(_: &Window) {}
 
 pub fn frame_color(_: &Window, _: bool) {}
 

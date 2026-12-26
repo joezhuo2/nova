@@ -45,6 +45,7 @@ pub enum TrayEvent {
     Zoom,
     StarDensity,
     Privacy,
+    StatusChannel,
     UsageNumbers,
     UsageLetters,
     UsageAlerts,

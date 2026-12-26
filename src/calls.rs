@@ -67,7 +67,7 @@ pub struct Server {
     stop: Arc<AtomicBool>,
 }
 
-fn random() -> String {
+pub(crate) fn random() -> String {
     format!("{}{}", crate::agents::driver::uuid(), crate::agents::driver::uuid()).replace('-', "")
 }
 

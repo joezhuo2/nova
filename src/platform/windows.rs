@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Shell::{
     FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW, ShellExecuteW,
     NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION,
-    NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, DefSubclassProc, SetWindowSubclass, Shell_NotifyIconW,
     QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -167,6 +167,36 @@ pub fn trim_heap() {
         HeapSetInformation(std::ptr::null_mut(), OPTIMIZE_RESOURCES, info.as_ptr(), size_of_val(&info));
         HeapCompact(GetProcessHeap(), 0);
     }
+}
+
+pub fn private_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::{Foundation::GENERIC_WRITE, Security::*, Storage::FileSystem::{FILE_ALL_ACCESS, WRITE_DAC}, System::Threading::OpenProcessToken};
+    let f = std::fs::OpenOptions::new().write(true).create_new(true).access_mode(GENERIC_WRITE | WRITE_DAC).share_mode(0).open(path)?;
+    let ok = |done: i32| if done == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) };
+    let (mut token, mut user, mut acl, mut size) = (null_mut(), [0u64; 16], [0u64; 16], 0);
+    let (bytes, list) = (size_of_val(&user) as u32, acl.as_mut_ptr().cast::<ACL>());
+    unsafe {
+        let mut rules: SECURITY_DESCRIPTOR = std::mem::zeroed();
+        let rules = (&raw mut rules).cast();
+        ok(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token))?;
+        let me = ok(GetTokenInformation(token, TokenUser, user.as_mut_ptr().cast(), bytes, &mut size));
+        windows_sys::Win32::Foundation::CloseHandle(token);
+        me?;
+        ok(InitializeAcl(list, bytes, ACL_REVISION))?;
+        ok(AddAccessAllowedAce(list, ACL_REVISION, FILE_ALL_ACCESS, (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid))?;
+        ok(InitializeSecurityDescriptor(rules, 1))?;
+        ok(SetSecurityDescriptorDacl(rules, 1, list, 0))?;
+        ok(SetSecurityDescriptorControl(rules, SE_DACL_PROTECTED, SE_DACL_PROTECTED))?;
+        ok(SetKernelObjectSecurity(f.as_raw_handle(), DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, rules))?;
+    }
+    Ok(f)
+}
+
+pub fn end_socket(s: &std::net::TcpStream) {
+    use std::os::windows::io::AsRawSocket;
+    _ = s.shutdown(std::net::Shutdown::Both);
+    unsafe { windows_sys::Win32::System::IO::CancelIoEx(s.as_raw_socket() as _, std::ptr::null()) };
 }
 
 pub fn trim_working_set() {
@@ -415,7 +445,13 @@ fn data(hwnd: HWND) -> NOTIFYICONDATAW {
     d
 }
 
+/// Shell calls wait for Explorer, which can be busy for seconds while a taskbar starts, so they never run on the window's thread.
 fn add(hwnd: HWND) {
+    let hwnd = hwnd as isize;
+    std::thread::spawn(move || add_now(hwnd as HWND));
+}
+
+fn add_now(hwnd: HWND) {
     let mut d = data(hwnd);
     d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     d.uCallbackMessage = CALLBACK;
@@ -477,10 +513,23 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         }
         WM_HOTKEY if w == QUICK_HOTKEY as usize => send(TrayEvent::Quick),
         WM_HOTKEY => send(TrayEvent::Toggle),
-        m if TASKBAR_CREATED.get() == Some(&m) => add(hwnd),
+        m if m == taskbar_created() => add(hwnd),
         _ => return unsafe { DefWindowProcW(hwnd, msg, w, l) },
     }
     0
+}
+
+fn taskbar_created() -> u32 {
+    *TASKBAR_CREATED.get_or_init(|| unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) })
+}
+
+unsafe extern "system" fn without_taskbar_news(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    if msg == taskbar_created() { 0 } else { unsafe { DefSubclassProc(hwnd, msg, w, l) } }
+}
+
+/// winit answers a new taskbar with a call into Explorer on the window's thread, which freezes the window while Explorer is busy.
+pub fn ignore_new_taskbars(hwnd: HWND) {
+    unsafe { SetWindowSubclass(hwnd, Some(without_taskbar_news), 1, 0) };
 }
 
 pub struct Tray {
@@ -495,7 +544,6 @@ impl Tray {
         }
         let class = wide(TRAY_CLASS);
         unsafe {
-            TASKBAR_CREATED.get_or_init(|| RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
             menus_follow_system_theme();
             let instance = GetModuleHandleW(null());
             let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: instance, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
@@ -569,6 +617,30 @@ mod tests {
         let ico = include_bytes!("../../assets/nova.ico");
         let sizes: Vec<u8> = (0..ico[4] as usize).map(|i| ico[6 + i * 16]).collect();
         assert!([16, 20, 24, 32, 40, 48, 64, 0].iter().all(|s| sizes.contains(s)), "0 is 256 px");
+    }
+
+    #[test]
+    fn a_new_taskbar_never_reaches_the_window_library() {
+        use super::*;
+        static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        unsafe extern "system" fn count(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            if msg == taskbar_created() || msg == WM_COPYDATA {
+                SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, w, l) }
+        }
+        let class = wide("NovaNewTaskbarTest");
+        unsafe {
+            let wc = WNDCLASSW { lpfnWndProc: Some(count), hInstance: GetModuleHandleW(null()), lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
+            RegisterClassW(&wc);
+            let hwnd = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_OVERLAPPED, 0, 0, 0, 0, null_mut(), null_mut(), wc.hInstance, null());
+            ignore_new_taskbars(hwnd);
+            for msg in [taskbar_created(), WM_COPYDATA] {
+                windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(hwnd, msg, 0, 0);
+            }
+            DestroyWindow(hwnd);
+        }
+        assert_eq!(SEEN.load(std::sync::atomic::Ordering::Relaxed), 1, "only the other message gets through");
     }
 
     #[test]

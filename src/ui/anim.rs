@@ -205,6 +205,15 @@ pub fn bezier([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
     curve(y1, y2, s)
 }
 
+pub(super) fn held(from: &str, now: String, end: &str) -> (String, String) {
+    let long = |t: &str| t.chars().count();
+    if long(from) == long(end) {
+        return (if long(&now) > long(end) { end.to_string() } else { now }, end.to_string());
+    }
+    let room = [from, end, &now].into_iter().max_by_key(|t| long(t)).unwrap_or_default().to_string();
+    (now, room)
+}
+
 fn folded(t: &mut (f32, bool), open: bool, step: f32) -> f32 {
     t.1 = true;
     let left = if open { 1.0 - t.0 } else { t.0 };
@@ -259,8 +268,8 @@ impl Ui {
             return (text.clone(), text);
         }
         let end = say(to);
+        let (text, room) = held(&say(from), text, &end);
         self.settles(&text, &end);
-        let room = [say(from), end, text.clone()].into_iter().max_by_key(|t| t.chars().count()).unwrap_or_default();
         (text, room)
     }
 
@@ -734,6 +743,28 @@ mod tests {
         }
         ui.end();
         assert_eq!(ui.access[0].label, "Changed, 12 files, 109 files");
+    }
+
+    #[test]
+    fn a_count_that_keeps_its_length_keeps_its_width() {
+        use super::super::Font;
+        let widths = |from: f64, to: f64, say: &dyn Fn(f64) -> String| {
+            let mut ui = Ui::new();
+            frame(&mut ui, 0.05);
+            ui.counted("a", [from], |[n]| say(n));
+            let mut seen = Vec::new();
+            while { frame(&mut ui, 0.05); let room = ui.counted_in("a", [to], |[n]| say(n)).1; seen.push(ui.measure(&room, 12.0, Font::Text)); ui.counting() } {}
+            (ui.measure(&say(from), 12.0, Font::Text), ui.measure(&say(to), 12.0, Font::Text), seen)
+        };
+        let signed = |n: f64| format!("+{n:.0}");
+        let cost = |n: f64| crate::cost::words(n);
+        let tokens = |n: f64| super::super::inspect::compact(n.round() as u64);
+        for (from, to, say) in [(111.0, 888.0, &signed as &dyn Fn(f64) -> String), (1.11, 8.88, &cost), (8000.0, 9000.0, &tokens)] {
+            let (before, after, seen) = widths(from, to, say);
+            assert!(before == after && seen.iter().all(|w| *w == after), "{}: {before} {after} {seen:?}", say(to));
+        }
+        let (before, after, seen) = widths(9.0, 111.0, &signed);
+        assert!(before < after && seen.iter().all(|w| *w == after), "{before} {after} {seen:?}");
     }
 
     #[test]
