@@ -78,32 +78,33 @@ When an agent keeps a todo list (Claude's `TodoWrite`, or `TaskCreate` and `Task
 
 ### Console layout
 
-Nova has two layouts with the same features. **Orbit** is the space scene
-above. **Console** is a flat, warm dark grey window laid out like a desktop
+Nova has three layouts. **Orbit** is the space scene above, and
+[Vault](#vault-layout) shows your notes. **Console** has the same features as
+Orbit: it is a flat, warm dark grey window laid out like a desktop
 chat app, with no scene, glass, bloom or cursor lens. Slides, fades and folding
 rows stay, and so does the thinking orb.
 
 - **First start**: a new install asks which layout to use before anything
-  else: two preview tiles, Orbit marked Recommended and already selected. The
+  else: three preview tiles, with Orbit already selected. The
   arrow keys or a click choose, the window behind shows the layout in focus,
   and Enter continues. It is not asked again, and never of an install that
   already has a `config.toml`.
-- **Switching**: Settings > Visual > Layout > **Console layout**, `Alt+Shift+O`,
-  or "Switch between the Orbit and Console layouts" in the `Ctrl+K` palette.
+- **Switching**: Settings > Visual > **Layout**, `Alt+Shift+O` for the next one,
+  or "Switch between the Orbit, Console and Vault layouts" in the `Ctrl+K` palette.
   The switch is live: the session list and the open chats slide to their new
   places while the scene fades, and the choice is kept in `config.toml` as
   `layout`.
-- **Theme**: Settings > Visual > Layout > **Theme** is Dark (the default), Light
+- **Theme**: Settings > Visual > **Theme** is Dark (the default), Light
   or Follow system, or press `Alt+Shift+T` to switch between dark and light.
   Light is a warm off-white over the whole Console window: cards, menus,
   dialogs, code, diffs, the terminal, diagrams and charts. Pictures, the
   Preview page and strand colour swatches keep their own colours. The new look
   opens as a circle from the row you clicked, or from the middle of the window
   for the hotkey and a system change; with reduced motion it switches at once.
-  Orbit is always dark. Kept as `theme` ("dark", "light" or "system").
+  Orbit and Vault are always dark. Kept as `theme` ("dark", "light" or "system").
 - **Zoom**: `Ctrl+=` and `Ctrl+-` make everything in Console larger or smaller
   in steps of 10%, from 50% to 200%, and `Ctrl+0` goes back to 100%; a short
-  notice says the new size. Settings > Visual > Layout > **Zoom** takes a typed
+  notice says the new size. Settings > Visual > **Zoom** takes a typed
   number. A window too small for the zoom you chose shows as much of it as fits
   and grows back with the window. Orbit is not zoomed. Kept as `zoom`.
 - **Session list**: a card down the left edge, from the top of the window to
@@ -201,6 +202,37 @@ rows stay, and so does the thinking orb.
   other cards open over a dimmed window.
 - **Reading width**: messages keep to a column 760 px wide in the middle of a
   wide pane, and the message box lines up with it. Files, diffs and the terminal use the whole pane. While a single chat has its preview open, the message box sits under the messages.
+
+### Vault layout
+
+**Vault** shows every note of your [long-term notes](#long-term-notes) folder as
+a star in space, to fly to, search and read. The bottom bar, chats and cards
+work as in Orbit. Proposed notes are decided in Orbit or Console's Notes tab.
+
+- **Stars**: grouped by folder, down to the second level. A bigger and brighter
+  star is pinned or linked to by many notes; orange ones were added or edited in
+  the last 3 days. A line joins two folders whose notes link to each other. A
+  star keeps its place after a restart, also when notes come and go.
+- **Pinned** means `pinned: true` or the tag `pinned` in a note's front matter.
+- **Blink**: a star blinks for a few seconds while you or an agent read or change
+  its note, and stays bright while the note is open. With reduced motion it glows
+  steadily instead.
+- **Names**: resting the pointer on a star shows its name. Closer in, names
+  appear above the stars and never overlap; far away you see folder names.
+- **Moving**: drag to turn, scroll to zoom toward the pointer, `+` and `-` to
+  zoom, the arrow keys to turn. `Esc` flies back to see everything.
+- **Search**: just type, or press `Ctrl+F` or `Tab`. It looks in titles and inside
+  notes, by word and, with the small download in Settings, by meaning. Matches
+  light up and the rest dims. `Enter` flies to the best match and `Enter` again
+  opens it; the up and down arrows step through the matches. `Tab` moves on to
+  the filters, and `/` still starts a chat.
+- **Filters**: Folder, Tag, Date, **New** and **Important** (pinned, or five or
+  more notes link to it). **Hide** takes folders out of the view and is kept in
+  `config.toml` as `vault_hidden`. The search and filters are there again after
+  a restart.
+- **Reading**: click a star to open the note in the Notes tab.
+- **Fresh**: notes are read again when Nova gets the focus, after a save in Nova
+  and after an agent edits one, not while another app writes them.
 
 ## Launch agents
 

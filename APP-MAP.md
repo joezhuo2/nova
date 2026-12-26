@@ -72,9 +72,22 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 | dialogs | The other cards float over a dimmed window | `ui/bar.rs` | `Shell::build` (the fill before `self.panel`) |
 | greeting | One of a few short greetings over the centred prompt (its own for a new coordinator, whose prompt has a folder icon and "New coordinator of X" in the header: `Panel::lead`, `fn open_lead`), alone in the main area: open panes are hidden while the prompt is up | `ui/bar.rs` | `GREETINGS`, `Panel::greeting`; `fn panel` (`greets`, `seen`), `Shell::veil` |
 | reading column | Messages keep to 760 px in the middle of a wide pane | `ui/inspect.rs` | `fn history` (`READING`) |
-| layout choice | "Choose a layout" dialog on a new install: two drawn preview tiles and Continue, over everything | `ui/bar.rs`, `config.rs` | `fn welcome`, `Config::first_run` |
+| layout choice | "Choose a layout" dialog on a new install: three drawn preview tiles and Continue, over everything | `ui/bar.rs`, `config.rs` | `fn welcome`, `Config::first_run` |
 
 ---
+
+### 1c. Vault layout (`layout = "vault"`)
+
+The scene shows the notes of the long-term notes folder in place of the agents. `Sky::t` runs 0 to 1 over `SLOW` on a switch: strands, nucleus and tip labels fade out as the stars fade in. The bottom bar, session list and cards are Orbit's.
+
+| Region | What you see | File | fn/struct |
+|---|---|---|---|
+| stars, lines | A star per note, a line per pair of linked folders | `scene/galaxy.rs`, `scene/render.rs`, `scene/scene.wgsl`, `atlas.rs` | `Galaxy`, `fn write_notes`, `vs_note`, `vs_link`; `atlas::ask`, `Places::settle` (where stars stand), `Sky::adopt` (size and colour), `Sky::aim` (glow), `Sky::watch` (blinks) |
+| search card | Top middle: search field, count, and the chips Folder, Tag, Date, New, Important, Hide, a notes folder chip with more than one, and Clear filters; chips wrap in a narrow window | `ui/sky_view.rs` | `fn sky_bar`, `fn sky_chips`, `fn sky_menu`, `fn sky_keys`, `Sky::sort` |
+| names | Note names above their stars when close, folder names when far, a ring on the star the keyboard is at | `ui/sky_view.rs` | `fn sky_names`, `fn sky_name_rect`, `Taken` |
+| messages | A card in the middle: no folder, an empty one, unreadable notes, a folder that failed, every folder hidden; "Reading your notes…" while loading | `ui/sky_view.rs` | `fn sky_said`, `fn sky_message` |
+| note | A click opens the Notes tab (see 4) | `ui/sky_view.rs` | `fn sky_open`, `Sky::star_at` |
+| camera | Flights, zoom toward the pointer, one stand per layout | `main.rs`, `scene/camera.rs` | `State::fly`, `Camera::look`, `zoom_at`, `Stand` |
 
 ## 2. Space scene
 

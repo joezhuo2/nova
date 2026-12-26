@@ -75,6 +75,7 @@ These flags exist in the installed CLI (2.1.337). Stdin stays open so further me
 - **Stars.** Instanced points; the vertex shader applies the lens offset from the cursor position.
 - **Post.** Bloom from a half-resolution mip chain. The same blurred chain feeds the glass panels, so glass costs no extra blur pass. The bottom bar is a lens instead: it samples the sharp HDR scene 16 times a pixel. Passes that cover every pixel of their target do not clear it first.
 - **Camera.** Orbit with yaw, pitch and distance targets; shown values ease toward targets using frame time. Selecting a strand eases the camera toward it.
+- **Vault.** `atlas.rs` turns the notes `vault.rs` reads into stars on a thread of its own: links and tags per note, a group per folder, and a slot per note inside its group. Groups and slots are saved in `vault-places.json`, so a star keeps its place. `scene/galaxy.rs` holds the instances and eases their glow; the renderer uploads them only when its `stamp` changes, and draws no frame while stamp, camera and interface are the same. `ui/sky_view.rs` is the search, filters, names and picking over them, and `main.rs` `fn fly` keeps one camera stand for the agents and one for the notes.
 - **Picking.** Cursor distance to each strand's undisturbed curve in screen space; nearest within a threshold wins. Using the undisturbed curve means the push effect never moves a strand out from under the cursor.
 - **Labels.** Tip positions are projected to screen and drawn as UI text, sorted by depth.
 

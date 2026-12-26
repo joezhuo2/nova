@@ -53,7 +53,7 @@ pub const HOTKEYS: [(&str, &str, &str); 62 + cfg!(windows) as usize] = [
     ("tasks", "Background tasks", "Ctrl+J"),
     ("needs", "Open the next agent that needs you", "Alt+U"),
     ("tips", "Hover tooltips on or off", "Alt+H"),
-    ("layout", "Switch between the Orbit and Console layouts", "Alt+Shift+O"),
+    ("layout", "Switch between the Orbit, Console and Vault layouts", "Alt+Shift+O"),
     ("theme", "Switch Console between dark and light", "Alt+Shift+T"),
     ("privacy", "Hide private details always, or not", "Alt+Shift+P"),
     ("zoom_in", "Zoom in (Console)", "Ctrl+="),
@@ -107,7 +107,13 @@ pub fn plan_name(plan: &str) -> String {
 
 pub const FRAME_RATES: [(&str, &str); 6] = [("15 fps", "15"), ("30 fps", "30"), ("60 fps", "60"), ("120 fps", "120"), ("240 fps", "240"), ("Adaptive", "adaptive")];
 pub const THEMES: [(&str, &str); 3] = [("Dark", "dark"), ("Light", "light"), ("Follow system", "system")];
+pub const LAYOUTS: [(&str, &str); 3] = [("Orbit", "orbit"), ("Console", "console"), ("Vault", "vault")];
 pub const STAR_DENSITIES: [(&str, &str); 3] = [("Low", "low"), ("Medium", "medium"), ("High", "high")];
+
+pub fn next_layout(now: &str) -> &'static str {
+    let at = LAYOUTS.iter().position(|l| l.1 == now).unwrap_or(0);
+    LAYOUTS[(at + 1) % LAYOUTS.len()].1
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -227,6 +233,7 @@ pub struct Config {
     pub shared_memory: bool,
     pub notes_folder: Option<PathBuf>,
     pub notes_never: Vec<PathBuf>,
+    pub vault_hidden: Vec<PathBuf>,
     pub notes_auto: bool,
     pub unified_instructions: bool,
     pub artifacts: bool,
@@ -409,6 +416,7 @@ impl Default for Config {
             shared_memory: false,
             notes_folder: None,
             notes_never: Vec::new(),
+            vault_hidden: Vec::new(),
             notes_auto: false,
             unified_instructions: false,
             artifacts: false,
@@ -540,7 +548,7 @@ fn parse(text: &str) -> Config {
     c.system_details = flag("system_details", false);
     c.remote_default = flag("remote_default", false);
     c.group_sessions = flag("group_sessions", false);
-    c.layout = text_of("layout").filter(|l| l == "console").unwrap_or(c.layout);
+    c.layout = text_of("layout").filter(|l| LAYOUTS.iter().any(|x| x.1 == l)).unwrap_or(c.layout);
     c.theme = text_of("theme").filter(|l| THEMES.iter().any(|x| x.1 == l)).unwrap_or(c.theme);
     c.links_in_preview = flag("links_in_preview", true);
     c.preview_share = t.get("preview_share").and_then(Value::as_float).map_or(0.5, |s| s.clamp(0.1, 0.9) as f32);
@@ -568,7 +576,7 @@ fn parse(text: &str) -> Config {
     };
     c.shared_memory = flag("shared_memory", false);
     (c.notes_folder, c.notes_auto) = (text_of("notes_folder").filter(|f| !f.is_empty()).map(PathBuf::from), flag("notes_auto", false));
-    c.notes_never = t.get("notes_never").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
+    [c.notes_never, c.vault_hidden] = ["notes_never", "vault_hidden"].map(|k| t.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect());
     c.unified_instructions = flag("unified_instructions", false);
     c.artifacts = flag("artifacts", false);
     c.timeline = flag("timeline", false);
@@ -753,6 +761,7 @@ pub fn render(c: &Config) -> String {
     t.insert("shared_memory".into(), Value::Boolean(c.shared_memory));
     t.insert("notes_auto".into(), Value::Boolean(c.notes_auto));
     t.insert("notes_never".into(), Value::Array(c.notes_never.iter().map(path).collect()));
+    t.insert("vault_hidden".into(), Value::Array(c.vault_hidden.iter().map(path).collect()));
     if let Some(f) = &c.notes_folder {
         t.insert("notes_folder".into(), path(f));
     }

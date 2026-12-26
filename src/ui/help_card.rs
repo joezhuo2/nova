@@ -97,7 +97,7 @@ impl Shell {
             format!("Nova: {}", env!("CARGO_PKG_VERSION")),
             format!("OS: {}", crate::platform::os_version()),
             format!("GPU: {}", report::scrub(&self.adapter, &names)),
-            format!("Window: {:.0} x {:.0} at {:.0}%, {}", ui.size.x, ui.size.y, ui.scale * 100.0, if c.layout == "console" { "Console" } else { "Orbit" }),
+            format!("Window: {:.0} x {:.0} at {:.0}%, {}", ui.size.x, ui.size.y, ui.scale * 100.0, crate::config::LAYOUTS.iter().find(|l| l.1 == c.layout).map_or("Orbit", |l| l.0)),
             format!("Claude CLI: {}", crate::setup::lock(&self.setup).version.as_deref().unwrap_or("not found")),
             format!("Other CLIs: {}", if clis.is_empty() { "not checked" } else { &clis }),
         ];

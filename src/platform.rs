@@ -40,7 +40,7 @@ pub enum TrayEvent {
     #[cfg_attr(unix, allow(dead_code))]
     LinksInPreview,
     BlinkingStars,
-    Console,
+    Layout,
     Theme,
     Zoom,
     StarDensity,

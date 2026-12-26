@@ -121,6 +121,8 @@ pub const KNOB: [f32; 4] = WHITE;
 pub const KNOB_EDGE: [f32; 4] = veil(SCRIM, 0.5);
 pub const MOTE: [f32; 4] = WHITE;
 
+pub const NOTE_TINTS: [u32; 5] = [0xC8D4FF, 0xBFE3FF, 0xD9CCFF, 0xC4EFE8, 0xE4D4F4];
+pub const NOTE_NEW: u32 = 0xFFA24D;
 pub const ORBIT_SKY: [f32; 4] = [0.001, 0.001, 0.003, 1.0];
 pub const ORBIT_STAR: [f32; 4] = veil(WHITE, 0.35);
 pub const ORBIT_STRANDS: [[f32; 4]; 5] = [[1.0, 0.72, 0.25, 1.0], [1.0, 0.45, 0.18, 1.0], [0.55, 0.75, 1.0, 1.0], [0.85, 0.92, 1.0, 1.0], [1.0, 0.72, 0.25, 1.0]];
