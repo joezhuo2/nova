@@ -3,6 +3,8 @@ use serde_json::{Map, Value};
 use std::fmt;
 
 const UNREAD: &[u8] = b"{\"type\":\"api-request";
+const ATTACHMENT: &[u8] = b"\"attachment\":{\"type\":\"";
+const HEAD: usize = 400;
 
 #[derive(Clone, Copy)]
 struct Slim {
@@ -60,7 +62,7 @@ impl<'de> Visitor<'de> for Slim {
         let mut out = Map::new();
         while let Some(key) = map.next_key::<String>()? {
             match key.as_str() {
-                "base64" | "originalFile" | "signature" | "rendered" => _ = map.next_value::<IgnoredAny>()?,
+                "base64" | "originalFile" | "signature" | "rendered" | "wireToolInputs" | "serverClassifierContext" => _ = map.next_value::<IgnoredAny>()?,
                 "data" if !self.pictures => _ = map.next_value::<IgnoredAny>()?,
                 _ => _ = out.insert(key, map.next_value_seed(self)?),
             }
@@ -69,8 +71,18 @@ impl<'de> Visitor<'de> for Slim {
     }
 }
 
+fn find(text: &[u8], what: &[u8]) -> Option<usize> {
+    text.windows(what.len()).position(|w| w == what)
+}
+
+fn unread(line: &[u8]) -> bool {
+    let head = &line[..line.len().min(HEAD)];
+    let other = |i: usize| !line[i + ATTACHMENT.len()..].starts_with(b"queued_command\"") && find(&head[..i], b"\"message\":").is_none();
+    line.starts_with(UNREAD) || find(head, ATTACHMENT).is_some_and(other)
+}
+
 pub fn read(line: &[u8], pictures: bool) -> Option<Value> {
-    if line.starts_with(UNREAD) {
+    if unread(line) {
         return None;
     }
     let mut d = serde_json::Deserializer::from_slice(line);
@@ -93,6 +105,10 @@ mod tests {
         assert_eq!(read(text.as_bytes(), false), Some(bare));
         assert_eq!(read(br#"{"toolUseResult": {"file": {"base64": "aGk=", "type": "png"}, "originalFile": "old"}}"#, true), Some(json!({"toolUseResult": {"file": {"type": "png"}}})));
         assert_eq!(read(br#"{"type":"api-request-blob","message":{}}"#, true), None);
+        assert_eq!(read(br#"{"parentUuid":"p","attachment":{"type":"hook_success","stdout":"x"},"type":"attachment"}"#, true), None);
+        for kept in [r#"{"parentUuid":"p","attachment":{"type":"queued_command","prompt":"x"},"type":"attachment"}"#, r#"{"type":"user","message":{"content":[{"attachment":{"type":"file"}}]}}"#] {
+            assert_eq!(read(kept.as_bytes(), true), Some(serde_json::from_str(kept).unwrap()));
+        }
         assert!(read(b"{\"type\": \"user\"", true).is_none() && read(b"{} x", true).is_none(), "half a line or two are no line");
     }
 
