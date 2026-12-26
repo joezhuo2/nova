@@ -14,6 +14,7 @@ pub mod git;
 pub mod import;
 pub mod handoff;
 pub mod kiro;
+mod lines;
 pub mod limits;
 pub mod mcp;
 pub mod notebook;

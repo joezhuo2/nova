@@ -25,6 +25,7 @@ ratex-parser = { version = "0.1.16", default-features = false }
 ratex-types = "0.1.16"
 rfd = "0.18.0"
 roxmltree = "0.21"
+serde = { version = "1", default-features = false, features = ["std"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 vte = "0.15"
 toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse", "display"] }

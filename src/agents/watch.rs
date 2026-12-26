@@ -43,6 +43,7 @@ pub struct Watcher {
     missing: HashSet<String>,
     used: Vec<String>,
     afar: HashMap<String, (Option<PathBuf>, u64)>,
+    pictures: bool,
 }
 
 #[cfg(windows)]
@@ -127,18 +128,21 @@ fn scan(home: &Path, seen: &mut Folders, turn: Option<usize>) -> Recent {
 }
 
 /// Rebuilds one session and its subagents from their transcripts, away from the live store.
-fn load(path: &Path) -> Option<Loaded> {
+fn load(path: &Path, whole: bool) -> Option<Loaded> {
     let id = path.file_stem()?.to_str()?;
-    let (mut store, mut watcher) = (Store::default(), Watcher::new(PathBuf::new()));
+    let (mut store, mut watcher) = (Store::default(), Watcher { pictures: whole, ..Watcher::new(PathBuf::new()) });
     watcher.admit(&mut store, id, cwd_of(path)?);
     watcher.tails.insert(path.into(), (id.into(), 0));
     watcher.tail_session(&mut store, id);
+    if !whole {
+        store.agents.iter_mut().for_each(Agent::shed);
+    }
     Some((store.agents, watcher.tails))
 }
 
 impl Watcher {
     pub fn new(home: PathBuf) -> Self {
-        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, running: Vec::new(), turn: 0, recent: Vec::new(), skip: Vec::new(), limit: 0, waiting: 0, loader: None, loading: HashSet::new(), wanted: HashSet::new(), quiet: HashMap::new(), missing: HashSet::new(), used: Vec::new(), afar: HashMap::new() }
+        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, running: Vec::new(), turn: 0, recent: Vec::new(), skip: Vec::new(), limit: 0, waiting: 0, loader: None, loading: HashSet::new(), wanted: HashSet::new(), quiet: HashMap::new(), missing: HashSet::new(), used: Vec::new(), afar: HashMap::new(), pictures: true }
     }
 
     /// Walks the project folders and reads old transcripts on threads of its own: a walk of hundreds of folders costs
@@ -171,10 +175,7 @@ impl Watcher {
                     Err(RecvTimeoutError::Disconnected) => break,
                 };
                 read = true;
-                let mut found = load(&path);
-                if let Some((agents, _)) = found.as_mut().filter(|_| !whole) {
-                    agents.iter_mut().for_each(Agent::shed);
-                }
+                let found = load(&path, whole);
                 if done.send((path, found)).is_err() {
                     break;
                 }
@@ -283,7 +284,7 @@ impl Watcher {
                 }
             }
             _ => {
-                if let Some(found) = load(&path) {
+                if let Some(found) = load(&path, true) {
                     self.restore(store, found);
                 }
             }
@@ -366,7 +367,7 @@ impl Watcher {
                 }
             }
             None => {
-                if let Some(found) = load(&path) {
+                if let Some(found) = load(&path, true) {
                     self.merge(store, found);
                 }
             }
@@ -448,7 +449,7 @@ impl Watcher {
                 }
                 None if started.elapsed() >= ADMIT_BUDGET => {}
                 None => {
-                    if let Some(found) = load(&path) {
+                    if let Some(found) = load(&path, true) {
                         self.merge(store, found);
                         grown.push(i);
                     }
@@ -547,13 +548,13 @@ impl Watcher {
         let (mut lines, mut line) = (BufReader::with_capacity(1 << 16, file), Vec::new());
         while lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) && line.ends_with(b"\n") {
             *offset += line.len() as u64;
-            match (serde_json::from_slice::<Value>(&line), &run) {
-                (Ok(line), Some(run)) => {
+            match (super::lines::read(&line, self.pictures), &run) {
+                (Some(line), Some(run)) => {
                     if let Some(e) = super::parse::journal(run, &line) {
                         store.apply(id, e);
                     }
                 }
-                (Ok(line), None) => store.apply_line(id, &line),
+                (Some(line), None) => store.apply_line(id, &line),
                 _ => {}
             }
             line.clear();
@@ -699,7 +700,7 @@ mod tests {
         watcher.whole(&mut store, SESSION, false);
         assert!(watcher.reading(SESSION) && store.get(SESSION).unwrap().lean, "nothing is read on the caller's thread");
         assert_eq!(wanted.try_iter().collect::<Vec<_>>(), [(path.clone(), true)], "asked for once");
-        done.send((path.clone(), load(&path))).unwrap();
+        done.send((path.clone(), load(&path, true))).unwrap();
         watcher.poll(&mut store);
         assert!(!watcher.reading(SESSION) && !store.get(SESSION).unwrap().lean);
         fs::remove_dir_all(&home).unwrap();
@@ -913,7 +914,7 @@ mod tests {
             let line = |cwd: &PathBuf| json!({"type": "user", "cwd": cwd, "message": {"role": "user", "content": "Go"}}).to_string();
             fs::write(project.join(format!("{id}.jsonl")), places.each_ref().map(line).join("\n") + "\n").unwrap();
         }
-        let at = |id: &str| load(&project.join(format!("{id}.jsonl"))).map(|l| (l.0[0].folder.clone(), l.0[0].home.clone()));
+        let at = |id: &str| load(&project.join(format!("{id}.jsonl")), true).map(|l| (l.0[0].folder.clone(), l.0[0].home.clone()));
         assert_eq!([at("moved"), at("inside")], [Some((repo.clone(), repo.clone())), Some((tree("a"), repo.clone()))]);
         fs::remove_dir_all(&home).unwrap();
     }
