@@ -1671,7 +1671,7 @@ dependencies = [
 
 [[package]]
 name = "nova"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -1694,6 +1694,7 @@ dependencies = [
  "resvg",
  "rfd",
  "roxmltree",
+ "serde",
  "serde_json",
  "toml",
  "toml_edit",

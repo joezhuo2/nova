@@ -18014,7 +18014,7 @@ mod tests {
         let (mut shell, store) = private_shell(&mut ui, layout, mode, names, talk);
         let mut found = Vec::new();
         fn draw(ui: &mut Ui, shell: &mut Shell, store: &Store, keys: Vec<Key>) {
-            ui.begin(Vec2::new(1400.0, 1000.0), 1.0, 0.05);
+            ui.begin(Vec2::new(1400.0, 1000.0), 1.0, 0.1);
             ui.input.keys = keys;
             let tips = store.agents.iter().map(|a| Tip { id: &a.id, pos: Vec2::new(700.0, 300.0), depth: 0.0, fade: 1.0, title: &a.title, mode: "", status: a.status, selected: a.id == "a", sub: a.parent.is_some(), hover: a.id == "a", folder: &a.home }).collect();
             let view = View { store, now: 0, hover: Some(("a", Vec2::new(700.0, 300.0))), live: &|_| true, tips, folders: Vec::new(), maximized: false, nucleus: None };
@@ -18028,7 +18028,7 @@ mod tests {
             (ui.input.cursor, ui.input.pressed) = (None, false);
         };
         let mut look = |name: &str, ui: &mut Ui, shell: &mut Shell| {
-            (0..25).for_each(|_| draw(ui, shell, &store, Vec::new()));
+            (0..13).for_each(|_| draw(ui, shell, &store, Vec::new()));
             found.push((name.to_string(), said(ui)));
         };
         look("start", &mut ui, &mut shell);
@@ -18167,14 +18167,16 @@ mod tests {
     #[test]
     fn no_private_name_reaches_the_screen_or_the_accessibility_tree() {
         let _one = crate::remote::ASKING.lock().unwrap_or_else(|e| e.into_inner());
-        for layout in ["orbit", "console"] {
-            let bad: Vec<_> = private_views(layout, privacy::ALWAYS, NAMES, TALK).into_iter().map(|v| (v.0, leaks(v.1))).filter(|v| !v.1.is_empty()).collect();
+        let views = [("orbit", privacy::ALWAYS), ("console", privacy::ALWAYS), ("console", "off")];
+        let [orbit, console, open] = std::thread::scope(|s| views.map(|(layout, mode)| s.spawn(move || private_views(layout, mode, NAMES, TALK))).map(|t| t.join().unwrap()));
+        for (layout, views) in [("orbit", orbit), ("console", console)] {
+            let bad: Vec<_> = views.into_iter().map(|v| (v.0, leaks(v.1))).filter(|v| !v.1.is_empty()).collect();
             let mut said: Vec<_> = bad.iter().flat_map(|(view, texts)| texts.iter().map(move |t| (t, view))).collect();
             said.sort();
             said.dedup_by_key(|s| s.0);
             assert!(said.is_empty(), "{layout}: {said:#?}");
         }
-        let open: Vec<_> = private_views("console", "off", NAMES, TALK).into_iter().map(|v| (v.0, leaks(v.1))).collect();
+        let open: Vec<_> = open.into_iter().map(|v| (v.0, leaks(v.1))).collect();
         let seen = |word: &str| open.iter().any(|v| v.1.iter().any(|t| t.to_lowercase().contains(word)));
         let unseen: Vec<_> = PRIVATE.iter().filter(|p| !seen(p)).collect();
         assert!(unseen.is_empty(), "the views never draw {unseen:?}, so the test proves nothing about them");

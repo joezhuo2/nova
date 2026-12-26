@@ -1646,7 +1646,7 @@ mod tests {
 
     #[test]
     fn search_finds_by_meaning_when_no_word_matches() {
-        let dir = std::env::temp_dir().join(format!("nova-context-near-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nova-context-meaning-{}", std::process::id()));
         _ = std::fs::remove_dir_all(&dir);
         for text in ["The cloud login expires after an hour", "Icons use the feather set"] {
             add(&dir, "facts", text, "high", "m", 100).unwrap();
