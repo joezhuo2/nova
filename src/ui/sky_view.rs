@@ -508,7 +508,7 @@ impl Shell {
         }
         let demo = self.repos.demo.is_some();
         let places = if demo { Vec::new() } else { self.config.notes_places() };
-        let place = places.iter().find(|x| Some(&x.root) == self.vault_view.root.as_ref()).or(places.first()).cloned();
+        let place = self.sky_place(&places).cloned();
         let (busy, failed, ready) = self.sky_load(ui, place.as_ref());
         let hidden = self.config.vault_hidden.clone();
         let query = ui.inputs[self.sky.input].text().trim().to_string();
@@ -597,6 +597,9 @@ impl Shell {
             let l = atlas::lock(&self.sky.load);
             (l.asked.clone(), l.shown.clone(), l.busy, l.atlas.clone(), l.failed.clone())
         };
+        if !busy && shown.as_ref() == Some(x) {
+            self.sky.adopt(atlas, ui.time);
+        }
         if asked.as_ref() != Some(x) || (self.sky.stale && !busy) {
             if asked.as_ref() != Some(x) {
                 self.sky.since = ui.time;
@@ -606,8 +609,6 @@ impl Shell {
             let file = crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join("vault-places.json"));
             atlas::ask(&self.sky.load, &self.vault, x.clone(), crate::privacy::mask(), file);
             ui.unsettled = true;
-        } else if !busy && shown.as_ref() == Some(x) {
-            self.sky.adopt(atlas, ui.time);
         }
         let current = shown.as_ref() == Some(x);
         ui.unsettled |= busy || asked.as_ref() != Some(x);
@@ -660,8 +661,13 @@ impl Shell {
         }
     }
 
+    fn sky_place<'a>(&self, places: &'a [Place]) -> Option<&'a Place> {
+        places.iter().find(|x| Some(&x.root) == self.vault_view.root.as_ref()).or(places.first())
+    }
+
     fn sky_chips(&self, places: &[Place]) -> Vec<(Chip, String, bool, String)> {
-        let (p, root) = (&self.sky.pick, &self.sky.atlas.place.root);
+        let (p, place) = (&self.sky.pick, self.sky_place(places).cloned().unwrap_or_default());
+        let root = &place.root;
         let mut chips = Vec::new();
         if places.len() > 1 {
             chips.push((Chip::Menu(Which::Place), crate::privacy::dir(root).to_string(), false, format!("Which notes to show: {}", crate::privacy::place(root))));
@@ -776,7 +782,8 @@ impl Shell {
 
     fn sky_menu(&mut self, ui: &mut Ui, places: &[Place], fresh: bool) {
         let Some((which, anchor, mut menu)) = self.sky.menu.take() else { return };
-        let (a, root) = (self.sky.atlas.clone(), self.sky.atlas.place.root.clone());
+        let Some(root) = self.sky_place(places).map(|x| x.root.clone()) else { return };
+        let a = if self.sky.atlas.place.root == root { self.sky.atlas.clone() } else { Arc::default() };
         let mark = |on: bool| if on { format!(" {CHECK}") } else { String::new() };
         let all = if matches!(which, Which::Folder | Which::Hide) { folders(&a) } else { Vec::new() };
         let count = |n: usize| inspect::plural(n, "note");
@@ -867,7 +874,7 @@ impl Shell {
         let wide = ui.measure(button, small, Font::Text) + ui.px(S16);
         let c = word_chip(ui, button, at.x + wide, at, card);
         ui.describe("sky-choose", Role::Button, button, c);
-        ui.clicked(c) || (!self.open && !self.sky.menu_open() && self.sky.atlas.nodes.is_empty() && ui.key(NamedKey::Enter))
+        ui.clicked(c) || (!self.open && !self.sky.typing && !self.sky.menu_open() && self.sky.atlas.nodes.is_empty() && ui.key(NamedKey::Enter))
     }
 
     pub(super) fn sky_names(&mut self, ui: &mut Ui) {
@@ -1153,6 +1160,40 @@ mod tests {
         until(ui, shell, cam, "no folder", |ui, _| said(ui, "sky-message") == NO_FOLDER);
         let at = has(ui, "sky-choose").unwrap();
         assert!(matches!(draw(ui, shell, cam, Vec::new(), Some(at)), Some(Action::NotesFolder(None))));
+        _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_reload_during_the_first_load_never_says_the_folder_is_empty() {
+        let (base, mut ui, mut shell, mut cam) = vault("first", &NOTES);
+        let (ui, shell, cam) = (&mut ui, &mut shell, &mut cam);
+        for _ in 0..800 {
+            shell.sky.stale = true;
+            draw(ui, shell, cam, Vec::new(), None);
+            assert_eq!(said(ui, "sky-message"), "");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(said(ui, "sky-count"), "6 notes");
+        _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_leaves_what_is_hidden_in_another() {
+        let (base, mut ui, mut shell, mut cam) = vault("other", &NOTES);
+        let (ui, shell, cam) = (&mut ui, &mut shell, &mut cam);
+        let gone = base.with_extension("gone");
+        shell.config.projects.push(crate::config::Project { folder: base.clone(), notes: Some(gone.clone()), ..Default::default() });
+        shell.config.vault_hidden = vec![base.join("home")];
+        until(ui, shell, cam, "one folder is hidden", |ui, _| said(ui, "sky-count") == "4 notes");
+        shell.vault_view.root = Some(gone);
+        until(ui, shell, cam, "the other place is missing", |ui, _| said(ui, "sky-choose") == "Choose again");
+        assert!(said(ui, "sky-hide").starts_with("Hide"));
+        let at = has(ui, "sky-hide").unwrap();
+        draw(ui, shell, cam, Vec::new(), Some(at));
+        (0..40).for_each(|_| _ = draw(ui, shell, cam, Vec::new(), None));
+        let at = ui.access.iter().find(|a| a.key.starts_with("menu:") && a.key.ends_with("Show every folder")).map(|a| Vec2::new(a.rect.x + 20.0, a.rect.y + a.rect.h * 0.5)).unwrap();
+        draw(ui, shell, cam, Vec::new(), Some(at));
+        assert_eq!(shell.config.vault_hidden, [base.join("home")]);
         _ = std::fs::remove_dir_all(base);
     }
 

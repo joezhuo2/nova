@@ -223,16 +223,17 @@ work as in Orbit. Proposed notes are decided in Orbit or Console's Notes tab.
   zoom, the arrow keys to turn. `Esc` flies back to see everything.
 - **Search**: just type, or press `Ctrl+F` or `Tab`. It looks in titles and inside
   notes, by word and, with the small download in Settings, by meaning. Matches
-  light up and the rest dims. `Enter` flies to the best match and `Enter` again
-  opens it; the up and down arrows step through the matches. `Tab` moves on to
+  light up and the rest dims. `Enter` flies to the best match, a note with those
+  words in its name first, and `Enter` again opens it; the up and down arrows step through the matches. `Tab` moves on to
   the filters, and `/` still starts a chat.
 - **Filters**: Folder, Tag, Date, **New** and **Important** (pinned, or five or
   more notes link to it). **Hide** takes folders out of the view and is kept in
   `config.toml` as `vault_hidden`. The search and filters are there again after
   a restart.
 - **Reading**: click a star to open the note in the Notes tab.
-- **Fresh**: notes are read again when Nova gets the focus, after a save in Nova
-  and after an agent edits one, not while another app writes them.
+- **Fresh**: notes are read again when Nova gets the focus, when you switch to
+  Vault, after a save in Nova and after an agent edits one, not while another
+  app writes them.
 
 ## Launch agents
 
