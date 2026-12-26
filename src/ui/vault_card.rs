@@ -4,15 +4,15 @@ use crate::ui::{ADD_BG, ADDED, AMBER, DEL_BG, REMOVED};
 use crate::vault::{self, Kind, Place, Proposal};
 
 pub(super) const BOOK: &str = LOG;
-const NO_FOLDER: &str = "No notes folder yet. Choose a folder of Markdown files, such as an Obsidian vault, and search and read it here. Your agents can then use it too";
-const DEMO: &str = "The demo reads no notes. In Nova, a folder of Markdown files you choose in Settings shows up here";
+pub(super) const NO_FOLDER: &str = "No notes folder yet. Choose a folder of Markdown files, such as an Obsidian vault, and search and read it here. Your agents can then use it too";
+pub(super) const DEMO: &str = "The demo reads no notes. In Nova, a folder of Markdown files you choose in Settings shows up here";
 const PICK: &str = "Pick a note on the left to read or edit it here";
 const SLOW: f32 = 0.3;
 
 #[derive(Default)]
 pub(super) struct Card {
-    root: Option<PathBuf>,
-    open: Option<String>,
+    pub(super) root: Option<PathBuf>,
+    pub(super) open: Option<String>,
     asked: Option<String>,
     scroll: Scroll,
     editing: Option<(String, PathBuf)>,
@@ -34,7 +34,7 @@ fn named(kind: Kind) -> &'static str {
     }
 }
 
-fn title(path: &str) -> (&str, &str) {
+pub(super) fn title(path: &str) -> (&str, &str) {
     let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
     (name.get(..name.len().saturating_sub(3)).unwrap_or(name), dir)
 }
@@ -100,6 +100,7 @@ impl Shell {
 
     fn notes_again(&mut self) {
         self.vault_view.asked = None;
+        self.sky.stale = true;
         let mut hub = vault::lock(&self.vault);
         (hub.found.asked, hub.look) = (None, None);
     }
@@ -150,7 +151,7 @@ impl Shell {
             if !found.busy {
                 self.vault_view.since = ui.time;
             }
-            vault::find(&self.vault, x, crate::privacy::mask(), query.clone());
+            vault::find(&self.vault, |h| &mut h.found, x, crate::privacy::mask(), query.clone());
         }
         let busy = found.asked.is_none() || found.busy;
         ui.breathing |= busy && place.is_some();
@@ -329,7 +330,7 @@ impl Shell {
         action
     }
 
-    fn vault_again(&self, place: Option<&Place>) -> Action {
+    pub(super) fn vault_again(&self, place: Option<&Place>) -> Action {
         let global = place.map(|x| &x.root) == self.config.notes_folder.as_ref();
         Action::NotesFolder(self.config.projects.iter().find(|q| !global && q.notes.as_ref() == place.map(|x| &x.root)).map(|q| q.folder.clone()))
     }
