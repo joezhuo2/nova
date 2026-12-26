@@ -1013,7 +1013,11 @@ pub fn call(dir: &Path, tool: &str, args: &Value, now: u64) -> Result<String, St
             let kind = known(s("kind"))?;
             if kind == "goal" {
                 let old = if helper() { 0 } else { renew(dir, &model_name(s("model"))?, now) };
-                return Ok(if old > 0 { format!("{said}; retired {old} earlier: {REPLACED}") } else { said });
+                if old == 0 {
+                    return Ok(said);
+                }
+                let keep = std::env::var_os(crate::vault::ENV).map_or("", |_| crate::vault::KEEP);
+                return Ok(format!("{said}; retired {old} earlier: {REPLACED}. The task before it is over, unless this goal only changes it. {} {keep}", tidy(dir).unwrap_or_default()).trim_end().into());
             }
             let old = same_subject(dir, (kind, n), &trim(s("text")).0);
             Ok(if old.is_empty() { said } else { format!("{said}. Still live on the same subject:\n{}\nIf {kind}#{n} makes one outdated, call context_retire on it with replaced_by \"{kind}#{n}\"; if not, leave it.", old.join("\n")) })
@@ -1571,9 +1575,11 @@ mod tests {
         add(&dir, "goal", "Build 1", "high", "m", now - 90_000).unwrap();
         add(&dir, "goal", "Build 2, part one", "high", "m", now - 60).unwrap();
         let said = call(&dir, "context_add", &json!({"kind": "goal", "text": "Build 2, part two", "confidence": "high", "model": "m"}), now).unwrap();
-        assert_eq!(said, format!("Added goal#5; retired 1 earlier: {REPLACED}"));
+        assert!(said.starts_with(&format!("Added goal#5; retired 1 earlier: {REPLACED}.")) && said.contains("Now tidy the shared memory (4 live entries)"), "a new task cleans up after the last one: {said}");
+        let again = call(&dir, "context_add", &json!({"kind": "goal", "text": "Build 2, part three", "confidence": "high", "model": "m"}), now).unwrap();
+        assert_eq!(again, "Added goal#6", "a goal reworded within minutes is the same task");
         let left: Vec<String> = entries(&dir, "goal").into_iter().filter(|e| e.retired.is_none()).map(|e| e.text).collect();
-        assert_eq!(left, ["Keep it small", "Ship by Friday", "Build 2, part one", "Build 2, part two"]);
+        assert_eq!(left, ["Keep it small", "Ship by Friday", "Build 2, part one", "Build 2, part two", "Build 2, part three"]);
         assert!(fs::read_to_string(file(&dir, "goal")).unwrap().contains("Build 1~~ retired"), "marked, not deleted");
         _ = fs::remove_dir_all(&dir);
     }

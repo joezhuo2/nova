@@ -534,7 +534,8 @@ Proposed notes are decided in Orbit or Console's Notes tab.
 
   A new goal strikes the agents' goals that are more
   than 10 minutes older, with the reason; they stay in the file, and your own
-  goals are never struck. Once the chat has
+  goals are never struck. The agent is then asked to strike what only the last
+  task needed, and to put what later sessions need in your long-term notes. Once the chat has
   started a subagent it shows a **Context** tab (`Ctrl+7`), where you read and
   edit the files; lines you change are marked as yours. Nova adds `.nova/` to
   the repository's `.git/info/exclude`, so the files stay out of git.
@@ -1698,7 +1699,8 @@ never read.
 - **Agents**: new and resumed chats of every provider get `notes_search` (short
   matching parts, never whole notes), `notes_read` (one note or one heading,
   20,000 characters at most) and `notes_propose`.
-- **Proposals**: when a goal is met or a coordinator resolves a thread, Nova asks
+- **Proposals**: when a goal is met, a coordinator resolves a thread, or a chat
+  with shared memory sets a goal for its next task, Nova asks
   the agent for what is worth keeping: a new note, an addition, a change, or
   "looks outdated". Proposals wait in the Notes tab, also after a restart, with
   the exact lines that change. **Accept**, **Edit** or **Skip** each one; Tab

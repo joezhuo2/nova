@@ -3,6 +3,7 @@
 ## [0.8.1] - 2026-12-26
 
 - **Lessons can be accepted by themselves.** Turn on **Settings > Behaviour > Accept lessons without asking** (off by default) and Nova uses new lessons at once and tells you. Remove any of them in the **Lessons** tab. Lessons that already wait stay for you to decide.
+- **A finished task is cleared up when a chat starts the next one.** With shared memory on, an agent that sets a new goal is asked to strike what only the last task needed and to keep what later sessions need in your long-term notes. Before, this happened only when a `/goal` was met or a coordinator finished a thread.
 
 ## [0.8.0] - 2026-12-26
 
