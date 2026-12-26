@@ -78,14 +78,15 @@ The same `Shell` draws both layouts. `Shell::console_t` runs 0 to 1 over `SLOW` 
 
 ### 1c. Vault layout (`layout = "vault"`)
 
-The scene shows the notes of the long-term notes folder in place of the agents. `Sky::t` runs 0 to 1 over `SLOW` on a switch: strands, nucleus and tip labels fade out as the stars fade in. The bottom bar, session list and cards are Orbit's.
+The scene shows the notes of the long-term notes folder in place of the agents. `Sky::t` runs 0 to 1 over `SLOW` on a switch: strands, nucleus and tip labels fade out as the stars fade in. The bottom bar is Vault's own; the session list and cards are Orbit's.
 
 | Region | What you see | File | fn/struct |
 |---|---|---|---|
 | stars, lines | A star per note, a line per pair of linked folders | `scene/galaxy.rs`, `scene/render.rs`, `scene/scene.wgsl`, `atlas.rs` | `Galaxy`, `fn write_notes`, `vs_note`, `vs_link`; `atlas::ask`, `Places::settle` (where stars stand), `Sky::adopt` (size and colour), `Sky::aim` (glow), `Sky::watch` (blinks) |
-| search card | Top middle: search field, count, and the chips Folder, Tag, Date, New, Important, Hide, a notes folder chip with more than one, and Clear filters; chips wrap in a narrow window | `ui/sky_view.rs` | `fn sky_bar`, `fn sky_chips`, `fn sky_menu`, `fn sky_keys`, `Sky::sort` |
+| bottom bar | In place of the normal one (`fn bar` morphs into it): settings, the dropdowns Folder (with the notes folders when there are several, and Hide folders…), Tag, Date and All notes/New/Important, More, search; dimmed without notes | `ui/sky_view.rs`, `ui/bar.rs` | `fn vault_bar`, `fn vault_pill`, `fn sky_segs`, `fn sky_menu`, `fn gear_button`, `fn more_button` |
+| search | The bottom bar turned into a field with the count and a clear button, after a click on search, `Ctrl+F` or typing; the search icon has an amber dot while a search is kept | `ui/sky_view.rs` | `fn sky_field`, `fn sky_keys`, `Sky::sort` |
 | names | Note names above their stars when close, folder names when far, a ring on the star the keyboard is at | `ui/sky_view.rs` | `fn sky_names`, `fn sky_name_rect`, `Taken` |
-| messages | A card in the middle: no folder, an empty one, unreadable notes, a folder that failed, every folder hidden; "Reading your notes…" while loading | `ui/sky_view.rs` | `fn sky_said`, `fn sky_message` |
+| messages | A card in the middle: no folder, an empty one, unreadable notes, a folder that failed, every folder hidden, no note matching (Show every note); "Reading your notes…" while loading | `ui/sky_view.rs` | `fn sky_said`, `fn sky_message` |
 | note | A click opens the Notes tab (see 4) | `ui/sky_view.rs` | `fn sky_open`, `Sky::star_at` |
 | camera | Flights, zoom toward the pointer, one stand per layout | `main.rs`, `scene/camera.rs` | `State::fly`, `Camera::look`, `zoom_at`, `Stand` |
 
@@ -117,6 +118,8 @@ The scene shows the notes of the long-term notes folder in place of the agents. 
 ---
 
 ## 3. Bottom bar (and its popups)
+
+Vault has its own bar in this place, see 1c.
 
 ```
 +--------------------------------------------------------------------------+

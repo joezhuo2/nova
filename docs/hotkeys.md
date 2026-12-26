@@ -16,12 +16,13 @@ camera to its strand; a message opens at the words you searched for.
 |---|---|
 | Orbit | Drag, or arrow keys |
 | Zoom the scene (Orbit) | Scroll, or `+` and `-` |
-| Open prompt bar | Click the nucleus, start typing or pasting (`Ctrl+V`), or `/` |
+| Open prompt bar (Orbit, Console) | Click the nucleus, start typing or pasting (`Ctrl+V`), or `/` |
+| Search your notes (Vault) | `Ctrl+F`, or start typing or pasting; `Enter` flies to the best match and again opens it, `Up` and `Down` step through the matches, `Esc` clears |
 | Open a strand | Click it, or `Alt+N` to select and Enter |
 | Cycle strands | `Alt+N` and `Alt+Shift+N` |
 | Peek at a strand's chat | Hold `Space` on a hovered or selected strand; scroll to read, let go to close |
 | Reach the bottom bar | `Tab` or `F6`, then arrows or `Tab` |
-| Pin the selected row of the More menu to the bar, or unpin it | `P` |
+| Pin the selected row of the More menu to the bar, or unpin it (Orbit, Console) | `P` |
 | Move through a card's controls | `Tab` and `Shift+Tab` (or `F6` first); `Enter` or `Space` presses, `Esc` leaves |
 | Expand the card | Chevron, or `Alt+Z` |
 | Messages, Tool calls, Files, Diff, Terminal, Preview or Chrome view (opens or closes), Context (`Ctrl+2` opens Messages while it holds the tool calls) | `Ctrl+1` to `Ctrl+7` |
@@ -71,8 +72,8 @@ camera to its strand; a message opens at the words you searched for.
 | Auto-fix CI, Auto-merge when green, Auto-send review comments on or off (the open chat, else new chats) | `Alt+Shift+F`, `Alt+Shift+M`, `Alt+Shift+C` |
 | Address review comments | `Alt+C` |
 | Review, Security review | `Alt+Shift+R`, `Alt+Shift+S` |
-| Next model, effort, permission mode | `Alt+M`, `Alt+E`, `Alt+P` |
-| Next recent folder | `Alt+F` |
+| Next model, effort, permission mode (in Vault only with a chat open) | `Alt+M`, `Alt+E`, `Alt+P` |
+| Next recent folder (in Vault only with a chat open) | `Alt+F` |
 | Hover tooltips on or off | `Alt+H` |
 | Always hide private details, or go back to the default | `Alt+Shift+P` |
 | Next layout: Orbit, Console, Vault | `Alt+Shift+O` |

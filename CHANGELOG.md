@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.6] - 2026-12-26
+
+- **Vault has a bottom bar of its own.** Vault is for reading notes, not for starting agents, so the project, model, effort and mode buttons make way for **Folder**, **Tag**, **Date** and **All notes, New, Important** dropdowns. Hiding folders is in the Folder dropdown.
+- **Search in Vault opens like the pencil in Console.** Click the search icon, press `Ctrl+F` or just type, and the bar becomes the search field. Click anywhere else and it folds away with your words kept; `Esc` clears them. The search card at the top is gone, so the stars have the whole window.
+- The notes folder you picked in Vault is there again after a restart, and the hotkeys for model, effort, mode and folder rest in Vault while no chat is open.
+- When no note matches your search and filters, Vault says so and offers to show every note.
+
 ## [0.7.5] - 2026-12-26
 
 - **Vault, a third layout next to Orbit and Console: your long-term notes as stars.** Every note in your notes folder is a star, grouped by folder or project, with lines between groups whose notes link to each other. Pinned notes and notes many others link to are bigger and brighter, new and recently edited ones are orange, and a star blinks while you or an agent reads or changes its note. Stars keep their place between restarts. Choose it in **Settings > Visual** or press `Alt+Shift+O` (#433).

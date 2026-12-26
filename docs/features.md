@@ -206,8 +206,9 @@ rows stay, and so does the thinking orb.
 ### Vault layout
 
 **Vault** shows every note of your [long-term notes](#long-term-notes) folder as
-a star in space, to fly to, search and read. The bottom bar, chats and cards
-work as in Orbit. Proposed notes are decided in Orbit or Console's Notes tab.
+a star in space, to fly to, search and read. Cards work as in Orbit, but the
+bottom bar starts no agents: it holds settings, the filters, More and search.
+Proposed notes are decided in Orbit or Console's Notes tab.
 
 - **Stars**: grouped by folder, down to the second level. A bigger and brighter
   star is pinned or linked to by many notes; orange ones were added or edited in
@@ -221,15 +222,20 @@ work as in Orbit. Proposed notes are decided in Orbit or Console's Notes tab.
   appear above the stars and never overlap; far away you see folder names.
 - **Moving**: drag to turn, scroll to zoom toward the pointer, `+` and `-` to
   zoom, the arrow keys to turn. `Esc` flies back to see everything.
-- **Search**: just type, or press `Ctrl+F` or `Tab`. It looks in titles and inside
-  notes, by word and, with the small download in Settings, by meaning. Matches
-  light up and the rest dims. `Enter` flies to the best match, a note with those
-  words in its name first, and `Enter` again opens it; the up and down arrows step through the matches. `Tab` moves on to
-  the filters, and `/` still starts a chat.
-- **Filters**: Folder, Tag, Date, **New** and **Important** (pinned, or five or
-  more notes link to it). **Hide** takes folders out of the view and is kept in
-  `config.toml` as `vault_hidden`. The search and filters are there again after
-  a restart.
+- **Search**: click the search icon, press `Ctrl+F` or just type, and the bottom
+  bar becomes the search field. It looks in titles and inside notes, by word
+  and, with the small download in Settings, by meaning. Matches light up and the
+  rest dims. `Enter` flies to the best match, a note with those words in its
+  name first, and `Enter` again opens it; the up and down arrows step through
+  the matches. Click elsewhere to fold the field away and keep the search, or
+  press `Esc` to clear it.
+- **Filters**: the dropdowns Folder, Tag, Date and **All notes**, which also has
+  **New** and **Important** (pinned, or five or more notes link to it). `Tab`
+  goes to them from the stars or the search. **Hide folders…** in the Folder
+  dropdown takes folders out of the view and is kept in `config.toml` as
+  `vault_hidden`. With notes folders for several projects, the Folder dropdown
+  also picks between those. The search, the filters and the picked notes folder
+  are there again after a restart.
 - **Reading**: click a star to open the note in the Notes tab.
 - **Fresh**: notes are read again when Nova gets the focus, when you switch to
   Vault, after a save in Nova and after an agent edits one, not while another
