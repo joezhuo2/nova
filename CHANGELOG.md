@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- **Other apps on this computer can show and answer your chats**, such as Luma's taskbar: which chats run, which one waits, how much of each plan is used, and Allow, Deny or an answer without opening Nova. Off by default, in **Settings > General > Let other local apps show and answer chats** (#432).
+
 ## [0.7.2] - 2026-12-25
 
 - **Much less CPU while an agent works.** The shimmer and the moving dots are redrawn on their own, at the same frame rate, instead of laying out every open chat 60 times a second, or 240 after a key or mouse move.

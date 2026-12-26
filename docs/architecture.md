@@ -8,6 +8,7 @@ src/
   scene/     camera, strand simulation, stars, nucleus, picking
   ui/        glass panels, text, text input, lists, popups, bar, prompt bar, hover card
   platform/  tray, single instance, taskbar flash, child cleanup, OS settings; windows.rs and unix.rs behind one surface
+  channel.rs local status channel for other apps, such as Luma's taskbar
   config.rs  defaults and recent folders in config.toml, scratch directories
   main.rs    winit event loop, app state, agent launch, frame pacing
 ```
@@ -124,6 +125,21 @@ As built in M6:
 - `joint/queue.rs` keeps the queue in `%APPDATA%/nova/joint/heavy.json` behind a file lock. Each window holds a lock on its own `.live` file, so a crashed window's places are dropped by the next one that looks. Only a window with a waiting chat looks again, every 2 seconds.
 - `%APPDATA%/nova/joint/told.json` remembers which warnings and passed commits were told, and the worktree of each resolved thread.
 - `pr.rs`: `gate` holds auto-merge back while `Gate::waits` names open threads for the branch and no OK for that commit was given.
+
+## Status channel
+
+`channel.rs` lets another program on this computer show and answer chats. It runs only while `status_channel` in `config.toml` is on.
+
+- **Threads.** One thread accepts on a random port of 127.0.0.1, and each client has one that reads and one that writes. The UI thread only puts lines in a client's bounded queue (256) and is woken with `UserEvent::Lines` when an action arrives, so nothing polls. `State::share` starts and stops the channel, applies actions and publishes; `Channel::publish` compares a hash per chat and sends only what changed.
+- **Finding it.** `status-channel.json` in Nova's settings folder holds `{"v":1,"port":12345,"token":"...","pid":123}`. It is written to a private file first, then renamed. The token is new at every start and every time the switch goes on. The file goes when the switch goes off or Nova quits; after a crash it can stay, so check `pid`. A second window leaves a file that is already there alone.
+- **Lines.** Newline-delimited UTF-8 JSON, one object per line, at most 64 KB. The first line must come within 5 seconds: `{"v":1,"type":"hello","token":"...","client":"luma"}`. Anything else, such as an HTTP request, a wrong token or a fifth client, is closed without a reply. A client that stops reading is dropped.
+- **Nova sends** `{"type":"snapshot","v":1,"chats":[],"limits":[]}`, then `{"type":"chat","chat":{}}`, `{"type":"gone","id":"..."}` and `{"type":"limits","limits":[]}`. Chats that do not fit in the snapshot's 64 KB follow as `chat` lines.
+  - Chat: `id`, `title`, `project` (folder name only), `provider`, `model`, `status` (`working`, `waiting`, `needs_permission`, `done`, `error`), `changed_at` and `pending`, which is null or `{"request","kind","tool","summary","questions"}`. `kind` is `permission` or `question`; each question has `question`, `header`, `multi` and `options` with `label` and `description`. A form too large to send has no questions and can only be opened.
+  - Limit: `provider`, `login` and `windows` with `label`, `used` (0 to 1) and `resets_at`.
+- **The client sends** an `id` of its choice with each action: `{"type":"permission","id":1,"chat":"...","request":"...","allow":true}`, `{"type":"answer","id":2,"chat":"...","request":"...","answers":[{"choices":["label"],"text":null}]}` with one entry per question, or `{"type":"open","id":3,"chat":"..."}`. The reply is `{"type":"result","id":1,"ok":true}`, or `ok` false with `error`: `stale`, `unknown_chat`, `bad_request` or `failed`.
+- **`request`** names one request and never comes back. An action for a request that was handled or replaced is `stale`.
+- **What is listed.** The newest 100 main chats Nova runs. A subagent's request shows on its main chat. Terminal sessions are left out: Nova cannot answer them, and it stops looking at them in the tray.
+- Titles, folders, logins, summaries and questions go through `privacy.rs`, as notifications do.
 
 ## Frame pacing
 

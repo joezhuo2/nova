@@ -30,6 +30,16 @@
   for the title of one that has none yet. It keeps
   and sends none of it, and never looks unless When sharing is chosen while it
   runs.
+- **Let other local apps show and answer chats** is off by default. On, Nova
+  listens on this PC only (127.0.0.1) and writes a random key, new each time, to
+  `%APPDATA%/nova/status-channel.json`, which only your user account can open.
+  A program with that key gets the title, project folder name, provider, model
+  and status of the chats Nova runs, the open permission request (up to 300
+  characters of it) or question, and your usage limits with the name of each
+  login, never messages, files or keys. It can also answer those requests. So
+  any program that runs as you, an agent's own commands too, could allow a
+  request while the switch is on. Off, or quitting Nova, ends every connection
+  and deletes the file. Nova sends none of it off this PC.
 - An extra login of Codex, opencode, Copilot, Gemini, Qwen or Grok has its own
   folder in `%APPDATA%/nova/accounts`, where the CLI itself keeps the sign-in.
   Nova copies your settings and instruction files for that CLI into it and links
