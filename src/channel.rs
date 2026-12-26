@@ -303,8 +303,15 @@ fn listed(store: &Store) -> Vec<(&Agent, Option<&Agent>)> {
 fn mark(a: &Agent, asks: Option<&Agent>, status: Status) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     let request = asks.and_then(|b| b.pending_permission.as_ref()).map(request);
-    (&a.title, &a.model, &a.home, status as u8, request, privacy::stamp()).hash(&mut h);
+    (&a.title, &a.model, &a.home, session(a), status as u8, request, privacy::stamp()).hash(&mut h);
     h.finish()
+}
+
+fn session(a: &Agent) -> Option<String> {
+    match crate::agents::acp::provider(&a.model) {
+        Some(_) if !crate::local::is(&a.model) => crate::agents::acp::session(&a.id),
+        _ => Some(a.id.clone()),
+    }
 }
 
 fn chat(a: &Agent, asks: Option<&Agent>, status: Status, at: u64) -> Value {
@@ -314,6 +321,7 @@ fn chat(a: &Agent, asks: Option<&Agent>, status: Status, at: u64) -> Value {
         "title": inspect::short(&privacy::agent(a), 200),
         "project": config::folder_shown(&a.home).unwrap_or_default(),
         "provider": provider,
+        "session": session(a),
         "model": crate::ui::bar::model_label(&a.model),
         "status": status.label().replace(' ', "_"),
         "changed_at": at,
@@ -599,7 +607,7 @@ mod tests {
         assert_eq!((&first["v"], &first["type"], first["chats"].as_array().unwrap().len()), (&json!(1), &json!("snapshot"), 2), "no subagent and no session of a terminal");
         assert_eq!(first["limits"], json!([{"provider": "codex", "login": "Work", "windows": [{"label": "5h", "used": 0.34, "resets_at": null}]}]));
         let a = first["chats"].as_array().unwrap().iter().find(|c| c["id"] == "a").unwrap();
-        assert_eq!([&a["title"], &a["project"], &a["provider"], &a["status"], &a["pending"]], [&json!("Chat a"), &json!("a"), &json!("claude"), &json!("waiting"), &Value::Null]);
+        assert_eq!([&a["title"], &a["project"], &a["provider"], &a["session"], &a["status"], &a["pending"]], [&json!("Chat a"), &json!("a"), &json!("claude"), &json!("a"), &json!("waiting"), &Value::Null]);
         nova.channel.publish(&nova.store);
         nova.ask("helper", "r1", "Bash", json!({"command": "npm test\nnpm run lint"}));
         nova.channel.publish(&nova.store);
@@ -634,6 +642,19 @@ mod tests {
         nova.store.apply("a", E::Status(Status::Working));
         nova.channel.publish(&nova.store);
         assert!(c.hear()["chat"]["changed_at"].as_u64().unwrap() > 1000);
+    }
+
+    #[test]
+    fn another_provider_session_is_sent_once_known_and_when_it_changes() {
+        let mut nova = Nova::new("session");
+        nova.store.apply("session-test", E::Init { source: Source::Spawned, folder: "/work/c".into(), model: "codex:gpt-6".into(), mode: "manual".into() });
+        let (mut c, first) = nova.join();
+        assert_eq!([&first["chats"][0]["provider"], &first["chats"][0]["session"]], [&json!("codex"), &Value::Null]);
+        for sid in ["thread-1", "thread-2"] {
+            crate::agents::acp::remember("session-test", sid);
+            nova.channel.publish(&nova.store);
+            assert_eq!(c.hear()["chat"]["session"], sid);
+        }
     }
 
     #[test]
