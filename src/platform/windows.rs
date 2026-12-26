@@ -169,6 +169,36 @@ pub fn trim_heap() {
     }
 }
 
+pub fn private_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::{Foundation::GENERIC_WRITE, Security::*, Storage::FileSystem::{FILE_ALL_ACCESS, WRITE_DAC}, System::Threading::OpenProcessToken};
+    let f = std::fs::OpenOptions::new().write(true).create_new(true).access_mode(GENERIC_WRITE | WRITE_DAC).share_mode(0).open(path)?;
+    let ok = |done: i32| if done == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) };
+    let (mut token, mut user, mut acl, mut size) = (null_mut(), [0u64; 16], [0u64; 16], 0);
+    let (bytes, list) = (size_of_val(&user) as u32, acl.as_mut_ptr().cast::<ACL>());
+    unsafe {
+        let mut rules: SECURITY_DESCRIPTOR = std::mem::zeroed();
+        let rules = (&raw mut rules).cast();
+        ok(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token))?;
+        let me = ok(GetTokenInformation(token, TokenUser, user.as_mut_ptr().cast(), bytes, &mut size));
+        windows_sys::Win32::Foundation::CloseHandle(token);
+        me?;
+        ok(InitializeAcl(list, bytes, ACL_REVISION))?;
+        ok(AddAccessAllowedAce(list, ACL_REVISION, FILE_ALL_ACCESS, (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid))?;
+        ok(InitializeSecurityDescriptor(rules, 1))?;
+        ok(SetSecurityDescriptorDacl(rules, 1, list, 0))?;
+        ok(SetSecurityDescriptorControl(rules, SE_DACL_PROTECTED, SE_DACL_PROTECTED))?;
+        ok(SetKernelObjectSecurity(f.as_raw_handle(), DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, rules))?;
+    }
+    Ok(f)
+}
+
+pub fn end_socket(s: &std::net::TcpStream) {
+    use std::os::windows::io::AsRawSocket;
+    _ = s.shutdown(std::net::Shutdown::Both);
+    unsafe { windows_sys::Win32::System::IO::CancelIoEx(s.as_raw_socket() as _, std::ptr::null()) };
+}
+
 pub fn trim_working_set() {
     unsafe extern "system" {
         fn SetProcessWorkingSetSize(process: *mut std::ffi::c_void, min: usize, max: usize) -> i32;
