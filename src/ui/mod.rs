@@ -104,7 +104,6 @@ fn runs(text: &str, font: Font) -> Vec<(&str, Attrs<'static>)> {
     if !matches!(font, Font::Text | Font::Label | Font::Strong) {
         return vec![(text, plain)];
     }
-    // cosmic-text shapes a word with its first span's features, so the whole word with a digit is tabular
     let tabular = plain.clone().font_features(FontFeatures { features: vec![Feature { tag: FeatureTag::new(b"tnum"), value: 1 }] });
     let icon = attrs(Font::Icon);
     let kind = |c: char| if is_icon(c) { 2 } else { c.is_whitespace() as u8 };
