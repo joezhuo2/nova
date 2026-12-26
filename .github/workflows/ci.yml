@@ -169,8 +169,8 @@ jobs:
 
   simulator:
     name: iOS Simulator check (does not hold back a release)
-    needs: plan
-    if: needs.plan.outputs.simulator == 'true'
+    needs: [plan, release]
+    if: "!cancelled() && needs.plan.outputs.simulator == 'true'"
     runs-on: macos-latest
     continue-on-error: true
     timeout-minutes: 40
