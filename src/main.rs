@@ -5089,7 +5089,7 @@ impl State {
         let covered = self.shell.covers_scene();
         let vault = self.shell.sky.galaxy.full();
         let close = !covered && !vault && self.scene.camera.home_ratio() < CLOSE_UP && !self.scene.reduced;
-        let scene = if vault { !self.scene.camera.settled() } else { self.scene.animating() && !covered };
+        let scene = !covered && if vault { !self.scene.camera.settled() } else { self.scene.animating() };
         let moving = scene || self.shell.sky.animating() || self.ui.counting() || self.ui.breathing || self.ui.unsettled;
         let (cap, pulsing) = (self.shell.config.frame_cap(), self.ui.pulsing());
         let fast = if self.focused && self.scene.strands.len() < CROWD { ANIMATED_FRAME.max(self.display_frame) } else { BACKGROUND_ANIMATED };
@@ -5145,7 +5145,7 @@ impl State {
             }
             self.shell.drag_over(&mut self.ui, at);
         }
-        if let Some((id, since)) = self.shell.fly.take().filter(|f| f.1.elapsed() < OPEN_WAIT && !self.shell.covers_scene()) {
+        if let Some((id, since)) = self.shell.fly.take().filter(|f| !self.shell.in_vault() && f.1.elapsed() < OPEN_WAIT && !self.shell.covers_scene()) {
             match self.scene.strands.iter().find(|s| s.id == id).map(|s| s.goal()) {
                 Some(tip) => self.scene.camera.face(tip, self.scene.reduced),
                 None => self.shell.fly = Some((id, since)),

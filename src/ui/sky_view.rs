@@ -13,6 +13,7 @@ const DAY: u64 = 86_400;
 const NEW_DAYS: u64 = 3;
 const NEAR: f32 = 9.0;
 const WAIT: f32 = 0.3;
+const LATE: u64 = 60;
 const SETTLE: f32 = 2.0;
 const KEEP: f32 = 0.5;
 const MOST_NAMES: usize = 160;
@@ -85,7 +86,7 @@ pub struct Sky {
     asked: String,
     enter: bool,
     since: f32,
-    seen: HashMap<String, u32>,
+    seen: HashMap<String, (u32, u32)>,
     refresh: Option<f32>,
     loaded: bool,
     kept: (Pick, String),
@@ -285,7 +286,7 @@ impl Sky {
     }
 
     fn adopt(&mut self, atlas: Arc<Atlas>, now: f32) {
-        if *atlas == *self.atlas {
+        if Arc::ptr_eq(&atlas, &self.atlas) || *atlas == *self.atlas {
             return;
         }
         let moved = atlas.place.root != self.atlas.place.root;
@@ -357,8 +358,8 @@ impl Sky {
             (self.lit[i], self.groups_lit[a.nodes[i].group]) = (true, true);
         }
         if !calm {
-            self.pos = 0;
             self.at = self.at.filter(|i| self.lit[*i]);
+            self.pos = self.at.and_then(|i| self.order.iter().position(|k| *k == i)).unwrap_or(0);
             self.sorted = Some(want);
         }
     }
@@ -391,24 +392,28 @@ impl Sky {
     }
 
     fn watch(&mut self, store: &Store, root: &Path, now: f32) {
-        let first = self.seen.is_empty();
+        let (first, today) = (self.seen.is_empty(), crate::context::now());
         for a in &store.agents {
             let before = match self.seen.get_mut(&a.id) {
-                Some(n) if *n == a.steps_total => continue,
-                Some(n) => std::mem::replace(n, a.steps_total),
+                Some(n) if *n == (a.steps_total, a.edits) => continue,
+                Some(n) => std::mem::replace(n, (a.steps_total, a.edits)),
                 None => {
-                    self.seen.insert(a.id.clone(), a.steps_total);
-                    if first { a.steps_total } else { 0 }
+                    self.seen.insert(a.id.clone(), (a.steps_total, a.edits));
+                    if first { (a.steps_total, a.edits) } else { (0, 0) }
                 }
             };
-            let new = (a.steps_total.saturating_sub(before) as usize).min(8);
-            for s in a.steps.iter().rev().take(new) {
-                let arg = s.change.as_ref().map_or(s.arg.as_str(), |c| c.path.as_str());
+            let new = |now: u32, then: u32| (now.saturating_sub(then) as usize).min(8);
+            let edited = a.steps.iter().rev().filter(|s| s.change.is_some()).take(new(a.edits, before.1));
+            for s in a.steps.iter().rev().take(new(a.steps_total, before.0)).chain(edited) {
+                let told = if s.path.is_empty() { s.arg.as_str() } else { s.path.as_str() };
+                let arg = s.change.as_ref().map_or(told, |c| c.path.as_str());
                 if arg.is_empty() || arg.contains('\n') {
                     continue;
                 }
                 let Some(path) = relative(root, &a.folder.join(arg)) else { continue };
-                self.flash(&path, now);
+                if s.at + LATE >= today {
+                    self.flash(&path, now);
+                }
                 if s.change.is_some() || matches!(s.tool.as_str(), "Edit" | "Write" | "MultiEdit" | "NotebookEdit") {
                     self.refresh = Some(now + SETTLE);
                 }
@@ -466,6 +471,8 @@ impl Shell {
                 self.sessions.keep_vault(v);
                 (self.sky.kept, self.sky.keep_at) = ((self.sky.pick.clone(), query), None);
             }
+        } else {
+            self.sky.keep_at = None;
         }
     }
 
@@ -486,6 +493,7 @@ impl Shell {
             return None;
         }
         if on && std::mem::take(&mut self.sky.left) {
+            self.sky.stale = true;
             for p in self.panels.iter_mut().filter(|p| p.fresh() && !p.sent && ui.inputs[p.input].text().is_empty()) {
                 p.closing = true;
             }
@@ -508,7 +516,7 @@ impl Shell {
             (self.sky.asked, self.sky.at, self.sky.pos, self.sky.since) = (query.clone(), None, 0, ui.time);
             self.sky.enter &= !query.is_empty();
         }
-        let (mut searching, mut lost, mut hits) = (false, None, None);
+        let (mut searching, mut lost, mut hits) = (busy && !query.is_empty(), None, None);
         if let Some(x) = place.as_ref().filter(|_| !query.is_empty() && ready) {
             let want = (x.clone(), query.clone());
             let found = {
@@ -542,11 +550,12 @@ impl Shell {
         let cover = std::mem::replace(&mut ui.cover, covers);
         let (alpha, first) = (std::mem::replace(&mut ui.alpha, self.sky.t), ui.access.len());
         let mut action = None;
-        if ready {
-            self.sky_keys(ui, searching);
+        if ready || busy || places.len() > 1 {
+            self.sky_keys(ui, searching, busy);
             self.sky_bar(ui, &places, searching, lost.is_some());
         } else {
             self.sky.bar = Rect::default();
+            (self.sky.typing, self.sky.menu) = (false, None);
         }
         let said = self.sky_said(place.as_ref(), demo, busy, failed, lost, &hidden);
         if let Some((text, button)) = said {
@@ -556,8 +565,7 @@ impl Shell {
                         self.config.vault_hidden.retain(|h| !place.as_ref().is_some_and(|x| h.starts_with(&x.root)));
                         self.config.save();
                     }
-                    "Choose again" => action = Some(self.vault_again(place.as_ref())),
-                    _ => action = Some(Action::NotesFolder(None)),
+                    _ => action = Some(self.vault_again(place.as_ref())),
                 }
             }
         }
@@ -578,7 +586,10 @@ impl Shell {
     }
 
     fn sky_load(&mut self, ui: &mut Ui, place: Option<&Place>) -> (bool, Option<String>, bool) {
-        let Some(x) = place else { return (false, None, false) };
+        let Some(x) = place else {
+            self.sky.adopt(Arc::default(), ui.time);
+            return (false, None, false);
+        };
         if self.sky.refresh.is_some_and(|t| ui.time >= t) {
             (self.sky.refresh, self.sky.stale) = (None, true);
         }
@@ -616,7 +627,7 @@ impl Shell {
         self.sky.opened = file;
     }
 
-    fn sky_keys(&mut self, ui: &mut Ui, searching: bool) {
+    fn sky_keys(&mut self, ui: &mut Ui, searching: bool, busy: bool) {
         let palette = self.palette.as_ref().is_some_and(|m| !m.closing);
         if self.open || self.sky.menu.is_some() || self.focus.is_some() || self.sessions.searching() || self.bar_menu().is_some() || palette || self.config.first_run {
             return;
@@ -624,10 +635,12 @@ impl Shell {
         if shortcut(ui, "Ctrl+F") {
             self.sky.typing = true;
         }
-        if ui.key(NamedKey::Enter) {
+        let written = self.sky.typing && ui.input.keys.iter().any(|k| matches!(k, Key::Text(_)));
+        if (busy || !self.sky.atlas.nodes.is_empty()) && ui.key(NamedKey::Enter) {
             self.sky.enter = true;
         }
-        if self.sky.enter && !searching {
+        ui.unsettled |= written;
+        if self.sky.enter && !searching && !written {
             self.sky.enter = false;
             self.sky_go(ui, 0);
         }
@@ -1127,10 +1140,40 @@ mod tests {
         _ = std::fs::remove_dir_all(&base);
         shell.sky.stale = true;
         until(ui, shell, cam, "a folder that is gone", |ui, _| said(ui, "sky-choose") == "Choose again");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("a.md"), "back").unwrap();
+        shell.config.layout = "orbit".into();
+        (0..200).for_each(|_| _ = draw(ui, shell, cam, Vec::new(), None));
+        shell.config.layout = "vault".into();
+        until(ui, shell, cam, "coming back to Vault reads the notes again", |ui, _| said(ui, "sky-count") == "1 note");
         shell.config.notes_folder = None;
+        shell.sky.typing = true;
+        draw(ui, shell, cam, Vec::new(), None);
+        assert!(shell.sky.galaxy.dots.is_empty() && !shell.sky.typing, "a removed folder takes its stars and the search with it");
         until(ui, shell, cam, "no folder", |ui, _| said(ui, "sky-message") == NO_FOLDER);
         let at = has(ui, "sky-choose").unwrap();
         assert!(matches!(draw(ui, shell, cam, Vec::new(), Some(at)), Some(Action::NotesFolder(None))));
+        _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn the_chosen_star_keeps_its_place_in_the_list_and_a_quick_undo_settles() {
+        let (base, mut ui, mut shell, mut cam) = vault("place", &NOTES);
+        let (ui, shell, cam) = (&mut ui, &mut shell, &mut cam);
+        until(ui, shell, cam, "every star shows", |ui, _| said(ui, "sky-count") == "6 notes");
+        (0..3).for_each(|_| _ = draw(ui, shell, cam, vec![Key::Named(NamedKey::ArrowDown)], None));
+        let at = shell.sky.at.unwrap();
+        assert_eq!(shell.sky.pos, 2);
+        shell.sky.pick.days = 7;
+        draw(ui, shell, cam, Vec::new(), None);
+        assert_eq!((shell.sky.at, shell.sky.order[shell.sky.pos]), (Some(at), at));
+        shell.sky.pick.days = 0;
+        draw(ui, shell, cam, Vec::new(), None);
+        assert!(shell.sky.keep_at.is_none(), "nothing is left to save");
+        shell.sky.typing = true;
+        draw(ui, shell, cam, typed("certificate").into_iter().chain([Key::Named(NamedKey::Enter)]).collect(), None);
+        until(ui, shell, cam, "Enter waits for the words typed before it", |_, s| s.sky.at.is_some_and(|i| s.sky.atlas.nodes[i].path == "work/release.md"));
+        _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
@@ -1194,5 +1237,21 @@ mod tests {
         store.apply("a", step("other.md".into(), "Read"));
         sky.watch(&store, &root, 4.0);
         assert_eq!(sky.blinks, [(0, 3.0)]);
+        (sky.refresh, sky.blinks) = (None, Vec::new());
+        let file = root.join("work").join("plan.md").to_string_lossy().into_owned();
+        let call = |id: &str, name: &str| serde_json::json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": name, "input": {"file_path": file}}]}});
+        store.apply_line("a", &call("t1", "Read"));
+        sky.watch(&store, &root, 5.0);
+        assert!(sky.blinks == [(0, 5.0)] && sky.refresh.is_none(), "Claude's own calls name the whole path");
+        store.apply_line("a", &call("t2", "Edit"));
+        sky.watch(&store, &root, 6.0);
+        sky.refresh = None;
+        store.apply("a", crate::agents::AgentEvent::File { path: file.clone(), added: 1, removed: 0, hunks: Vec::new() });
+        sky.watch(&store, &root, 90.0);
+        assert!(sky.blinks == [(0, 90.0)] && sky.refresh.is_some(), "an edit allowed later is read when it lands");
+        let old = crate::agents::Step { tool: "Read".into(), arg: file, at: 5, ..Default::default() };
+        store.apply("a", crate::agents::AgentEvent::Step(old));
+        sky.watch(&store, &root, 95.0);
+        assert_eq!(sky.blinks, [(0, 90.0)], "a chat read from disk does not blink for what it did long ago");
     }
 }

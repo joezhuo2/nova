@@ -427,7 +427,8 @@ fn links_and_tags(text: &str) -> (Vec<String>, Vec<String>, bool) {
     let (mut tags, mut pinned) = told_by_front(text);
     let (mut links, mut fence) = (Vec::new(), false);
     for line in text[front(text).len()..].lines() {
-        if ["```", "~~~"].iter().any(|f| line.trim_start().starts_with(f)) {
+        let start = line.trim_start();
+        if start.starts_with("~~~") || start.strip_prefix("```").is_some_and(|r| !r.trim_start_matches('`').contains('`')) {
             fence = !fence;
         }
         if fence {
@@ -990,7 +991,7 @@ mod tests {
         let (links, tags, pinned) = links_and_tags(text);
         assert_eq!(links, ["./../b c.md", "me", "projects/nova"]);
         assert_eq!((tags, pinned), (vec!["big idea".to_string(), "todo".into(), "work".into()], true));
-        let (links, tags, pinned) = links_and_tags("---\ntags:\n  - one\n  - pinned\nname: x\n---\n[[a\\|b]] é%zz [q](é%.md)");
+        let (links, tags, pinned) = links_and_tags("---\ntags:\n  - one\n  - pinned\nname: x\n---\n[[a\\|b]] é%zz\n```code```\n[q](é%.md)");
         assert_eq!((links, tags, pinned), (vec!["./é%.md".to_string(), "a".into()], vec!["one".to_string(), "pinned".into()], true));
     }
 

@@ -540,7 +540,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 }
                 let (name, input) = (b["name"].as_str().unwrap_or_default(), &b["input"]);
                 let detail = if name == "NotebookEdit" { super::notebook::edit(input) } else { String::new() };
-                emit(own, AgentEvent::Step(Step { tool: name.into(), arg: main_arg(input), detail, id: text(&b["id"]), ..Default::default() }));
+                emit(own, AgentEvent::Step(Step { tool: name.into(), arg: main_arg(input), path: text(if input["file_path"].is_null() { &input["notebook_path"] } else { &input["file_path"] }), detail, id: text(&b["id"]), ..Default::default() }));
                 if let Some(tool) = name.strip_prefix(super::chrome::TOOLS) {
                     emit(own, AgentEvent::Browsing { doing: super::chrome::doing(tool, input), at: 0 });
                 }

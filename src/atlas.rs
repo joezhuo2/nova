@@ -187,11 +187,12 @@ fn resolve(leaves: &[Leaf]) -> Vec<Vec<usize>> {
         parts.join("/")
     };
     leaves.iter().enumerate().map(|(i, l)| {
-        let find = |link: &String| match link.strip_prefix("./") {
-            Some(to) => whole.get(&bare(&beside(&l.path, to))).or_else(|| whole.get(&bare(to))).copied(),
-            None => {
-                let to = link.to_lowercase();
-                let to = to.strip_suffix(".md").unwrap_or(&to).trim_matches('/');
+        let find = |link: &String| {
+            let to = link.to_lowercase();
+            let to = to.strip_suffix(".md").unwrap_or(&to).trim_matches('/');
+            if to.starts_with("./") || to.starts_with("../") {
+                whole.get(&beside(&l.path.to_lowercase(), to)).or_else(|| whole.get(to.trim_start_matches("./"))).copied()
+            } else {
                 whole.get(to).copied().or_else(|| {
                     let same = named.get(to.rsplit('/').next()?)?;
                     let fits = |k: &&usize| !to.contains('/') || bare(&leaves[**k].path).ends_with(&format!("/{to}"));
@@ -298,7 +299,7 @@ mod tests {
             leaf("projects/nova/nova.md", &["nova-build", "me", "./../halo/build.md", "gone", "nova"]),
             leaf("projects/nova/build.md", &[]),
             leaf("projects/nova/nova-build.md", &["build"]),
-            leaf("projects/halo/build.md", &["nova/build", "Projects/Nova/Nova.md"]),
+            leaf("projects/halo/build.md", &["../nova/build", "Projects/Nova/Nova.md"]),
             leaf("me.md", &["./projects/nova/nova.md"]),
         ];
         let a = atlas(&leaves, &mut Places::default());

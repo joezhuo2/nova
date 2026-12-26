@@ -98,6 +98,7 @@ pub struct FileStat {
 pub struct Step {
     pub tool: String,
     pub arg: String,
+    pub path: String,
     pub at: u64,
     pub detail: String,
     pub id: String,
@@ -303,6 +304,7 @@ pub struct Agent {
     pub steps: VecDeque<Step>,
     pub diffs: VecDeque<Diff>,
     pub steps_total: u32,
+    pub edits: u32,
     pub tools: BTreeMap<String, u32>,
     pub messages: VecDeque<Message>,
     pub past: Vec<Message>,
@@ -399,6 +401,7 @@ impl Agent {
             steps: VecDeque::new(),
             diffs: VecDeque::new(),
             steps_total: 0,
+            edits: 0,
             tools: BTreeMap::new(),
             messages: VecDeque::new(),
             past: Vec::new(),
@@ -674,6 +677,7 @@ impl Agent {
                 let f = self.files.entry(path.clone()).or_default();
                 f.added += added;
                 f.removed += removed;
+                self.edits += 1;
                 let change = Some(Change { path: path.clone(), stat: FileStat { added, removed }, line: hunks.first().map_or(1, diff::Hunk::line) });
                 let mine = |s: &Step| s.change.is_none() && EDIT_TOOLS.contains(&s.tool.as_str()) && !s.arg.is_empty() && (path.ends_with(&s.arg) || path.starts_with(&s.arg));
                 match self.steps.iter_mut().rev().find(|s| mine(s)) {
