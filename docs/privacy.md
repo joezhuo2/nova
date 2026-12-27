@@ -22,7 +22,8 @@
   `%LOCALAPPDATA%/nova/made` until you delete them. While a provider's CLI
   makes one, Nova refuses everything it asks to do except use its image and
   video tools.
-- Settings live in `%APPDATA%/nova/config.toml`.
+- Settings live in `%APPDATA%/nova/config.toml`. When Nova finds a settings file
+  damaged, it keeps a copy next to it that ends in `.bad`.
 - Privacy mode changes only what Nova draws, says to screen readers and puts in
   notifications; saved files and what agents get stay as they are. For **When
   sharing**, Windows tells Nova when a window opens or closes, and Nova reads
@@ -59,7 +60,8 @@
   or refresh it, keeps what it finds in memory and sends it nowhere.
 - An SSH password you type stays in Nova's memory until Nova quits or the
   server refuses it. It is never written to `config.toml`, logs or notices and
-  never put on a command line; `ssh` gets it from Nova over a local
+  answers only the same question again, never a request for a one-time code. It
+  is never put on a command line; `ssh` gets it from Nova over a local
   connection that only answers with a per-run token.
 - Each chat Nova starts on this PC gets Nova's own tools: the preview's
   seven, and the chat-to-chat ones while Chats can call other chats is on or the

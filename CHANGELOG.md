@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.8.2] - 2026-12-27
+
+Many fixes for problems that new users would meet first.
+
+**Starting**
+
+- Nova starts on a PC without the Visual C++ runtime. Before, a fresh Windows could show a missing DLL message instead of Nova.
+- A Claude Code that was installed with npm is found.
+- On a PC without a usable DirectX 12 driver Nova tries the other graphics systems, and if none works it says so instead of closing without a word.
+- Starting Nova twice quickly opens one Nova, not two.
+
+**Freezes and crashes**
+
+- **Nova no longer freezes when agents write a lot at once.** With many chats, the window, the tray icon and its menu could stay stuck for minutes.
+- When the graphics driver restarts, Nova goes on drawing. Before, the window stayed frozen until you restarted Nova.
+- A large paste and a file with one very long line no longer hang the window, and removing a worktree runs in the background.
+- Fixed crashes from the arrow keys in very small windows, from Vim's visual mode after deleting the marked text, and from deeply nested maths in a reply.
+
+**Your work is kept**
+
+- Quitting asks first when a file in the editor has unsaved changes, and messages that wait in a chat's queue are there again after a restart.
+- A damaged settings, rules or cards file is kept as a `.bad` copy next to it and Nova tells you. Before, Nova started with the defaults and saved them over your file, permission rules included. Settings are now saved in one step, so a crash or a full disk leaves the old file.
+- Long drafts are kept (up to 4 MB, was 100 KB), text replaced through an input method can be undone, and a half-written message to a subagent is still there when you come back to it.
+- Saving a file with mixed line endings keeps the kind most of its lines have.
+- After two crashes in a row, Nova still offers to resume the chats that ran.
+
+**Agents**
+
+- When an agent asks for two permissions at once, you get both. Before, the first request was lost and the chat waited for ever.
+- When Claude Code stops with an error, the chat shows what it said.
+- Permission rules read `$'...'` strings, curly quotes and unusual line breaks the way the shells do, so a denied command cannot hide behind them.
+- Stopping a chat of another provider ends its helper processes too, also while it is still starting.
+- Auto-fix, auto-merge and waiting restarts go on while Nova is in the tray.
+- Daily schedules keep their time of day when the clocks or the time zone change.
+- A saved SSH password answers only the question it was typed for, not a request for a one-time code.
+- `Enter` and `Delete` in the session search act on the chat you picked, also when the list moves at that moment.
+- A chat is no longer shown as open in another program after Windows gives that program's number to something else.
+- Sharing an MCP server with another CLI never replaces a settings file Nova cannot read.
+
+**Updates**
+
+- Nova looks for updates every 6 hours, not only at start. A slow download is no longer cut off after 10 minutes, and an installer that cannot start is not tried again and again.
+
 ## [0.8.1] - 2026-12-26
 
 - **Lessons can be accepted by themselves.** Turn on **Settings > Behaviour > Accept lessons without asking** (off by default) and Nova uses new lessons at once and tells you. Remove any of them in the **Lessons** tab. Lessons that already wait stay for you to decide.

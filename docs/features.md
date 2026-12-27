@@ -1029,7 +1029,7 @@ Proposed notes are decided in Orbit or Console's Notes tab.
   removes it, and several keep their order. It is sent before your text as
   Markdown quote lines (`> `), and the sent message shows it as a quote, a long
   one cut over **Show more**. Quotes stay with their chat's draft, also after a
-  restart (one over 100 KB is not saved then; your text is). A selection that
+  restart (one over 4 MB is not saved then; your text is). A selection that
   crosses your own messages quotes only the agent's. A `/command`, `!command` or
   `#note` runs as always and leaves the quotes in the box for the next message.
 - `Ctrl+G` opens the message in your default app for `.md` files. Each time
@@ -1667,15 +1667,16 @@ Proposed notes are decided in Orbit or Console's Notes tab.
   report it writes under `~/.claude/usage-data` in your browser. It uses
   tokens from your plan and can take a few minutes.
 - Close hides Nova to the tray, and agents keep running. Quitting or updating
-  while agents work first shows a card with how many agents stop: **Quit**
-  or **Update**, or **Not now** (`Esc`). Enter alone does not
+  while agents work, or while a file in the editor has unsaved changes, first
+  shows a card that says so: **Quit** or **Update**, or **Not now** (`Esc`). Enter alone does not
   stop them.
 - Opening Nova again while it runs shows the window that is already open.
 - `Ctrl+Alt+N` shows or hides Nova from anywhere in Windows.
 - Right-click the tray icon for Show, switches for **Notifications**, **Quiet
   hours** and **Launch at login**, the update item and Quit. Quiet hours come
   back as you last set them, or 22:00 to 07:00 the first time. **Up to
-  date** checks GitHub for a new release. **Update found** downloads the
+  date** checks GitHub for a new release; with automatic updates on, Nova also
+  checks at start and every 6 hours. **Update found** downloads the
   installer, closes Nova and installs it. A download button also shows beside
   the `☰` menu when an update is found, and the More menu's **Check for updates**
   row does the same as the tray item.
