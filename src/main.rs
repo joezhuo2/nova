@@ -186,6 +186,19 @@ fn alert_for(was: Status, now: Status, root: bool) -> Option<Alert> {
     }
 }
 
+fn turn_began(line: &Value) -> bool {
+    matches!(line["type"].as_str(), Some("assistant" | "user" | "stream_event" | "result")) || line["subtype"] == "init"
+}
+
+const WAKERS: [&str; 2] = ["ScheduleWakeup", "CronCreate"];
+
+fn rested(since: &mut HashMap<String, Instant>, idle: Vec<String>, now: Instant, after: Duration) -> Vec<String> {
+    since.retain(|id, _| idle.contains(id));
+    let over: Vec<String> = idle.into_iter().filter(|id| now.duration_since(*since.entry(id.clone()).or_insert(now)) >= after).collect();
+    since.retain(|id, _| !over.contains(id));
+    over
+}
+
 const NO_GOAL: &str = "A picture or video model cannot work on a goal: pick another model first";
 
 fn hears(c: &Config, a: &Agent, root: &Agent, called: bool) -> bool {
@@ -406,6 +419,8 @@ struct State {
     early: Vec<(String, String, Value)>,
     idle_asks: HashSet<String>,
     restarts: Vec<String>,
+    resting: HashMap<String, Instant>,
+    booting: HashMap<String, Start>,
     promoting: Vec<String>,
     waking: Vec<(String, Action)>,
     woken: HashMap<String, Instant>,
@@ -631,6 +646,7 @@ impl State {
         agents::set_fade_minutes(c.fade_minutes);
         ui::editor::set_editor(&c.file_editor);
         scene::live::set_max_strands(c.max_strands);
+        platform::limit_cpu(c.cpu_limit);
         scene::live::set_model_colors(&c.strand_colors);
         local::set_servers(&c.servers);
         ui::bar::set_models(c.picks());
@@ -651,6 +667,15 @@ impl State {
         self.limit_seen(&root);
         self.halt_goal(&root, "you stopped it");
         self.left_loop(&root, "the user stopped the {who}");
+        if self.store.get(&root).is_some_and(Agent::busy) {
+            if let Some(s) = self.booting.remove(&root) {
+                self.starts.insert(root.clone(), s);
+            }
+            if self.starts.contains_key(&root) {
+                self.drivers.iter_mut().filter(|d| d.id == root).for_each(|d| d.tree = true);
+                return self.start_failed(&root, &serde_json::json!({"stopped": true}));
+            }
+        }
         if let Some(Err(e)) = self.drivers.iter_mut().find(|d| d.id == root).map(|d| d.interrupt()) {
             self.shell.notice = Some(format!("Could not stop: {e}"));
         }
@@ -674,7 +699,7 @@ impl State {
             t.resolved = false;
             self.shell.config.save();
         }
-        if let (Some(s), Some(id)) = (self.starts.get_mut(id), uuid.clone()) {
+        if let (Some(s), Some(id)) = (self.start_of(id), uuid.clone()) {
             s.sent.push(Sent { id, text: text.into(), keep: false });
         }
         let text = agents::relay::shown(text).unwrap_or_else(|| text.into());
@@ -726,7 +751,7 @@ impl State {
             return None;
         }
         let id = self.drivers.get(n).map_or(id.into(), |d| d.id.clone());
-        if let Some(m) = self.starts.get_mut(&id).and_then(|s| s.sent.last_mut()).filter(|m| m.text.ends_with(text)) {
+        if let Some(m) = self.start_of(&id).and_then(|s| s.sent.last_mut()).filter(|m| m.text.ends_with(text)) {
             m.keep = keep;
             if !keep {
                 m.text.clear();
@@ -820,10 +845,22 @@ impl State {
     }
 
     fn unmode(&mut self, id: &str) {
-        if !self.ultra(id) {
-            return;
-        }
+        let Some((name, mode)) = self.shell.moded.get(id).and_then(|m| config::WORK_MODES.into_iter().find(|w| w.1 == m)) else { return };
         self.shell.keep_mode(id, config::NO_MODE);
+        self.persisting.remove(id);
+        if mode != modes::ULTRACODE {
+            let effort = self.shell.config.effort.clone();
+            if let Some(a) = self.store.agents.iter_mut().find(|a| a.id == id && mode == "feather" && a.effort.as_deref() == Some("low")) {
+                a.effort = Some(effort);
+            }
+            let busy = self.store.get(id).is_some_and(|a| a.busy() || !a.tasks.is_empty());
+            if self.drivers.iter().any(|d| d.id == id) && !self.restarts.iter().any(|r| r == id) {
+                self.restarts.push(id.into());
+                self.restart_idle();
+            }
+            let when = if busy { " once this turn and its background tasks end" } else { "" };
+            return (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("{name} mode is off for this chat{when}")));
+        }
         let claude = self.store.get(id).is_none_or(|a| modes::claude(&a.model));
         if let Some(d) = self.drivers.iter_mut().find(|d| d.id == id) {
             match claude {
@@ -1091,6 +1128,36 @@ impl State {
         self.drivers.retain(|d| !ready.contains(&&d.id));
     }
 
+    fn may_end(&self, id: &str) -> bool {
+        let live = |id: &str| self.drivers.iter().any(|d| d.id == id);
+        let rests = |a: &Agent| {
+            let waits = a.tools.keys().any(|t| WAKERS.contains(&t.as_str()));
+            a.status == Status::Waiting && a.tasks.is_empty() && !a.messages.is_empty() && a.unsent.is_none() && !waits
+        };
+        self.store.get(id).is_some_and(rests)
+            && self.free(id)
+            && self.remote_chosen.get(id) != Some(&true)
+            && !self.starts.contains_key(id)
+            && !self.shell.has_queued(id)
+            && !self.shell.goals.get(id).is_some_and(goal::Goal::working)
+            && !self.shell.team.loops.iter().any(|l| l.state == team::State::On && [&l.caller, &l.builder, &l.checker].into_iter().any(|c| c == id))
+            && !self.reports.iter().any(|r| r.caller == id || r.chat == id)
+            && !self.owed.contains(id)
+            && !self.store.called.iter().any(|(chat, by)| (chat == id && live(by)) || (by == id && self.store.get(chat).is_some_and(Agent::busy)))
+            && !self.store.agents.iter().any(|a| a.id != id && a.busy() && root_of(&self.store, &a.id) == id)
+            && self.unresumable(id).is_none()
+    }
+
+    fn end_idle(&mut self) {
+        let after = Duration::from_secs(u64::from(self.shell.config.idle_end) * 60);
+        if self.demo || after.is_zero() {
+            return self.resting.clear();
+        }
+        let idle: Vec<String> = self.drivers.iter().map(|d| d.id.clone()).filter(|id| self.may_end(id)).collect();
+        let over = rested(&mut self.resting, idle, Instant::now(), after);
+        self.drivers.retain(|d| !over.contains(&d.id));
+    }
+
     /// Forks the session from just before user message `at`, with that message back in the prompt; `restore` also puts files back as they were then.
     fn rewind(&mut self, from: &str, at: &str, restore: bool, resend: Option<String>, found: Option<Option<String>>) {
         self.whole(from);
@@ -1218,8 +1285,8 @@ impl State {
     }
 
     fn started(&mut self, id: &str) {
-        let Some(s) = self.starts.remove(id) else { return };
-        if let Some((reply, said)) = s.reply {
+        let Some(mut s) = self.starts.remove(id) else { return };
+        if let Some((reply, said)) = s.reply.take() {
             _ = reply.send(Ok(said));
         }
         if s.woke {
@@ -1228,6 +1295,14 @@ impl State {
             if let Some(caller) = self.store.called.get(id).cloned().filter(|_| self.shell.config.project_of(id).is_some()) {
                 self.reports.push(calls::Report { caller, chat: id.into(), asks: false, stopped: true, at: Instant::now() });
             }
+        }
+        self.booting.insert(id.into(), s);
+    }
+
+    fn start_of(&mut self, id: &str) -> Option<&mut Start> {
+        match self.starts.get_mut(id) {
+            Some(s) => Some(s),
+            None => self.booting.get_mut(id),
         }
     }
 
@@ -1238,7 +1313,9 @@ impl State {
         let missing = line["missing"] == true && agents::acp::provider(&model).is_none();
         let local = local::is(&model);
         let folder = s.launch.folder.clone();
+        let stopped = line["stopped"] == true;
         let why = match (missing, local) {
+            _ if stopped => "Stopped before it started".to_string(),
             (true, _) => {
                 crash::log(&format!("Could not start claude in {}: {said}", folder.display()));
                 "Claude Code is not installed: install it in Manage > Installation".to_string()
@@ -1279,7 +1356,8 @@ impl State {
                 self.shell.unborn.insert(id.into(), Unborn { launch: s.launch, token: s.token, lead: s.lead });
             }
             self.shell.role_lost(id);
-            [AgentEvent::Failed(why.clone()), AgentEvent::Exited, AgentEvent::Status(Status::Error)].into_iter().for_each(|e| self.store.apply(id, e));
+            let ends = if stopped { vec![AgentEvent::Status(Status::Done), AgentEvent::Exited] } else { vec![AgentEvent::Failed(why.clone()), AgentEvent::Exited, AgentEvent::Status(Status::Error)] };
+            ends.into_iter().for_each(|e| self.store.apply(id, e));
         } else {
             self.unstart(id, from.as_deref());
         }
@@ -1302,7 +1380,7 @@ impl State {
         if missing {
             self.shell.open_setup(&mut self.ui);
         }
-        (self.shell.notice_ok, self.shell.notice) = (false, Some(why.clone()));
+        (self.shell.notice_ok, self.shell.notice) = (stopped, Some(why.clone()));
         let run = s.run.and_then(|run| schedule::unsent(&mut self.shell.config.schedules, &run, id));
         for i in waiting.into_iter().chain(run) {
             self.schedule_ran(i, Some(why.clone()));
@@ -1411,6 +1489,7 @@ impl State {
         self.run_schedules(true);
         self.continue_reset();
         self.restart_idle();
+        self.end_idle();
         self.follow_plan();
         for a in self.store.agents.iter_mut().filter(|a| a.dirs.is_empty()) {
             if let Some(d) = self.dirs.get(&a.id) {
@@ -3642,6 +3721,9 @@ impl State {
                 }
                 _ => {}
             }
+            if line.as_ref().is_none_or(turn_began) {
+                self.booting.remove(&id);
+            }
             let Some(mut line) = line else {
                 if let Some((reply, _)) = self.starts.remove(&id).and_then(|s| s.reply) {
                     _ = reply.send(Err("The chat was stopped before it started".into()));
@@ -5600,6 +5682,8 @@ impl ApplicationHandler<UserEvent> for App {
             early: Vec::new(),
             idle_asks: HashSet::new(),
             restarts: Vec::new(),
+            resting: HashMap::new(),
+            booting: HashMap::new(),
             promoting: Vec::new(),
             waking: Vec::new(),
             woken: HashMap::new(),
@@ -6154,6 +6238,24 @@ mod tests {
         let off = Config { notifications: false, ..Config::default() };
         assert!(!usage_in_app(false, &on), "an unseen window gets a Windows toast");
         assert!(usage_in_app(false, &off) && usage_in_app(true, &on), "with Notifications off, or the window in front, it is an in-app notice");
+    }
+
+    #[test]
+    fn a_chat_rests_after_its_whole_idle_time_and_any_work_starts_it_over() {
+        let (mut since, start, after) = (HashMap::new(), Instant::now(), Duration::from_secs(300));
+        let mut at = |idle: &[&str], secs: u64| rested(&mut since, idle.iter().map(|s| s.to_string()).collect(), start + Duration::from_secs(secs), after);
+        assert!(at(&["a", "b"], 0).is_empty());
+        assert!(at(&["a"], 200).is_empty(), "b works again");
+        assert_eq!(at(&["a", "b"], 300), ["a"], "b starts over");
+        assert!(at(&["b"], 599).is_empty());
+        assert_eq!(at(&["b"], 600), ["b"]);
+    }
+
+    #[test]
+    fn a_start_lasts_until_the_first_turn_begins() {
+        let line = |t: &str, sub: &str| serde_json::json!({"type": t, "subtype": sub});
+        assert!([line("system", "hook_started"), line("system", "hook_response"), line("control_response", "")].iter().all(|l| !turn_began(l)));
+        assert!([line("system", "init"), line("stream_event", ""), line("assistant", ""), line("result", "success")].iter().all(turn_began));
     }
 
     #[test]

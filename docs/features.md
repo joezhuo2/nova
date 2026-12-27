@@ -315,7 +315,8 @@ Proposed notes are decided in Orbit or Console's Notes tab.
   feather or ultracode mode. It shows the icon of the mode that is on, or of the last one you
   used, or a bolt before you use any. With a chat Nova has run in
   focus, it shows that chat's mode instead, also after a restart. One mode is on at a time, and a chat
-  keeps the mode it started with. [When to use each mode](modes.md) has advice and results.
+  keeps the mode it started with until you click that mode's lit icon in the menu, which turns it
+  off for the chat and for new agents. The chat's session restarts for that once it is idle. [When to use each mode](modes.md) has advice and results.
   - **Fast mode** is the provider's own: quicker answers at a higher price, on
     Claude and Codex models that have it.
   - **Persistent mode** lets a Codex chat keep working on one task for up to 24
@@ -1797,6 +1798,19 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
   Nova does not enforce it. A place frees itself when its chat ends, after its
   time limit (20 minutes unless the chat says otherwise), or when its Nova
   window is gone.
+- **Settings > New agents > End idle chats after** (5 minutes at first, 0 is never,
+  `idle_end` in `config.toml`) closes the agent of a chat that has done nothing for
+  that long, with the MCP servers it started, which frees their memory. The chat stays
+  where it is, and your next message resumes it, a few seconds slower. A chat stays
+  open while it works, waits for you, has background tasks, a goal, a review loop, a
+  queued message or a wake-up it set itself, while a chat it started works, or when you
+  turned Remote control on for it by hand. A chat that is remote only by default does
+  end, and leaves the phone until you write to it in Nova. Dispatch from phone keeps
+  running.
+- **Settings > New agents > CPU limit for agents** (Windows, 0 at first, which is no
+  limit, `cpu_limit`) caps the processor all agents and what they start, builds
+  included, use together, as a percent of the whole computer. A change applies at once.
+  Agents inside WSL or on another machine are not counted.
 - `list_targets` and `start_chat` suggest a model by how hard the task is and
   what is left of each plan. Nova never switches the model by itself.
 - Nova tells the coordinator once when all checks of a commit on its or its

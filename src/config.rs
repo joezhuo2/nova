@@ -179,6 +179,8 @@ pub struct Config {
     pub ultracode: bool,
     pub run_size: u32,
     pub heavy_places: u32,
+    pub idle_end: u32,
+    pub cpu_limit: u32,
     pub auto_ultracode: bool,
     pub build_standards: bool,
     pub thread_eco: bool,
@@ -364,6 +366,8 @@ impl Default for Config {
             ultracode: false,
             run_size: RUN_SIZE,
             heavy_places: crate::joint::PLACES,
+            idle_end: IDLE_END,
+            cpu_limit: 0,
             auto_ultracode: false,
             build_standards: false,
             thread_eco: true,
@@ -444,6 +448,7 @@ impl Default for Config {
 }
 
 pub const COMPACT_AT: u64 = 400_000;
+pub const IDLE_END: u32 = 5;
 pub const WORK_MODES: [(&str, &str); 5] = [("Fast", "fast"), ("Persistent", "persistent"), ("Eco", "eco"), ("Feather", "feather"), ("Ultracode", crate::modes::ULTRACODE)];
 pub const RUN_SIZE: u32 = 10;
 pub const IDLE_CPU: f64 = 1.0;
@@ -593,6 +598,8 @@ fn parse(text: &str) -> Config {
     (c.worktree, c.fast_mode, c.wide_context, c.persistent, c.eco, c.feather) = (flag("worktree", false), flag("fast_mode", false), flag("wide_context", true), flag("persistent", false), flag("eco", false), flag("feather", false));
     (c.ultracode, c.auto_ultracode) = (flag("ultracode", false), flag("auto_ultracode", false));
     c.heavy_places = t.get("heavy_places").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).filter(|n| *n > 0).unwrap_or(crate::joint::PLACES);
+    c.idle_end = t.get("idle_end").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(IDLE_END);
+    c.cpu_limit = t.get("cpu_limit").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).filter(|n| *n <= 100).unwrap_or(0);
     c.run_size = t.get("run_size").and_then(Value::as_integer).and_then(|n| n.try_into().ok()).unwrap_or(RUN_SIZE);
     let on = c.mode_on().map_or("", |i| WORK_MODES[i].1);
     c.set_mode(on);
@@ -803,6 +810,8 @@ pub fn render(c: &Config) -> String {
     }
     t.insert("run_size".into(), Value::Integer(c.run_size.into()));
     t.insert("heavy_places".into(), Value::Integer(c.heavy_places.into()));
+    t.insert("idle_end".into(), Value::Integer(c.idle_end.into()));
+    t.insert("cpu_limit".into(), Value::Integer(c.cpu_limit.into()));
     t.insert("last_mode".into(), Value::String(c.last_mode.clone()));
     t.insert("chrome".into(), Value::Boolean(c.chrome));
     t.insert("wide_context".into(), Value::Boolean(c.wide_context));
@@ -1736,6 +1745,10 @@ hidden_models = [\"claude-fable-5-2\"]");
         assert_eq!((parse("").run_size, parse("").auto_ultracode), (RUN_SIZE, false));
         assert_eq!(["", "heavy_places = 0", "heavy_places = 5"].map(|t| parse(t).heavy_places), [2, 2, 5]);
         assert_eq!(parse(&render(&Config { heavy_places: 3, ..Config::default() })).heavy_places, 3);
+        assert_eq!(["", "idle_end = 0", "idle_end = 30", "idle_end = -1"].map(|t| parse(t).idle_end), [5, 0, 30, 5]);
+        assert_eq!(["", "cpu_limit = 40", "cpu_limit = 400"].map(|t| parse(t).cpu_limit), [0, 40, 0]);
+        let kept = parse(&render(&Config { idle_end: 0, cpu_limit: 25, ..Config::default() }));
+        assert_eq!((kept.idle_end, kept.cpu_limit), (0, 25));
         let ultra = parse(&render(&Config { ultracode: true, run_size: 4, auto_ultracode: true, ..Config::default() }));
         assert_eq!((ultra.mode_on(), ultra.run_size, ultra.auto_ultracode), (Some(4), 4, true));
         assert_eq!(ultra.launch_args(None)[1..3], ["--settings".to_string(), r#"{"ultracode":true}"#.into()], "Claude Code's own ultracode");
