@@ -1,13 +1,14 @@
 use super::{HANDED, NOTIFY, QUICK_HOTKEY, QUIET, SHOW_HOTKEY, SINK, TrayEvent, send};
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, OnceLock};
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VkKeyScanW};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectCpuRateControlInformation,
     JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
@@ -131,6 +132,32 @@ pub fn hwnd(window: &Window) -> HWND {
         Ok(RawWindowHandle::Win32(h)) => h.hwnd.get() as HWND,
         _ => null_mut(),
     }
+}
+
+fn agents_job() -> HANDLE {
+    static JOB: OnceLock<usize> = OnceLock::new();
+    *JOB.get_or_init(|| unsafe {
+        let job = CreateJobObjectW(null(), null());
+        if !job.is_null() {
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as _, size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
+        }
+        job as usize
+    }) as HANDLE
+}
+
+pub fn limited(child: &std::process::Child) -> bool {
+    unsafe { AssignProcessToJobObject(agents_job(), std::os::windows::io::AsRawHandle::as_raw_handle(child) as HANDLE) != 0 }
+}
+
+pub fn limit_cpu(percent: u32) -> bool {
+    let mut info = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION::default();
+    if (1..100).contains(&percent) {
+        info.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
+        info.Anonymous.CpuRate = percent * 100;
+    }
+    unsafe { SetInformationJobObject(agents_job(), JobObjectCpuRateControlInformation, &info as *const _ as _, size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32) != 0 }
 }
 
 /// Every child Nova starts joins Nova's job, so closing or killing Nova also ends them.
@@ -679,6 +706,16 @@ mod tests {
         assert_eq!(crate::platform::handed(), ["nova-toast:open/abc"]);
         assert!(crate::platform::handed().is_empty(), "each hand-over is taken once");
         unsafe { DestroyWindow(hwnd) };
+    }
+
+    #[test]
+    fn agents_take_a_cpu_limit_and_lose_it_again() {
+        let ping = std::path::Path::new(&std::env::var("SystemRoot").unwrap()).join("System32/ping.exe");
+        let mut child = std::process::Command::new(ping).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        assert!(super::limited(&child));
+        assert!([20, 0, 0, 100].into_iter().all(super::limit_cpu));
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]

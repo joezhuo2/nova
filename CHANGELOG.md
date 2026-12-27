@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.3] - 2026-12-27
+
+- **Idle chats give their memory back.** A chat that has done nothing for 5 minutes has its agent closed, along with the MCP servers it started. The chat stays where it is, and your next message brings it back. Change the time in **Settings > New agents > End idle chats after**; 0 is never. A chat stays open while it works, waits for you or has something running, and when you turned Remote control on for it by hand.
+- **A CPU limit for agents.** **Settings > New agents > CPU limit for agents** (Windows) caps what all agents and the builds they start use together, as a percent of the computer. Off by default.
+- **A mode can be turned off for the open chat.** Click the lit mode again and the chat stops using it, not only new agents. Before, this worked for ultracode alone.
+- The mode and specialization that are on are lit in blue, in the row of icons as well as on the bar.
+- Fixed: Stop did nothing while a chat was still starting Claude Code. It now ends the start at once and puts your message back in the message box.
+
 ## [0.8.2] - 2026-12-27
 
 Many fixes for problems that new users would meet first.

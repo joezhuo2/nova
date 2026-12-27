@@ -34,6 +34,7 @@ pub const TAB_MARK: [f32; 4] = ACTION;
 const HERE: [f32; 4] = [0.35, 0.55, 1.0, 1.0];
 pub const SELECTED: [f32; 4] = veil(HERE, 0.2);
 pub const RING: [f32; 4] = veil(HERE, 0.85);
+pub const LIT: [u8; 4] = [160, 196, 255, 255];
 pub const IN_USE: [f32; 4] = veil(HERE, 0.9);
 #[cfg(windows)]
 pub const PAGE_RING: &str = "rgb(59 130 246)";

@@ -60,7 +60,7 @@ Every interface colour is named by its role in `ui/theme.rs`, so a role changes 
 | Role | Colour | Used for, and nothing else |
 |---|---|---|
 | Act here | Nova orange `#FF7A1A` (`ACTION`), darker behind words (`ACTION_FILL`) | Caret, focus ring, send, the primary button, the mark under the active tab |
-| Where you are | Blue (`HERE`) | Selected row or choice, pane in use, drop target |
+| Where you are | Blue (`HERE`) | Selected row or choice, pane in use, drop target; as an icon (`LIT` `#A0C4FF`), the mode and specialization that are on |
 | Text | Three solid tones: `TEXT` `#ECEEF4`, `DIM` `#C4C6CC`, `FAINT` `#A5A7AD` | Primary, secondary, faint. Never made by lowering opacity, so words stay clear over a bright strand; opacity is only for fades and disabled rows |
 | On | White with a dark knob or tick (`ON`) | Switches and check boxes |
 | Neutral washes | White at a low opacity (`KEY`, `HOVER`, `KEY_HOVER`, `MARKED`, `MINE`) | Buttons, hovers, selected text, the tint behind what you sent |

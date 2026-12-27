@@ -88,6 +88,10 @@ pub fn hwnd(window: &Window) -> &Window {
     window
 }
 
+pub fn limited(_: &std::process::Child) {}
+
+pub fn limit_cpu(_: u32) {}
+
 // Nova leads its own process group; on a normal exit the group, its children included, gets SIGTERM
 pub fn end_children_with_nova() {
     extern "C" fn end() {

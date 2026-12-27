@@ -50,6 +50,7 @@ impl Launch {
 
 pub struct Driver {
     pub window: u64,
+    pub tree: bool,
     pub id: String,
     proc: Arc<Mutex<Proc>>,
     say: Say,
@@ -248,6 +249,7 @@ fn claude(id: &str, launch: &Launch, mut args: Vec<String>, lines: Receiver<Valu
         crate::local::clear(&mut cmd, &env);
     }
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    crate::platform::limited(&child);
     if let Some(model) = launch.model.as_deref().filter(|_| local.is_some()) {
         crate::local::chose(id, model);
     }
@@ -285,7 +287,7 @@ impl Driver {
                 before();
                 other(&own, &launch, (agent, rx), &tail, say)
             });
-            return Driver { id, proc, say, stdin: None, acp: Some(tx), requests: 0, sent: Vec::new(), stderr, window: 0 };
+            return Driver { id, proc, say, stdin: None, acp: Some(tx), requests: 0, sent: Vec::new(), stderr, window: 0, tree: true };
         }
         let mut args = crate::remote::trim_args(&launch.folder, &launch.args);
         let servers = crate::calls::take_servers(&mut args);
@@ -295,7 +297,7 @@ impl Driver {
             before();
             claude(&own, &launch, args, lines, tail, say)
         });
-        let mut driver = Driver { id, proc, say, stdin: Some(stdin), acp: None, requests: 0, sent: Vec::new(), stderr, window };
+        let mut driver = Driver { id, proc, say, stdin: Some(stdin), acp: None, requests: 0, sent: Vec::new(), stderr, window, tree: false };
         _ = driver.control(json!({"subtype": "initialize"}));
         if let Some(servers) = servers {
             _ = driver.control(json!({"subtype": "mcp_set_servers", "servers": servers}));
@@ -389,7 +391,7 @@ impl Drop for Driver {
         let mut p = held(&self.proc);
         if let Some(child) = p.child.take() {
             drop(p);
-            let tree = self.acp.is_some();
+            let tree = self.tree;
             match tree {
                 true => _ = std::thread::spawn(move || end(child, tree)),
                 false => end(child, tree),
@@ -426,7 +428,7 @@ mod tests {
         let tx = Mutex::new(tx);
         let say: Say = Arc::new(move |line| _ = tx.lock().unwrap().send(line));
         let proc = begin(say.clone(), false, move |say| run(say, lines));
-        (Driver { id: "a".into(), proc, say, stdin: Some(stdin), acp: None, requests: 0, sent: Vec::new(), stderr: Tail::default(), window: 0 }, heard)
+        (Driver { id: "a".into(), proc, say, stdin: Some(stdin), acp: None, requests: 0, sent: Vec::new(), stderr: Tail::default(), window: 0, tree: false }, heard)
     }
 
     #[test]

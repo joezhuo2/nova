@@ -989,6 +989,7 @@ pub fn spawn(p: &'static Provider, id: &str, folder: &Path, (model, mode, though
     let (home, nova) = (std::env::home_dir().unwrap_or_default(), crate::config::dir().unwrap_or_else(std::env::temp_dir));
     let (env, early) = super::compact::env_for(p.id, early, &home, &nova, &|k| login.iter().find(|v| v.0 == k).map(|v| v.1.clone()).or_else(|| std::env::var(k).ok()));
     let mut child = hidden(Command::new(exe).args(p.args).envs(env).envs(login).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())).spawn()?;
+    crate::platform::limited(&child);
     let (out, stdout) = (child.stdin.take().expect("piped stdin"), child.stdout.take().expect("piped stdout"));
     let from_agent = tx.clone();
     std::thread::spawn(move || {
