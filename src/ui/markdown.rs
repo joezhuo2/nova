@@ -494,7 +494,9 @@ fn mapped(arg: &str, (from, to): (&str, &str)) -> Option<String> {
     arg.chars().map(|c| from.chars().position(|f| f == c).and_then(|i| to.chars().nth(i))).collect()
 }
 
-fn command(c: &[char], i: &mut usize) -> String {
+const DEEPEST: usize = 100;
+
+fn command(c: &[char], i: &mut usize, deep: usize) -> String {
     let start = *i;
     while c.get(*i).is_some_and(char::is_ascii_alphabetic) {
         *i += 1;
@@ -511,22 +513,22 @@ fn command(c: &[char], i: &mut usize) -> String {
     let name: String = c[start..*i].iter().collect();
     match name.as_str() {
         "frac" | "dfrac" | "tfrac" => {
-            let (a, b) = (atom(c, i), atom(c, i));
+            let (a, b) = (atom(c, i, deep + 1), atom(c, i, deep + 1));
             format!("{}/{}", wrap(&a), wrap(&b))
         }
         "sqrt" => {
             if c.get(*i) == Some(&'[') {
                 *i += c[*i..].iter().position(|ch| *ch == ']').map_or(0, |n| n + 1);
             }
-            format!("√{}", wrap(&atom(c, i)))
+            format!("√{}", wrap(&atom(c, i, deep + 1)))
         }
-        "text" | "mathrm" | "mathbf" | "mathit" | "mathcal" | "mathsf" | "mathtt" | "textbf" | "textit" | "operatorname" | "boldsymbol" => atom(c, i),
+        "text" | "mathrm" | "mathbf" | "mathit" | "mathcal" | "mathsf" | "mathtt" | "textbf" | "textit" | "operatorname" | "boldsymbol" => atom(c, i, deep + 1),
         "mathbb" => {
-            let arg = atom(c, i);
+            let arg = atom(c, i, deep + 1);
             mapped(&arg, BLACKBOARD).unwrap_or(arg)
         }
         "begin" | "end" => {
-            atom(c, i);
+            atom(c, i, deep + 1);
             String::new()
         }
         "left" | "right" | "big" | "Big" | "bigg" | "Bigg" | "displaystyle" | "limits" | "nolimits" => String::new(),
@@ -535,35 +537,43 @@ fn command(c: &[char], i: &mut usize) -> String {
     }
 }
 
-fn atom(c: &[char], i: &mut usize) -> String {
+fn atom(c: &[char], i: &mut usize, deep: usize) -> String {
     while c.get(*i) == Some(&' ') {
         *i += 1;
     }
+    if deep > DEEPEST {
+        *i = c.len();
+        return "…".into();
+    }
     *i += 1;
     match c.get(*i - 1) {
-        Some('{') => group(c, i, true),
-        Some('\\') => command(c, i),
+        Some('{') => group(c, i, deep + 1, true),
+        Some('\\') => command(c, i, deep + 1),
         Some(ch) => ch.to_string(),
         None => String::new(),
     }
 }
 
-fn group(c: &[char], i: &mut usize, braced: bool) -> String {
+fn group(c: &[char], i: &mut usize, deep: usize, braced: bool) -> String {
     let mut out = String::new();
+    if deep > DEEPEST {
+        *i = c.len();
+        return "…".into();
+    }
     while let Some(&ch) = c.get(*i) {
         *i += 1;
         match ch {
             '}' if braced => break,
-            '{' => out.push_str(&group(c, i, true)),
+            '{' => out.push_str(&group(c, i, deep + 1, true)),
             '^' | '_' => {
-                let arg = atom(c, i);
+                let arg = atom(c, i, deep + 1);
                 match mapped(&arg, if ch == '^' { SUPER } else { SUB }) {
                     Some(script) => out.push_str(&script),
                     None if arg.chars().count() > 1 => out.push_str(&format!("{ch}({arg})")),
                     None => out.extend([ch.to_string(), arg]),
                 }
             }
-            '\\' => out.push_str(&command(c, i)),
+            '\\' => out.push_str(&command(c, i, deep + 1)),
             '&' => out.push_str("  "),
             '~' => out.push(' '),
             _ => out.push(ch),
@@ -575,7 +585,7 @@ fn group(c: &[char], i: &mut usize, braced: bool) -> String {
 // shortcut: maths in a table cell, in a preview or still being typeset reads as one line of Unicode (fractions as a/b)
 pub fn latex(src: &str) -> String {
     let chars: Vec<char> = src.chars().collect();
-    let lines: Vec<String> = group(&chars, &mut 0, false).lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+    let lines: Vec<String> = group(&chars, &mut 0, 0, false).lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
     lines.join("\n").trim().to_string()
 }
 
@@ -1332,6 +1342,9 @@ mod tests {
         assert_eq!(latex(r"\sum_{k=0}^{n} k \text{ items} \left( x \right)"), "∑ₖ₌₀ⁿ k items ( x )");
         assert_eq!(texts(r"Euler: \( e^{x} \) and $x_1$, but `\(raw\)` and $5 stay."), ["Euler: eˣ and x₁, but \\(raw\\) and $5 stay."]);
         assert_eq!(texts("\\[\nx = \\frac{1}{2}\n\\]"), ["x = 1/2"]);
+        for deep in ["{", "\\sqrt", "^{", "\\frac{"] {
+            assert!(latex(&deep.repeat(200_000)).chars().count() < 200_000);
+        }
         for (from, to) in [SUPER, SUB, BLACKBOARD] {
             assert_eq!(from.chars().count(), to.chars().count());
         }

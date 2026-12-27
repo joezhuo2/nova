@@ -1605,8 +1605,8 @@ pub(super) fn take_images(text: &str) -> (String, Vec<PathBuf>) {
             i += c.len_utf8();
             continue;
         }
-        let (token, inner, end) = match (c, text[i + c.len_utf8()..].find('"')) {
-            ('"', Some(j)) => (&text[i..i + j + 2], &text[i + 1..i + 1 + j], i + j + 2),
+        let (token, inner, end) = match (c == '"').then(|| text[i + 1..].find('"')).flatten() {
+            Some(j) => (&text[i..i + j + 2], &text[i + 1..i + 1 + j], i + j + 2),
             _ => {
                 let end = text[i..].find(char::is_whitespace).map_or(text.len(), |j| i + j);
                 (&text[i..end], &text[i..end], end)
@@ -4220,7 +4220,19 @@ impl Shell {
     fn drafts_now(&self, ui: &Ui) -> Vec<(String, Draft)> {
         let closed = self.drafts.iter().filter_map(|(id, d)| draft::kept(id, d.clone()));
         let open = self.panels.iter().flat_map(Panel::all).filter_map(|p| p.draft_key().and_then(|id| draft::kept(&id, p.draft(ui))));
-        let (lost, mut all): (Vec<_>, Vec<_>) = closed.chain(open).partition(|(id, _)| self.unborn.contains_key(id));
+        let mut kept: Vec<(String, Draft)> = closed.chain(open).collect();
+        for (id, q) in self.queued.iter().filter(|q| !q.1.trim().is_empty()) {
+            let text = crate::agents::relay::queued(q, crate::agents::relay::typed, "\n\n");
+            let mut held = Draft { text, ..Draft::default() };
+            match kept.iter().position(|d| d.0 == *id) {
+                Some(k) => {
+                    held.join(std::mem::take(&mut kept[k].1));
+                    kept[k].1 = held;
+                }
+                None => kept.extend(draft::kept(id, held)),
+            }
+        }
+        let (lost, mut all): (Vec<_>, Vec<_>) = kept.into_iter().partition(|(id, _)| self.unborn.contains_key(id));
         if !lost.is_empty() {
             let mut new = all.iter().position(|d| d.0.is_empty()).map(|i| all.remove(i).1).unwrap_or_default();
             lost.into_iter().for_each(|(_, d)| new.join(d));
@@ -5955,7 +5967,7 @@ impl Shell {
                 if usable(&lines[i as usize]) {
                     p.row = Some(i as usize);
                     let top = i as f32 * row;
-                    p.scroll.target = p.scroll.target.clamp(top + row - view.h, top);
+                    p.scroll.target = p.scroll.target.clamp((top + row - view.h).min(top), top);
                     break;
                 }
             }
@@ -9042,7 +9054,8 @@ impl Shell {
                 if !now.is_empty() {
                     self.stashes.insert(here.clone(), now);
                 }
-                ui.edit_input(p.input, &back.text);
+                // the words an undo brings back would name pastes that are stashed away
+                ui.set_input(p.input, &back.text);
                 (p.pastes, p.images, p.quotes, p.marks) = (back.pastes, back.images, back.quotes, back.marks);
             }
             if blocked.is_none() && p.outside.is_none() && shortcut(ui, self.config.key("editor")) {
@@ -11033,7 +11046,7 @@ impl Shell {
                 if usable(&lines[i as usize]) {
                     p.row = Some(i as usize);
                     let top = i as f32 * row;
-                    p.scroll.target = p.scroll.target.clamp(top + row - view.h, top);
+                    p.scroll.target = p.scroll.target.clamp((top + row - view.h).min(top), top);
                     break;
                 }
             }
@@ -16101,6 +16114,7 @@ mod tests {
         assert!(matches!(&approved, Some(Action::Respond(id, r)) if id == "a" && r["updatedPermissions"][0]["mode"] == "acceptEdits"));
 
         let questions = serde_json::json!({"questions": [{"question": "Which?", "header": "Pick", "options": [{"label": "A"}, {"label": "B"}]}]});
+        store.apply("a", AgentEvent::Permission(None));
         store.apply("a", AgentEvent::Permission(Some(Permission { request_id: "q".into(), tool: "AskUserQuestion".into(), description: String::new(), input: questions, tool_use: String::new(), suggestions: Default::default() })));
         (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, true)));
         assert!(press(&mut ui, &mut shell, &store, "question:submit").is_none(), "nothing is sent before an answer");

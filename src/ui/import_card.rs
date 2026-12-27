@@ -66,7 +66,7 @@ impl Shell {
             let next = (at + step).clamp(0, l.len() as i32 - 1) as usize;
             p.row = Some(next);
             let y = next as f32 * row;
-            p.scroll.target = p.scroll.target.clamp(y + row - body.h, y);
+            p.scroll.target = p.scroll.target.clamp((y + row - body.h).min(y), y);
         }
         let enter = keyed && ui.key(NamedKey::Enter);
         let now = std::time::SystemTime::now();

@@ -45,7 +45,7 @@ pub fn read(path: &Path) -> Read {
     };
     let (bom, rest) = bytes.strip_prefix(BOM).map_or((false, &bytes[..]), |r| (true, r));
     let body = match std::str::from_utf8(rest) {
-        Ok(t) if !t.contains('\0') => Body::Text { text: t.replace("\r\n", "\n"), crlf: t.contains("\r\n"), bom },
+        Ok(t) if !t.contains('\0') => Body::Text { text: t.replace("\r\n", "\n"), crlf: t.matches("\r\n").count() * 2 > t.matches('\n').count(), bom },
         _ => Body::Binary,
     };
     (body, stamp)
@@ -603,6 +603,8 @@ mod tests {
             assert!(stamp.is_some() && !text.contains('\r'));
             assert_eq!(encode(&text, crlf, bom), raw);
         }
+        std::fs::write(&path, b"one\ntwo\nthree\r\n").unwrap();
+        assert!(matches!(read(&path).0, Body::Text { crlf: false, .. }), "one stray Windows ending does not change the rest");
         std::fs::write(&path, b"\x89PNG\r\n\x00\x00").unwrap();
         assert_eq!(read(&path).0, Body::Binary);
         std::fs::write(&path, b"caf\xE9").unwrap();

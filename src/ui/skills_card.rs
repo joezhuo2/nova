@@ -260,7 +260,7 @@ impl Shell {
                 if usable(&lines[i as usize]) {
                     p.row = Some(i as usize);
                     let top = i as f32 * row;
-                    p.scroll.target = p.scroll.target.clamp(top + row - view.h, top);
+                    p.scroll.target = p.scroll.target.clamp((top + row - view.h).min(top), top);
                     break;
                 }
             }
@@ -542,7 +542,7 @@ impl Shell {
                 if usable(&lines[i as usize]) {
                     p.row = Some(i as usize);
                     let top = i as f32 * row;
-                    p.scroll.target = p.scroll.target.clamp(top + row - view.h, top);
+                    p.scroll.target = p.scroll.target.clamp((top + row - view.h).min(top), top);
                     break;
                 }
             }
@@ -704,7 +704,7 @@ impl Shell {
                 if usable(&lines[i as usize]) {
                     p.row = Some(i as usize);
                     let top = i as f32 * row;
-                    p.scroll.target = p.scroll.target.clamp(top + row - view.h, top);
+                    p.scroll.target = p.scroll.target.clamp((top + row - view.h).min(top), top);
                     break;
                 }
             }

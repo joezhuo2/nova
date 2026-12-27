@@ -389,7 +389,7 @@ impl Shell {
                 if usable(&lines[i as usize]) {
                     self.library.row = Some(i as usize);
                     let (top, s) = (i as f32 * row, &mut self.library.scroll);
-                    s.target = s.target.clamp(top + row - view.h, top);
+                    s.target = s.target.clamp((top + row - view.h).min(top), top);
                     break;
                 }
             }

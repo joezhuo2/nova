@@ -80,7 +80,7 @@ impl Shell {
                 if matches!(lines[i as usize], Line::Device(_)) {
                     p.row = Some(i as usize);
                     let top = i as f32 * row;
-                    p.scroll.target = p.scroll.target.clamp(top + row - body.h, top);
+                    p.scroll.target = p.scroll.target.clamp((top + row - body.h).min(top), top);
                     break;
                 }
             }

@@ -65,6 +65,8 @@ pub struct Sessions {
     collapsed: Vec<PathBuf>,
     unfolded: Vec<String>,
     messaging: Option<String>,
+    unsent: std::collections::HashMap<String, String>,
+    held: Option<String>,
     pub relay: Option<(String, String)>,
     asked: String,
     kept: Vec<Hit>,
@@ -121,6 +123,20 @@ pub enum Row<'a> {
     Group(&'a Path, usize, bool),
     Folder(&'a nest::Seat, usize, bool),
     Old(&'a Old),
+}
+
+impl Row<'_> {
+    fn key(&self) -> Option<String> {
+        Some(match self {
+            Row::Session(a) | Row::Sub(a) => format!("chat:{}", a.id),
+            Row::More(p, _) => format!("more:{p}"),
+            Row::Found(h) => format!("found:{}", h.id),
+            Row::Group(f, ..) => format!("group:{}", f.display()),
+            Row::Folder(s, ..) => format!("folder:{}", s.key),
+            Row::Old(o) => format!("old:{}", o.id),
+            Row::Label(..) => return None,
+        })
+    }
 }
 
 fn matches(a: &Agent, q: &str) -> bool {
@@ -276,13 +292,12 @@ fn cards_file() -> Option<std::path::PathBuf> {
 }
 
 fn load_cards() -> Value {
-    cards_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
+    cards_file().and_then(|f| crate::config::read_kept(&f, |t| serde_json::from_str::<Value>(t).is_ok_and(|v| v.is_object()))).and_then(|t| serde_json::from_str(&t).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
 }
 
 fn save_cards(cards: &Value) {
     if let Some(f) = cards_file() {
-        _ = f.parent().map(std::fs::create_dir_all);
-        _ = std::fs::write(f, cards.to_string());
+        crate::config::save_whole(&f, &cards.to_string());
     }
 }
 
@@ -375,6 +390,8 @@ impl Sessions {
             collapsed: Vec::new(),
             unfolded: Vec::new(),
             messaging: None,
+            unsent: Default::default(),
+            held: None,
             relay: None,
             asked: String::new(),
             kept: Vec::new(),
@@ -878,6 +895,9 @@ impl Sessions {
         let mut opened = None;
         let mut heads: Vec<(PathBuf, Rect)> = Vec::new();
         if self.searching {
+            if let Some(i) = self.held.as_ref().filter(|k| items.get(self.sel).and_then(Row::key).as_ref() != Some(k)).and_then(|k| items.iter().position(|r| r.key().as_ref() == Some(k))) {
+                self.sel = i;
+            }
             if let Some(i) = ui.ring.as_deref().and_then(|k| k.strip_prefix("session:")).and_then(|id| items.iter().position(|r| matches!(r, Row::Session(a) if a.id == id))) {
                 self.sel = i;
             }
@@ -908,7 +928,7 @@ impl Sessions {
                 match items.get(self.sel) {
                     Some(Row::Sub(s)) if ui.input.mods.shift_key() && relay::able(store, s).is_ok() => {
                         (self.messaging, self.searching) = (Some(s.id.clone()), false);
-                        ui.set_input(self.name, "");
+                        ui.set_input(self.name, self.unsent.get(&s.id).map_or("", String::as_str));
                     }
                     Some(Row::Session(a) | Row::Sub(a)) => opened = Some(a.id.clone()),
                     Some(Row::More(p, _)) => self.unfolded.push(p.to_string()),
@@ -930,13 +950,15 @@ impl Sessions {
         let access = ui.access.len();
         ui.describe("sessions-search", Role::SearchInput, "Search sessions and what was said in every transcript", field);
         ui.access[access].value = Some(query.clone());
-        if ui.inputs[self.input].text() != query {
+        let asked = ui.inputs[self.input].text() != query;
+        if asked {
             self.sel = 0;
         }
         self.sel = self.sel.min(items.len().saturating_sub(1));
         if matches!(items.get(self.sel), Some(Row::Label(..))) && self.sel + 1 < items.len() {
             self.sel += 1;
         }
+        self.held = items.get(self.sel).filter(|_| self.searching && !asked).and_then(Row::key);
 
         let top = field.y + tall + ui.px(S8);
         let view = Rect::new(inner.x - ui.px(S8), top, inner.w + ui.px(S16), inner.y + inner.h - top - bar);
@@ -1049,10 +1071,12 @@ impl Sessions {
                     let pw = if offer { send.w - ui.px(4.0) } else { ui.measure(&took, small, Font::Text).min(line.w * 0.3) };
                     let title = Rect { x: line.x + ui.px(S24), w: line.w - ui.px(S32) - pw, ..line };
                     if writing {
+                        self.unsent.insert(s.id.clone(), ui.inputs[self.name].text());
                         if self.searching || (ui.input.pressed && !ui.hovered(shown)) {
                             self.messaging = None;
                         } else if ui.key(NamedKey::Enter) && !ui.inputs[self.name].text().trim().is_empty() {
                             (self.relay, self.messaging) = (Some((s.id.clone(), ui.inputs[self.name].text())), None);
+                            self.unsent.remove(&s.id);
                         }
                         let h = (size * LINE).round();
                         let field = Rect { w: line.w - ui.px(S24), ..title };
@@ -1077,7 +1101,7 @@ impl Sessions {
                         ui.describe(format!("message:{}", s.id), Role::Button, format!("Message {to}"), send);
                         if ui.clicked(send) {
                             (self.messaging, self.searching, self.renaming) = (Some(s.id.clone()), false, None);
-                            ui.set_input(self.name, "");
+                            ui.set_input(self.name, self.unsent.get(&s.id).map_or("", String::as_str));
                         }
                     } else {
                         let at = Rect { x: line.x + line.w - pw, w: pw, ..line };
@@ -1824,6 +1848,33 @@ mod tests {
         frame(&mut s, vec![Key::Named(NamedKey::ArrowDown)]);
         frame(&mut s, vec![Key::Named(NamedKey::Enter)]);
         assert_eq!(s.find, Some(("b".into(), "refills".into())), "the heading is skipped and Enter hands the query on");
+    }
+
+    #[test]
+    fn the_picked_row_stays_picked_when_the_list_re_sorts() {
+        let mut store = Store::default();
+        for id in ["s0", "s1", "s2"] {
+            store.apply(id, AgentEvent::Init { source: Source::External, folder: "work".into(), model: String::new(), mode: "auto".into() });
+            store.apply(id, AgentEvent::Title(id.into()));
+        }
+        let mut ui = Ui::new();
+        let mut s = Sessions::new(&mut ui);
+        s.toggle(&mut ui);
+        let mut frame = |s: &mut Sessions, store: &Store, keys: Vec<Key>| {
+            ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.5);
+            (ui.input.cursor, ui.input.keys) = (Some(Vec2::ZERO), keys);
+            s.build(&mut ui, store, &[], &mut Config::default(), &[]);
+            s.held.clone()
+        };
+        frame(&mut s, &store, Vec::new());
+        let picked = frame(&mut s, &store, vec![Key::Named(NamedKey::ArrowDown)]).unwrap();
+        let other = ["s0", "s1", "s2"].into_iter().find(|id| picked != format!("chat:{id}")).unwrap();
+        let at = s.sel;
+        store.apply(other, AgentEvent::Status(Status::NeedsPermission));
+        store.agents.reverse();
+        for _ in 0..3 {
+            assert_eq!(frame(&mut s, &store, Vec::new()), Some(picked.clone()), "row {at} moved to {}", s.sel);
+        }
     }
 
     #[test]

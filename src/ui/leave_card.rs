@@ -33,10 +33,13 @@ impl Shell {
         let busy: Vec<&Agent> = v.store.agents.iter().filter(|a| a.busy() && a.parent.is_none() && (demo || (v.live)(&a.id))).collect();
         let verb = if leave.update { "Update" } else { "Quit" };
         let title = format!("{verb} Nova?");
+        let edits = self.unsaved();
         let about = ui.counted("leave", [busy.len() as f64], |[n]| {
             let agents = if n as usize == 1 { "1 agent".to_string() } else { format!("{n} agents") };
             match (n as usize, leave.update) {
+                (0, _) if edits => "An edited file is not saved yet.".to_string(),
                 (0, _) => "Your agents have finished.".to_string(),
+                (_, _) if edits => format!("Stops {agents} and loses file edits."),
                 (_, true) => format!("Stops {agents}, then opens again."),
                 (_, false) => format!("This stops {agents}."),
             }
