@@ -103,7 +103,10 @@ pub fn pretty(id: &str) -> String {
     let words = last.strip_prefix("claude-").unwrap_or(last).split(['-', '_']).filter(|w| !w.is_empty());
     let word = |w: &str| match w {
         "gpt" => "GPT".to_string(),
-        w => w[..1].to_uppercase() + &w[1..],
+        w => {
+            let mut rest = w.chars();
+            rest.next().map_or(String::new(), |c| c.to_uppercase().collect::<String>() + rest.as_str())
+        }
     };
     words.map(word).collect::<Vec<_>>().join(" ")
 }
@@ -949,7 +952,12 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
                 for (_, (rpc, options)) in std::mem::take(&mut self.asks) {
                     self.answer(rpc, &options, &[]);
                 }
-                self.write(json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.sid}}));
+                if !std::mem::take(&mut self.queued).is_empty() && !self.busy {
+                    self.line(json!({"type": "result", "subtype": "success", "is_error": false, "duration_ms": 0}));
+                }
+                if self.busy {
+                    self.write(json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.sid}}));
+                }
             }
             ("control_request", "set_model") => self.set_model(r["model"].as_str().unwrap_or_default()),
             ("control_request", "set_permission_mode") => self.set_mode(r["mode"].as_str().unwrap_or_default()),
@@ -1034,6 +1042,7 @@ mod tests {
     #[test]
     fn names_and_lists() {
         assert_eq!((pretty("claude-opus-5.5"), pretty("opencode/big-pickle"), pretty("gpt-5.6-sol")), ("Opus 5.5".into(), "Big Pickle".into(), "GPT 5.6 Sol".into()));
+        assert_eq!(pretty("vendor/émile-über"), "Émile Über");
         assert_eq!(listed("opencode/big-pickle\nopencode/iceman-free\n"), ["opencode/big-pickle", "opencode/iceman-free"]);
         assert_eq!(listed(r#"{"models":[{"model_name":"auto","model_id":"auto"},{"model_id":"claude-opus-5.5"}]}"#), ["auto", "claude-opus-5.5"]);
         assert_eq!(listed("Available Gemini Models:\n\nauto (Auto)\n  Description: x\n\ngemini-2.5-pro (gemini-2.5-pro)\n"), ["auto", "gemini-2.5-pro"]);

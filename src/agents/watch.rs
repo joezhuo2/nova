@@ -46,25 +46,31 @@ pub struct Watcher {
     pictures: bool,
 }
 
+/// Whether the process still runs; `born` is when it started, so another process that got its number does not count.
 #[cfg(windows)]
-pub fn alive(pid: u32) -> bool {
-    use std::ffi::c_void;
-    unsafe extern "system" {
-        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
-        fn CloseHandle(handle: *mut c_void) -> i32;
-    }
-    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+pub fn alive(pid: u32, born: Option<u64>) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    const SECOND: u64 = 10_000_000;
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if handle.is_null() {
         return false;
     }
+    let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
+    let timed = unsafe { GetProcessTimes(handle, &mut start, &mut end, &mut kernel, &mut user) } != 0;
     unsafe { CloseHandle(handle) };
-    true
+    let start = u64::from(start.dwHighDateTime) << 32 | u64::from(start.dwLowDateTime);
+    !timed || born.is_none_or(|b| b.abs_diff(start) < SECOND)
 }
 
 #[cfg(not(windows))]
-pub fn alive(_pid: u32) -> bool {
+pub fn alive(_pid: u32, _born: Option<u64>) -> bool {
     true
+}
+
+fn born(session: &Value) -> Option<u64> {
+    let v = &session["procStart"];
+    v.as_u64().or_else(|| v.as_str()?.parse().ok())
 }
 
 const SHORT: u64 = 2 << 20;
@@ -91,7 +97,7 @@ fn cwd_of(path: &Path) -> Option<PathBuf> {
 fn running(home: &Path) -> Vec<Value> {
     let files = fs::read_dir(home.join("sessions")).into_iter().flatten().flatten().map(|e| e.path());
     let read = files.filter(|p| p.extension().is_some_and(|e| e == "json")).filter_map(|p| read_json(&p));
-    read.filter(|s| s["pid"].as_u64().is_some_and(|pid| alive(pid as u32))).collect()
+    read.filter(|s| s["pid"].as_u64().is_some_and(|pid| alive(pid as u32, born(s)))).collect()
 }
 
 pub fn processes(home: &Path) -> Vec<(String, u32, f64)> {
@@ -760,6 +766,11 @@ mod tests {
         #[cfg(windows)]
         fs::write(home.join("sessions").join("2.json"), json!({"pid": u32::MAX, "sessionId": "dead", "cwd": "."}).to_string()).unwrap();
         fs::write(home.join("sessions").join("3.json"), json!({"pid": std::process::id(), "sessionId": "probe", "cwd": "."}).to_string()).unwrap();
+        #[cfg(windows)]
+        {
+            assert!(alive(std::process::id(), None));
+            assert!(!alive(std::process::id(), Some(1)), "another process that got the number of a closed one");
+        }
 
         let mut store = Store::default();
         let mut watcher = Watcher::new(home.clone());
