@@ -449,6 +449,7 @@ struct State {
     last_drawn: Instant,
     born: Instant,
     stale: bool,
+    lines_in: bool,
     covered: bool,
     checked: Instant,
     due: Instant,
@@ -5565,6 +5566,7 @@ impl ApplicationHandler<UserEvent> for App {
             last_drawn: now,
             born: now,
             stale: true,
+            lines_in: false,
             covered: false,
             checked: now,
             due: now,
@@ -5681,7 +5683,10 @@ impl ApplicationHandler<UserEvent> for App {
         let Some(s) = &mut self.state else { return };
         s.stale = true;
         match e {
-            UserEvent::Lines => s.pump(),
+            UserEvent::Lines => {
+                s.lines_in = true;
+                return;
+            }
             UserEvent::Tray(TrayEvent::Quick) => s.open_quick(el),
             UserEvent::Tray(e) if s.tray_event(e) => el.exit(),
             UserEvent::Tray(_) => {}
@@ -5801,6 +5806,10 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let Some(s) = &mut self.state else { return };
+        if std::mem::take(&mut s.lines_in) {
+            s.pump();
+            s.share();
+        }
         s.idle_update();
         if !s.calling.is_empty() {
             s.stale = true;
