@@ -158,6 +158,10 @@ pub fn text_scale() -> f32 {
     1.0
 }
 
+pub fn tell(text: &str) {
+    eprintln!("{text}");
+}
+
 pub fn utc_offset() -> i64 {
     unsafe {
         let now = libc::time(std::ptr::null_mut());

@@ -156,6 +156,15 @@ impl Media {
         }
     }
 
+    /// Asks for every picture again, after the GPU that held them is gone.
+    pub fn forget(&mut self) {
+        self.entries.clear();
+        self.latest.clear();
+        self.uploads.clear();
+        self.dropped.clear();
+        self.changed += 1;
+    }
+
     fn only(&mut self, family: u64, key: u64) {
         let dropped = &mut self.dropped;
         self.entries.retain(|k, e| {

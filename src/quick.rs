@@ -86,6 +86,10 @@ fn build(ui: &mut Ui, input: usize, config: &Config) -> Option<Option<String>> {
 }
 
 impl Quick {
+    pub fn reset(&mut self) {
+        self.card = None;
+    }
+
     pub fn typed(&mut self, key: Key, mods: ModifiersState) -> Option<Key> {
         let Some(c) = self.card.as_mut().filter(|c| c.open) else { return Some(key) };
         c.ui.input.mods = mods;
