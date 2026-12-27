@@ -70,7 +70,7 @@ pub fn log(text: &str) {
     _ = append(&dir, &day, &format!("{day} {time} {}\n", text.trim_end()));
 }
 
-pub fn hook() {
+pub fn hook(shown: bool) {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
@@ -79,6 +79,9 @@ pub fn hook() {
         let said = payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str)).unwrap_or("no message");
         log(&format!("Panic on thread '{}'{at}: {said}\n{}", thread.name().unwrap_or("unnamed"), std::backtrace::Backtrace::force_capture()));
         default(info);
+        if shown && thread.name() == Some("main") {
+            crate::platform::tell("Nova had a problem and has to close. Open it again to go on: your chats and drafts are kept. The details are in the logs folder next to Nova's settings.");
+        }
     }));
 }
 
@@ -137,7 +140,9 @@ fn begin_in(dir: &Path) -> (Last, Vec<Chat>) {
         Ok(_) => Last::Crash,
     };
     let chats = if last == Last::Clean { Vec::new() } else { load(dir) };
-    _ = save(dir, &[]);
+    if last == Last::Clean {
+        _ = save(dir, &[]);
+    }
     _ = fs::write(dir.join(MARKER), std::process::id().to_string());
     (last, chats)
 }
@@ -185,7 +190,7 @@ mod tests {
         assert_eq!(load(&dir), chats);
         assert!(!dir.join(STATE).with_extension("json.tmp").exists());
         assert_eq!(begin_in(&dir), (Last::Crash, chats.clone()), "the marker was left behind");
-        assert_eq!(load(&dir), Vec::new(), "this run starts with nothing running");
+        assert_eq!(begin_in(&dir), (Last::Crash, chats.clone()), "a second crash before anyone answered still offers them");
         save(&dir, &chats).unwrap();
         end_in(&dir, false);
         assert_eq!(begin_in(&dir), (Last::Clean, Vec::new()), "a clean quit offers nothing");

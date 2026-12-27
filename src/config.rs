@@ -3,6 +3,7 @@ use crate::privacy;
 use crate::remote::{Host, Remote};
 use crate::schedule::Schedule;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use toml::{Table, Value};
 
@@ -465,6 +466,79 @@ pub fn config_path() -> Option<PathBuf> {
     dir().map(|d| d.join("config.toml"))
 }
 
+static TROUBLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static UNREAD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn trouble() -> Option<String> {
+    let mut all = locked(&TROUBLE);
+    (!all.is_empty()).then(|| all.remove(0))
+}
+
+fn tell_trouble(said: String) {
+    crate::crash::log(&said);
+    let mut all = locked(&TROUBLE);
+    if !all.contains(&said) {
+        all.push(said);
+    }
+}
+
+/// The text of a settings file, or None when there is none. A damaged file is copied aside before anything can overwrite it.
+pub fn read_kept(path: &Path, good: impl Fn(&str) -> bool) -> Option<String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            locked(&UNREAD).push(path.into());
+            tell_trouble(format!("Nova could not read {name} ({e}), so its settings are not used and changes to them are not saved. Close what blocks the file and restart Nova"));
+            return Some(String::new());
+        }
+    };
+    let whole = std::str::from_utf8(&bytes).is_ok_and(&good);
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    if !whole {
+        let bad = path.with_file_name(format!("{name}.bad"));
+        if std::fs::copy(path, &bad).is_err() {
+            locked(&UNREAD).push(path.into());
+        }
+        tell_trouble(format!("{name} is damaged, so Nova uses only what it could read. The old file is kept as {name}.bad"));
+    }
+    Some(text)
+}
+
+/// Replaces a file in one step, so a crash or a full disk leaves the old one.
+pub fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    if locked(&UNREAD).iter().any(|p| p == path) {
+        return Err(std::io::Error::other("the file could not be read at start"));
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
+    let part = path.with_file_name(format!("{}.{}.part", path.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
+    let mut wrote = std::fs::File::create(&part).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()).and_then(|()| f.sync_all()));
+    if wrote.is_ok() {
+        for wait in [0, 20, 100] {
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            wrote = std::fs::rename(&part, &path);
+            if wrote.is_ok() {
+                break;
+            }
+        }
+    }
+    wrote.inspect_err(|_| _ = std::fs::remove_file(&part))
+}
+
+pub fn save_whole(path: &Path, text: &str) {
+    if let Err(e) = write_whole(path, text) {
+        tell_trouble(format!("Could not save {}: {e}", path.file_name().unwrap_or_default().to_string_lossy()));
+    }
+}
+
 fn parse(text: &str) -> Config {
     let mut c = Config::default();
     let Ok(t) = text.parse::<Table>() else { return c };
@@ -874,7 +948,7 @@ pub const PLAN_LINE: &str = "For any task with more than two steps, start by wri
 
 impl Config {
     pub fn load() -> Config {
-        let text = config_path().and_then(|p| std::fs::read_to_string(p).ok());
+        let text = config_path().and_then(|p| read_kept(&p, |t| t.parse::<Table>().is_ok()));
         let first_run = text.is_none() && !cfg!(test);
         let text = text.unwrap_or_default();
         let mut c = Config { first_run, ..parse(&text) };
@@ -892,10 +966,7 @@ impl Config {
             return;
         }
         let Some(p) = config_path() else { return };
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(p, render(self));
+        save_whole(&p, &render(self));
     }
 
     pub fn frame_cap(&self) -> Option<std::time::Duration> {
@@ -2134,5 +2205,27 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
         c.set_folder(None);
         assert_eq!(c.folder, None);
         assert_eq!(c.recent.len(), 8);
+    }
+
+    #[test]
+    fn a_damaged_settings_file_is_kept_aside_and_an_unreadable_one_is_never_written() {
+        let dir = std::env::temp_dir().join(format!("nova-kept-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, whole) = (dir.join("config.toml"), |t: &str| t.parse::<Table>().is_ok());
+        assert_eq!(read_kept(&path, whole), None);
+        write_whole(&path, "a = 1").unwrap();
+        assert_eq!(read_kept(&path, whole).as_deref(), Some("a = 1"));
+        assert!(!dir.join("config.toml.bad").exists());
+        std::fs::write(&path, b"a = \xff").unwrap();
+        assert!(read_kept(&path, whole).is_some());
+        write_whole(&path, "a = 2").unwrap();
+        assert_eq!(std::fs::read(dir.join("config.toml.bad")).unwrap(), b"a = \xff");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no half-written file is left");
+        let blocked = dir.join("rules.toml");
+        std::fs::create_dir(&blocked).unwrap();
+        assert_eq!(read_kept(&blocked, whole).as_deref(), Some(""));
+        assert!(write_whole(&blocked, "x").is_err() && blocked.is_dir());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

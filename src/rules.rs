@@ -31,7 +31,8 @@ pub fn load() -> Vec<Rule> {
     if cfg!(test) {
         return Vec::new();
     }
-    rules_file().and_then(|p| std::fs::read_to_string(p).ok()).map_or_else(Vec::new, |t| parse(&t))
+    let whole = |t: &str| t.parse::<toml::Table>().is_ok_and(|v| v.get("rule").and_then(toml::Value::as_array).map_or(0, Vec::len) == parse(t).len());
+    rules_file().and_then(|p| crate::config::read_kept(&p, whole)).map_or_else(Vec::new, |t| parse(&t))
 }
 
 pub fn save(rules: &[Rule]) {
@@ -39,10 +40,7 @@ pub fn save(rules: &[Rule]) {
         return;
     }
     let Some(p) = rules_file() else { return };
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(p, render(rules));
+    crate::config::save_whole(&p, &render(rules));
 }
 
 fn rules_file() -> Option<PathBuf> {
@@ -284,6 +282,7 @@ fn flush(cur: &mut String, parts: &mut Vec<String>) -> bool {
 
 fn nest(c: &[char], i: &mut usize, end: Option<char>, escapes: bool, parts: &mut Vec<String>, clean: &mut bool) {
     let (mut cur, mut quote, mut after_op) = (String::new(), None::<char>, false);
+    let blank = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
     loop {
         let Some(&ch) = c.get(*i) else {
             if quote.is_some() || end.is_some() {
@@ -299,6 +298,29 @@ fn nest(c: &[char], i: &mut usize, end: Option<char>, escapes: bool, parts: &mut
                 quote = None;
             }
             continue;
+        }
+        // PowerShell reads curly quotes as quotes, and shells disagree on which other characters part words
+        if matches!(ch, '\u{2018}'..='\u{201f}') || (quote.is_none() && !blank(ch) && (ch.is_whitespace() || ch.is_control())) {
+            *clean = false;
+        }
+        // bash ends a $'...' string only at a quote with no backslash before it
+        if ch == '$' && next == Some('\'') && quote.is_none() {
+            *clean = false;
+            if escapes {
+                cur.push_str("$'");
+                *i += 2;
+                while let Some(&x) = c.get(*i) {
+                    cur.push(x);
+                    *i += 1;
+                    if x == '\\' {
+                        cur.extend(c.get(*i));
+                        *i += 1;
+                    } else if x == '\'' {
+                        break;
+                    }
+                }
+                continue;
+            }
         }
         if ch == '\\' {
             if !next.is_some_and(|n| n.is_alphanumeric() || "._-/:+=,@%".contains(n)) {
@@ -344,7 +366,7 @@ fn nest(c: &[char], i: &mut usize, end: Option<char>, escapes: bool, parts: &mut
         if Some(ch) == end {
             break;
         }
-        let word_start = cur.chars().last().is_none_or(char::is_whitespace);
+        let word_start = cur.chars().last().is_none_or(blank);
         let joint = match ch {
             ';' | '\n' | '\r' => Some(false),
             '&' if next == Some('&') => {
@@ -377,7 +399,7 @@ fn nest(c: &[char], i: &mut usize, end: Option<char>, escapes: bool, parts: &mut
                 Some(false)
             }
             '#' if word_start => {
-                while c.get(*i).is_some_and(|x| *x != '\n') {
+                while c.get(*i).is_some_and(|x| !matches!(x, '\n' | '\r')) {
                     *i += 1;
                 }
                 None
@@ -817,6 +839,9 @@ mod tests {
         let rules = [rule(Verdict::Allow, "Bash"), rule(Verdict::Deny, "Bash(rm:*)"), rule(Verdict::Ask, "Bash(git push *)")];
         for attack in ["rm -rf ~", "cargo test && rm -rf ~", "echo $(rm -rf ~)", "echo \"`rm -rf ~`\"", "(cd /; rm -rf x)", "FOO=1 rm x", "sudo rm -rf /", "timeout 30 rm x", "RM -rf x", "echo \\\"; rm -rf ~; echo \\\"", "x | xargs rm", "rm"] {
             assert_eq!(run(&rules, attack), Some(Verdict::Deny), "{attack:?}");
+        }
+        for hidden in ["echo $'\\'' ; rm -rf ~ #'", "echo a\u{b}#; rm -rf ~", "echo x # y\rrm -rf ~"] {
+            assert_ne!(run(&rules, hidden), Some(Verdict::Allow), "{hidden:?}");
         }
         assert_eq!(run(&rules, "git push origin main && ls"), Some(Verdict::Ask), "ask beats allow");
         assert_eq!(run(&rules, "git commit -m 'remove the rm calls'"), Some(Verdict::Allow), "a quoted word is not a command");

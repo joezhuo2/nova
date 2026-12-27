@@ -54,8 +54,7 @@ pub fn load() -> Saved {
 
 pub fn save(saved: &Saved) {
     if let Some(f) = file() {
-        _ = f.parent().map(std::fs::create_dir_all);
-        _ = std::fs::write(f, serde_json::to_string(saved).unwrap_or_default());
+        crate::config::save_whole(&f, &serde_json::to_string(saved).unwrap_or_default());
     }
 }
 

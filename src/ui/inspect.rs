@@ -832,13 +832,12 @@ pub fn notes_json(notes: &Notes) -> String {
 }
 
 pub fn load_notes() -> Notes {
-    notes_file().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(Notes::new, |t| parse_notes(&t))
+    notes_file().and_then(|f| crate::config::read_kept(&f, |t| serde_json::from_str::<serde_json::Value>(t).is_ok_and(|v| v.is_object()))).map_or_else(Notes::new, |t| parse_notes(&t))
 }
 
 pub fn save_notes(notes: &Notes) {
     if let Some(f) = notes_file() {
-        _ = f.parent().map(std::fs::create_dir_all);
-        _ = std::fs::write(f, notes_json(notes));
+        crate::config::save_whole(&f, &notes_json(notes));
     }
 }
 

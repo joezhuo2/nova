@@ -356,8 +356,7 @@ pub fn chat(id: &str) -> Option<String> {
 pub fn chose(chat: &str, model: &str) {
     let text = with_chats(|c| (c.insert(chat.into(), model.into()).as_deref() != Some(model)).then(|| serde_json::to_string(c).unwrap_or_default()));
     if let Some((f, text)) = file().zip(text) {
-        _ = f.parent().map(std::fs::create_dir_all);
-        _ = std::fs::write(f, text);
+        crate::config::save_whole(&f, &text);
     }
 }
 
