@@ -4222,7 +4222,11 @@ impl Shell {
         let open = self.panels.iter().flat_map(Panel::all).filter_map(|p| p.draft_key().and_then(|id| draft::kept(&id, p.draft(ui))));
         let mut kept: Vec<(String, Draft)> = closed.chain(open).collect();
         for (id, q) in self.queued.iter().filter(|q| !q.1.trim().is_empty()) {
-            let text = crate::agents::relay::queued(q, crate::agents::relay::typed, "\n\n");
+            let runs: Vec<&str> = self.config.schedules.iter().filter(|s| s.queued && s.bound() == Some(id.as_str())).map(|s| s.prompt.as_str()).collect();
+            let text = crate::agents::relay::typed_only(q, &runs);
+            if text.is_empty() {
+                continue;
+            }
             let mut held = Draft { text, ..Draft::default() };
             match kept.iter().position(|d| d.0 == *id) {
                 Some(k) => {
@@ -16091,6 +16095,17 @@ mod tests {
         assert!(matches!(press(&mut ui, &mut shell, &store, "menu:2:Redo this turn"), Some(Action::Undone(_, _, _, true))));
         assert_eq!(std::fs::read(&edited).unwrap(), b"b\r\n");
         _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_waiting_message_is_kept_as_a_draft_but_a_schedule_that_waits_is_not() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        shell.config.schedules = vec![crate::schedule::Schedule { when: crate::schedule::When::Every(1800), prompt: "run the tests".into(), folder: None, model: String::new(), effort: String::new(), mode: String::new(), next: u64::MAX, chat: Some("a".into()), title: String::new(), failed: None, waiting: Some(1), queued: true, stall: None }];
+        shell.queued.insert("a".into(), "run the tests".into());
+        shell.queued.insert("b".into(), "typed by hand".into());
+        let kept: Vec<(String, String)> = shell.drafts_now(&ui).into_iter().map(|(id, d)| (id, d.text)).collect();
+        assert_eq!(kept, [("b".to_string(), "typed by hand".to_string())]);
     }
 
     #[test]

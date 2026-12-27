@@ -550,8 +550,10 @@ fn serve(stream: TcpStream, token: &str) {
 }
 
 fn reusable(prompt: &str) -> bool {
-    let p = prompt.to_lowercase();
-    (p.contains("password") || p.contains("passphrase")) && !["one-time", "one time", "otp", "code", "token"].iter().any(|w| p.contains(w))
+    // names of hosts, users and key files can hold these words too
+    let said: Vec<String> = prompt.split_whitespace().filter(|w| !w.contains(['@', '/', '\\'])).map(str::to_lowercase).collect();
+    let said = said.join(" ").replace("one-time", "otp").replace("one time", "otp");
+    !said.split(|c: char| !c.is_alphanumeric()).any(|w| ["otp", "code", "codes", "passcode", "token", "pin", "2fa", "mfa", "authenticator", "verification"].contains(&w))
 }
 
 fn ask(target: &str, prompt: &str) -> mpsc::Receiver<Option<String>> {
@@ -907,7 +909,7 @@ mod tests {
 
     #[test]
     fn a_saved_password_answers_only_the_prompt_it_was_typed_for() {
-        for (prompt, again) in [("dev@box's password: ", true), ("Enter passphrase for key '/k': ", true), ("Verification code: ", false), ("One-time password (OTP): ", false), ("PIN: ", false)] {
+        for (prompt, again) in [("dev@box's password: ", true), ("Enter passphrase for key '/k': ", true), ("Verification code: ", false), ("One-time password (OTP): ", false), ("PIN: ", false), ("Passcode or option (1-3): ", false), ("Enter one-time password: ", false), ("joe@vscode-box's password: ", true), ("Enter passphrase for key 'C:\\code\\id': ", true), ("Passwort: ", true)] {
             assert_eq!(reusable(prompt), again, "{prompt}");
         }
     }

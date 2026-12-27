@@ -114,6 +114,7 @@ const START_REPLY: Duration = Duration::from_secs(10);
 const HIDDEN_CHECK: Duration = Duration::from_secs(20);
 // how long one pass over agent output may hold the window; the rest goes on after its events
 const PUMP_FOR: Duration = Duration::from_millis(12);
+const PUMP_LATE: Duration = Duration::from_millis(100);
 const GPU_TRIES: u32 = 20;
 const GPU_WAIT: Duration = Duration::from_millis(500);
 const UPDATE_EVERY: Duration = Duration::from_secs(6 * 3600);
@@ -457,6 +458,8 @@ struct State {
     born: Instant,
     stale: bool,
     lines_in: bool,
+    pumped: Instant,
+    asked_for: HashMap<String, String>,
     update_at: Option<Instant>,
     covered: bool,
     checked: Instant,
@@ -1525,6 +1528,8 @@ impl State {
                 Some(seen) => Some(std::mem::replace(seen, a.status)),
                 None => self.seen.insert(a.id.clone(), a.status),
             };
+            let next = a.pending_permission.as_ref().is_some_and(|p| self.asked_for.insert(a.id.clone(), p.request_id.clone()).is_some_and(|old| old != p.request_id));
+            let was = if next { Some(Status::Working) } else { was };
             if let Some(kind) = was.and_then(|w| alert_for(w, a.status, a.parent.is_none())) {
                 fired.push((a.id.clone(), kind));
             }
@@ -1535,6 +1540,7 @@ impl State {
         if self.seen.len() != self.store.agents.len() {
             let ids: HashSet<&str> = self.store.agents.iter().map(|a| a.id.as_str()).collect();
             self.seen.retain(|id, _| ids.contains(id.as_str()));
+            self.asked_for.retain(|id, _| ids.contains(id.as_str()));
         }
         for chat in answered.into_iter().filter(|c| self.toasted.contains(*c)) {
             toast::remove("permission", chat);
@@ -2679,10 +2685,16 @@ impl State {
 
     fn close_ask(&mut self, id: &str) {
         self.store.apply(id, AgentEvent::Permission(None));
-        if self.idle_asks.remove(id) {
+        if self.store.get(id).is_none_or(|a| a.pending_permission.is_none()) && self.idle_asks.remove(id) {
             self.store.apply(id, AgentEvent::Status(Status::Waiting));
         }
         self.scene.sync(&self.store);
+    }
+
+    fn take_lines(&mut self) {
+        (self.lines_in, self.pumped) = (false, Instant::now());
+        self.pump();
+        self.share();
     }
 
     fn ask_pages(&mut self) {
@@ -5639,6 +5651,8 @@ impl ApplicationHandler<UserEvent> for App {
             born: now,
             stale: true,
             lines_in: false,
+            pumped: Instant::now(),
+            asked_for: HashMap::new(),
             update_at: None,
             covered: false,
             checked: now,
@@ -5759,6 +5773,10 @@ impl ApplicationHandler<UserEvent> for App {
         match e {
             UserEvent::Lines => {
                 s.lines_in = true;
+                // Windows runs its own loop while the window is dragged or a menu is open, and about_to_wait waits for its end
+                if s.pumped.elapsed() >= PUMP_LATE {
+                    s.take_lines();
+                }
                 return;
             }
             UserEvent::Tray(TrayEvent::Quick) => s.open_quick(el),
@@ -5880,9 +5898,8 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let Some(s) = &mut self.state else { return };
-        if std::mem::take(&mut s.lines_in) {
-            s.pump();
-            s.share();
+        if s.lines_in {
+            s.take_lines();
         }
         if let Some(said) = s.shell.notice.is_none().then(config::trouble).flatten() {
             (s.shell.notice_ok, s.shell.notice, s.stale) = (false, Some(said), true);
@@ -5916,6 +5933,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             if let Some(send) = s.shell.next_queued(&s.store) {
                 s.act(Some(send));
+                s.shell.save_drafts(&s.ui);
             }
             s.release();
             s.continue_reset();

@@ -519,7 +519,9 @@ pub fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
-    let part = path.with_file_name(format!("{}.{}.part", path.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
+    static PARTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let nth = PARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let part = path.with_file_name(format!("{}.{}-{nth}.part", path.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
     let mut wrote = std::fs::File::create(&part).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()).and_then(|()| f.sync_all()));
     if wrote.is_ok() {
         for wait in [0, 20, 100] {

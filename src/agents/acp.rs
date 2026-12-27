@@ -952,7 +952,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
                 for (_, (rpc, options)) in std::mem::take(&mut self.asks) {
                     self.answer(rpc, &options, &[]);
                 }
-                if !std::mem::take(&mut self.queued).is_empty() && !self.busy {
+                if !self.busy && !std::mem::take(&mut self.queued).is_empty() {
                     self.line(json!({"type": "result", "subtype": "success", "is_error": false, "duration_ms": 0}));
                 }
                 if self.busy {

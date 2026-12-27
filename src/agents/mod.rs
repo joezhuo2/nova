@@ -968,11 +968,13 @@ impl Store {
         if from == to {
             if let Some(a) = self.agents.iter_mut().find(|a| a.id == from) {
                 (a.source, a.status, a.since, a.ended, a.pending_permission, a.left) = (Source::Spawned, Status::Waiting, SystemTime::now(), None, None, None);
+                a.asks.clear();
             }
             return;
         }
         let Some(mut a) = self.get(from).cloned() else { return };
         (a.id, a.source, a.status, a.since, a.ended, a.pending_permission, a.left) = (to.into(), Source::Spawned, Status::Waiting, SystemTime::now(), None, None, None);
+        a.asks.clear();
         self.agents.push(a);
     }
 
@@ -1596,6 +1598,9 @@ mod tests {
         ["p1", "p2", "p3"].iter().for_each(|id| _ = store.apply("a", ask(id)));
         assert_eq!(shown(&store).as_deref(), Some("p1"), "a second request does not replace the first");
         store.apply_live("a", &serde_json::json!({"type": "control_cancel_request", "request_id": "p2"}));
+        store.fork("a", "copy");
+        store.apply("copy", AgentEvent::Permission(None));
+        assert!(store.get("copy").unwrap().pending_permission.is_none(), "a copy does not wait for the old chat's requests");
         store.apply("a", AgentEvent::Permission(None));
         assert_eq!(shown(&store).as_deref(), Some("p3"), "the next one waiting shows once the first is answered, a cancelled one never");
         store.apply("a", AgentEvent::Permission(None));
