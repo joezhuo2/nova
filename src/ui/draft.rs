@@ -9,7 +9,7 @@ const PASTE_LINES: usize = 6;
 const LOOK_SECS: f32 = 0.5;
 const PREFIX: &str = "[Pasted text #";
 const KEEP_CHATS: usize = 50;
-const KEEP_BYTES: usize = 100_000;
+const KEEP_BYTES: usize = 4 << 20;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Draft {

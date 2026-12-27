@@ -186,6 +186,17 @@ pub fn parse(args: &str) -> Option<(When, &str)> {
     Some((when, prompt.trim()))
 }
 
+/// Moves daily runs back to their time of day after the clocks or the time zone changed.
+pub fn align(list: &mut [Schedule], offset: i64) {
+    const DAY: i64 = 86_400;
+    for s in list {
+        if let When::Daily(m) = s.when {
+            let off = (i64::from(m) * 60 - (s.next as i64 + offset)).rem_euclid(DAY);
+            s.next = s.next.saturating_add_signed(if off > DAY / 2 { off - DAY } else { off });
+        }
+    }
+}
+
 /// The schedules due at `now`, each moved on to its next run.
 pub fn due(list: &mut [Schedule], now: u64, offset: i64) -> Vec<usize> {
     let mut out = Vec::new();
@@ -326,5 +337,15 @@ mod tests {
         assert!(due(&mut list, now, 7200).is_empty());
         assert_eq!(When::Daily(11 * 60).after(0, now, 7200), 86_400 + 9 * 3600, "later today");
         assert_eq!(When::Every(600).after(now, now, 0), now + 600);
+
+        let day = 100 * 86_400;
+        for (before, after) in [(7200, 3600), (3600, 7200), (-18_000, 19_800)] {
+            let mut list = vec![at(When::Daily(9 * 60), (day + 9 * 3600 - before) as u64), at(When::Every(600), 5)];
+            align(&mut list, before);
+            assert_eq!(list[0].next as i64, day + 9 * 3600 - before, "nothing moves while the offset stays");
+            align(&mut list, after);
+            assert_eq!((list[0].next as i64 + after).rem_euclid(86_400), 9 * 3600);
+            assert_eq!(list[1].next, 5);
+        }
     }
 }

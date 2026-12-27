@@ -112,6 +112,13 @@ const CALLS_A_FRAME: Duration = Duration::from_millis(4);
 const CALLS_WAIT: Duration = Duration::from_millis(50);
 const START_REPLY: Duration = Duration::from_secs(10);
 const HIDDEN_CHECK: Duration = Duration::from_secs(20);
+// how long one pass over agent output may hold the window; the rest goes on after its events
+const PUMP_FOR: Duration = Duration::from_millis(12);
+const PUMP_LATE: Duration = Duration::from_millis(100);
+const GPU_TRIES: u32 = 20;
+const GPU_WAIT: Duration = Duration::from_millis(500);
+const UPDATE_EVERY: Duration = Duration::from_secs(6 * 3600);
+const UPDATE_RETRY: Duration = Duration::from_secs(600);
 const TRIM_SETTLED: Duration = Duration::from_secs(8);
 const TRIM_UNFOCUSED: Duration = Duration::from_secs(30);
 const TRIM_IDLE: Duration = Duration::from_secs(60);
@@ -371,7 +378,7 @@ fn take_unsent(messages: &mut std::collections::VecDeque<Message>, sent: Vec<Sen
 
 struct State {
     window: Arc<Window>,
-    renderer: Renderer,
+    renderer: std::mem::ManuallyDrop<Renderer>,
     scene: Scene,
     ui: Ui,
     shell: Shell,
@@ -402,13 +409,14 @@ struct State {
     promoting: Vec<String>,
     waking: Vec<(String, Action)>,
     woken: HashMap<String, Instant>,
-    rewound: Option<Receiver<Result<(), String>>>,
-    looked: Option<Receiver<(String, String, bool, Option<String>, Result<Option<String>, String>)>>,
+    rewound: Vec<(Receiver<Result<(), String>>, Option<(String, String)>)>,
+    looked: Vec<Receiver<(String, String, bool, Option<String>, Result<Option<String>, String>)>>,
+    removed: (Sender<(PathBuf, Result<(), String>)>, Receiver<(PathBuf, Result<(), String>)>),
+    removing: Vec<PathBuf>,
     renamed: (Sender<(String, String, Result<(), String>)>, Receiver<(String, String, Result<(), String>)>),
     found_dirs: (Sender<(Option<String>, Result<PathBuf, String>)>, Receiver<(Option<String>, Result<PathBuf, String>)>),
     exported: (Sender<std::io::Result<PathBuf>>, Receiver<std::io::Result<PathBuf>>),
     listed: ((Sender<Vec<agents::Agent>>, Receiver<Vec<agents::Agent>>), Option<Instant>),
-    resend: Option<(String, String)>,
     dirs: agents::dirs::Saved,
     lines: (Sender<Line>, Receiver<Line>),
     proxy: EventLoopProxy<UserEvent>,
@@ -449,6 +457,10 @@ struct State {
     last_drawn: Instant,
     born: Instant,
     stale: bool,
+    lines_in: bool,
+    pumped: Instant,
+    asked_for: HashMap<String, String>,
+    update_at: Option<Instant>,
     covered: bool,
     checked: Instant,
     due: Instant,
@@ -1110,14 +1122,14 @@ impl State {
                     _ = tx.send((from, at, restore, resend, found));
                     _ = proxy.send_event(UserEvent::Lines);
                 });
-                self.looked = Some(rx);
+                self.looked.push(rx);
                 return if let Some(name) = remote::name(&a.folder) { (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("Reading this session on {}…", privacy::server(&name)))) };
             }
         };
         if restore {
             let mut cmd = remote::command(&a.folder, &["claude", "-p", "--resume", from, "--rewind-files", at], &agents::driver::checkpoints(env.clone()));
             let ((tx, rx), folder, proxy) = (channel(), a.folder.clone(), self.proxy.clone());
-            self.rewound = Some(rx);
+            self.rewound.push((rx, None));
             std::thread::spawn(move || {
                 _ = tx.send(match cmd.output() {
                     Ok(o) if o.status.success() => Ok(()),
@@ -1138,7 +1150,12 @@ impl State {
         let folder = a.here();
         let token = self.call_args(&folder, Some(from), &mut args, ultra);
         let launch = Launch { folder, model: given(&a.model), effort: a.effort.clone(), mode: given(&a.mode), fork: resume.is_some(), resume, args, env, modes: self.config_of(from).modes(), standards: self.rules_for(&a), login: self.config_of(from).login_key(&a.model) };
-        let Some((id, _)) = self.start(&launch, "", token.as_ref()) else { return };
+        let Some((id, _)) = self.start(&launch, "", token.as_ref()) else {
+            if let Some(text) = resend {
+                self.shell.set_draft(&mut self.ui, from.into(), &text);
+            }
+            return;
+        };
         self.took_calls(&id, Some(from), token);
         self.store.fork_at(from, &id, keep);
         self.watch_over(&id, &launch);
@@ -1150,8 +1167,8 @@ impl State {
             None => self.shell.open_aimed_with(&mut self.ui, id, Some(a.messages[keep].text.as_str()).filter(|t| !goal::ours(t)).unwrap_or_default()),
             Some(text) => {
                 self.shell.open_aimed_with(&mut self.ui, id.clone(), "");
-                if restore {
-                    self.resend = Some((id, text));
+                if let Some(last) = self.rewound.last_mut().filter(|_| restore) {
+                    last.1 = Some((id, text));
                 } else {
                     self.send(&id, &text);
                 }
@@ -1242,7 +1259,7 @@ impl State {
         let pins = self.shell.config.pins_said(&config::home_of(&folder));
         typed.iter_mut().for_each(|t| *t = t.strip_prefix(pins.as_str()).unwrap_or(t).to_string());
         typed = typed.into_iter().map(|t| agents::relay::typed(&t).unwrap_or(t)).collect();
-        typed.extend(self.resend.take_if(|r| r.0 == id).map(|r| r.1));
+        typed.extend(self.rewound.iter_mut().find_map(|r| r.1.take_if(|r| r.0 == id)).map(|r| r.1));
         let waiting: Vec<usize> = self.shell.config.schedules.iter().enumerate().filter(|(_, r)| r.queued && r.bound() == Some(id) && self.shell.queue_holds(id, &r.prompt)).map(|(i, _)| i).collect();
         let prompts: Vec<&str> = waiting.iter().map(|i| self.shell.config.schedules[*i].prompt.as_str()).collect();
         let queued = self.shell.queued.remove(id).map(|q| agents::relay::typed_only(&q, &prompts));
@@ -1511,6 +1528,8 @@ impl State {
                 Some(seen) => Some(std::mem::replace(seen, a.status)),
                 None => self.seen.insert(a.id.clone(), a.status),
             };
+            let next = a.pending_permission.as_ref().is_some_and(|p| self.asked_for.insert(a.id.clone(), p.request_id.clone()).is_some_and(|old| old != p.request_id));
+            let was = if next { Some(Status::Working) } else { was };
             if let Some(kind) = was.and_then(|w| alert_for(w, a.status, a.parent.is_none())) {
                 fired.push((a.id.clone(), kind));
             }
@@ -1521,6 +1540,7 @@ impl State {
         if self.seen.len() != self.store.agents.len() {
             let ids: HashSet<&str> = self.store.agents.iter().map(|a| a.id.as_str()).collect();
             self.seen.retain(|id, _| ids.contains(id.as_str()));
+            self.asked_for.retain(|id, _| ids.contains(id.as_str()));
         }
         for chat in answered.into_iter().filter(|c| self.toasted.contains(*c)) {
             toast::remove("permission", chat);
@@ -2241,7 +2261,7 @@ impl State {
     fn may_quit(&mut self, update: bool) -> bool {
         let busy = self.drivers.iter().any(|d| self.store.get(&d.id).is_some_and(|a| a.busy()));
         let sure = std::mem::take(&mut self.leave_ok);
-        if busy && !sure {
+        if (busy || self.shell.unsaved()) && !sure {
             self.show();
             self.shell.ask_leave(&mut self.ui, update);
             return false;
@@ -2288,6 +2308,9 @@ impl State {
             TrayEvent::Update if matches!(update::state(), update::State::Found { .. }) => update::download(true),
             TrayEvent::Update => update::check(true),
             TrayEvent::Checked { manual, ok } => {
+                if !ok {
+                    self.update_at = self.update_at.map(|_| Instant::now() + UPDATE_RETRY);
+                }
                 let auto = self.installs_updates();
                 if auto && matches!(update::state(), update::State::Found { .. }) {
                     update::download(false);
@@ -2406,7 +2429,8 @@ impl State {
             }
             Err(e) => {
                 crash::log(&format!("Could not start the update installer: {e}"));
-                self.shell.notice = Some(format!("Could not start the update: {e}"));
+                update::installer_failed();
+                self.shell.notice = Some(format!("Could not start the update: {e}. Check for updates in the More menu to download it again"));
             }
         }
     }
@@ -2661,10 +2685,16 @@ impl State {
 
     fn close_ask(&mut self, id: &str) {
         self.store.apply(id, AgentEvent::Permission(None));
-        if self.idle_asks.remove(id) {
+        if self.store.get(id).is_none_or(|a| a.pending_permission.is_none()) && self.idle_asks.remove(id) {
             self.store.apply(id, AgentEvent::Status(Status::Waiting));
         }
         self.scene.sync(&self.store);
+    }
+
+    fn take_lines(&mut self) {
+        (self.lines_in, self.pumped) = (false, Instant::now());
+        self.pump();
+        self.share();
     }
 
     fn ask_pages(&mut self) {
@@ -2841,6 +2871,9 @@ impl State {
     /// Starts every schedule that is due as a new agent with the settings it was made with; `fire` false only moves them on.
     fn run_schedules(&mut self, fire: bool) {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        if self.shell.config.schedules.iter().any(|s| matches!(s.when, schedule::When::Daily(_))) {
+            schedule::align(&mut self.shell.config.schedules, platform::utc_offset());
+        }
         if self.shell.config.schedules.iter().any(|s| s.next <= now) {
             let due = schedule::due(&mut self.shell.config.schedules, now, platform::utc_offset());
             for i in due.into_iter().filter(|_| fire && self.schedules) {
@@ -3487,7 +3520,15 @@ impl State {
         self.take_restored();
         self.store.claude_login.clone_from(&self.shell.config.account);
         let (before, limits) = ((self.store.usage, self.store.usages.clone()), self.store.limits.clone());
-        while let Ok((id, line)) = self.lines.1.try_recv() {
+        let begun = Instant::now();
+        while let Ok((id, line)) = {
+            if begun.elapsed() >= PUMP_FOR {
+                _ = self.proxy.send_event(UserEvent::Lines);
+                Err(std::sync::mpsc::TryRecvError::Empty)
+            } else {
+                self.lines.1.try_recv()
+            }
+        } {
             if let Some(folder) = self.probes.remove(&id) {
                 line.iter().for_each(modes::learn_claude);
                 if self.shell.config.add_claude_models(&line.as_ref().map(agents::parse::claude_models).unwrap_or_default()) {
@@ -3611,7 +3652,10 @@ impl State {
                 }
                 let was = self.store.get(&id).map(|a| a.status);
                 self.store.apply(&id, AgentEvent::Exited);
-                self.log_failure(&id, was);
+                if let Some(said) = self.log_failure(&id, was) {
+                    let text = format!("**The agent stopped in the middle of its turn.** Send a message to go on. It said:\n\n```\n{}\n```", said.trim());
+                    self.store.apply(&id, AgentEvent::Text(Message { user: false, text, ..Default::default() }));
+                }
                 self.drivers.retain(|d| d.id != id);
                 self.shell.apps.ended(&id);
                 if let Some(k) = self.restarts.iter().position(|r| *r == id) {
@@ -3829,9 +3873,8 @@ impl State {
             }
         });
         read.iter().for_each(|id| self.hear(id));
-        if let Some(done) = self.rewound.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.rewound = None;
-            let (ok, resend) = (done.is_ok(), self.resend.take());
+        while let Some((i, done)) = self.rewound.iter().enumerate().find_map(|(i, r)| Some((i, r.0.try_recv().ok()?))) {
+            let (ok, resend) = (done.is_ok(), self.rewound.remove(i).1);
             (self.shell.notice_ok, self.shell.notice) = match done {
                 Ok(()) => (true, Some("Files are back as they were at that message".into())),
                 Err(e) => (false, Some(e)),
@@ -3854,8 +3897,16 @@ impl State {
         while let Ok(saved) = self.exported.1.try_recv() {
             (self.shell.notice_ok, self.shell.notice) = (saved.is_ok(), Some(saved.map_or_else(|e| format!("Could not export: {e}"), |path| format!("Saved the transcript to {}", if privacy::on() { path.parent().map_or(String::new(), privacy::place) } else { path.display().to_string() }))));
         }
-        if let Some((from, at, restore, resend, found)) = self.looked.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.looked = None;
+        while let Ok((folder, done)) = self.removed.1.try_recv() {
+            self.removing.retain(|f| *f != folder);
+            self.shell.notice_ok = done.is_ok();
+            self.shell.notice = Some(match done {
+                Ok(()) => format!("Removed the worktree {}", privacy::place(&folder)),
+                Err(e) => format!("Could not remove the worktree: {e}"),
+            });
+        }
+        while let Some((i, (from, at, restore, resend, found))) = self.looked.iter().enumerate().find_map(|(i, rx)| Some((i, rx.try_recv().ok()?))) {
+            self.looked.remove(i);
             match found {
                 Ok(parent) => self.rewind(&from, &at, restore, resend, Some(parent)),
                 Err(e) => {
@@ -3887,10 +3938,11 @@ impl State {
         }
     }
 
-    fn log_failure(&self, id: &str, was: Option<Status>) {
-        let Some(a) = self.store.get(id).filter(|a| !self.demo && a.status == Status::Error && was.is_some_and(|w| w != Status::Error)) else { return };
+    fn log_failure(&self, id: &str, was: Option<Status>) -> Option<String> {
+        let a = self.store.get(id).filter(|a| !self.demo && a.status == Status::Error && was.is_some_and(|w| w != Status::Error))?;
         let stderr = self.drivers.iter().find(|d| d.id == id).map(Driver::stderr).unwrap_or_default();
         crash::chat_failed(id, &a.title, &a.folder, a.error.as_deref(), &stderr);
+        stderr.into_iter().rev().find(|l| !l.trim().is_empty()).filter(|_| a.error.is_none())
     }
 
     fn note_running(&mut self) {
@@ -3908,7 +3960,8 @@ impl State {
             title: a.title.clone(),
         })).collect();
         if running != self.running {
-            crash::record(&running);
+            let offered = self.interrupted.iter().filter(|c| !running.iter().any(|r| r.id == c.id)).cloned();
+            crash::record(&running.iter().cloned().chain(offered).collect::<Vec<_>>());
             self.running = running;
         }
     }
@@ -4077,16 +4130,18 @@ impl State {
             Some(Action::TaskOutput(agent, task)) => self.ask_task(agent, "task_output", task),
             Some(Action::StopTask(agent, task)) => self.ask_task(agent, "stop_task", task),
             Some(Action::RemoveWorktree(id, root, folder)) => {
-                let removed = if self.drivers.iter().any(|d| d.id == root_of(&self.store, &id)) {
-                    Err("stop the agent first".to_string())
-                } else {
-                    agents::git::remove_worktree(&root, &folder)
-                };
-                self.shell.notice_ok = removed.is_ok();
-                self.shell.notice = Some(match removed {
-                    Ok(()) => format!("Removed the worktree {}", privacy::place(&folder)),
-                    Err(e) => format!("Could not remove the worktree: {e}"),
-                });
+                if self.drivers.iter().any(|d| d.id == root_of(&self.store, &id)) {
+                    (self.shell.notice_ok, self.shell.notice) = (false, Some("Could not remove the worktree: stop the agent first".into()));
+                } else if !self.removing.contains(&folder) {
+                    self.removing.push(folder.clone());
+                    (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("Removing the worktree {}…", privacy::place(&folder))));
+                    let (tx, proxy) = (self.removed.0.clone(), self.proxy.clone());
+                    std::thread::spawn(move || {
+                        let done = agents::git::remove_worktree(&root, &folder);
+                        _ = tx.send((folder, done));
+                        _ = proxy.send_event(UserEvent::Lines);
+                    });
+                }
             }
             Some(Action::Rename(id, name)) => self.rename(&id, &name),
             Some(Action::Import(old)) => {
@@ -4179,6 +4234,7 @@ impl State {
             Some(Action::Interrupted(resume)) => {
                 self.shell.resume_offer = None;
                 let chats = std::mem::take(&mut self.interrupted);
+                crash::record(if resume { &chats } else { &self.running });
                 if resume {
                     self.resuming = Some((chats, Instant::now()));
                     self.resume_interrupted();
@@ -5045,6 +5101,7 @@ impl State {
                 }
             }
             "quick" => platform::send(TrayEvent::Quick),
+            "gpu-lost" if self.demo => self.renderer.lose(),
             "leave" => self.shell.ask_leave(&mut self.ui, arg == "update"),
             "line" if self.demo => {
                 let chat = self.shell.showing().map(String::from).or_else(|| self.selected.clone()).or_else(|| self.store.agents.iter().find(|a| a.parent.is_none()).map(|a| a.id.clone())).unwrap_or_default();
@@ -5200,7 +5257,34 @@ impl State {
         (self.last_frame + step, again)
     }
 
+    // Windows gives a window one swap chain at a time, so the old renderer goes before the new one is made.
+    fn renew_renderer(&mut self) {
+        crash::log("The graphics driver was reset; Nova draws with a new device");
+        self.quick.reset();
+        unsafe { std::mem::ManuallyDrop::drop(&mut self.renderer) };
+        let mut tries = 0;
+        let fresh = loop {
+            match pollster::block_on(Renderer::new(self.window.clone(), &self.scene)) {
+                Ok(r) => break r,
+                Err(e) if tries == GPU_TRIES => {
+                    self.shell.save_drafts(&self.ui);
+                    no_gpu(&e)
+                }
+                Err(_) => std::thread::sleep(GPU_WAIT),
+            }
+            tries += 1;
+        };
+        self.renderer = std::mem::ManuallyDrop::new(fresh);
+        self.shell.adapter = self.renderer.adapter.clone();
+        self.ui.thumbs = Default::default();
+        self.ui.media.forget();
+        self.stale = true;
+    }
+
     fn frame(&mut self, report: bool) {
+        if self.renderer.lost() {
+            self.renew_renderer();
+        }
         let start = Instant::now();
         if self.pace().1.is_some() && self.pace().0 > start {
             return self.replay(report);
@@ -5457,7 +5541,7 @@ impl ApplicationHandler<UserEvent> for App {
         platform::round_corners(platform::hwnd(&window));
         platform::ignore_new_taskbars(platform::hwnd(&window));
         let scene = Scene::new(self.args.strands, self.args.working);
-        let renderer = pollster::block_on(Renderer::new(window.clone(), &scene));
+        let renderer = std::mem::ManuallyDrop::new(pollster::block_on(Renderer::new(window.clone(), &scene)).unwrap_or_else(|e| no_gpu(&e)));
         let mut ui = Ui::new();
         let normal = saved;
         let mut shell = Shell::new(&mut ui, config);
@@ -5519,13 +5603,14 @@ impl ApplicationHandler<UserEvent> for App {
             promoting: Vec::new(),
             waking: Vec::new(),
             woken: HashMap::new(),
-            rewound: None,
-            looked: None,
+            rewound: Vec::new(),
+            looked: Vec::new(),
+            removed: channel(),
+            removing: Vec::new(),
             renamed: channel(),
             exported: channel(),
             found_dirs: channel(),
             listed: (channel(), None),
-            resend: None,
             dirs: if self.args.demo { Default::default() } else { agents::dirs::load() },
             lines: channel(),
             proxy: self.proxy.clone(),
@@ -5565,6 +5650,10 @@ impl ApplicationHandler<UserEvent> for App {
             last_drawn: now,
             born: now,
             stale: true,
+            lines_in: false,
+            pumped: Instant::now(),
+            asked_for: HashMap::new(),
+            update_at: None,
             covered: false,
             checked: now,
             due: now,
@@ -5610,6 +5699,7 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(s) = &mut self.state {
             if Args::plain() {
                 platform::login_starts_hidden();
+                s.update_at = Some(Instant::now() + UPDATE_EVERY);
                 if s.shell.config.auto_update {
                     update::check(false);
                 }
@@ -5681,7 +5771,14 @@ impl ApplicationHandler<UserEvent> for App {
         let Some(s) = &mut self.state else { return };
         s.stale = true;
         match e {
-            UserEvent::Lines => s.pump(),
+            UserEvent::Lines => {
+                s.lines_in = true;
+                // Windows runs its own loop while the window is dragged or a menu is open, and about_to_wait waits for its end
+                if s.pumped.elapsed() >= PUMP_LATE {
+                    s.take_lines();
+                }
+                return;
+            }
             UserEvent::Tray(TrayEvent::Quick) => s.open_quick(el),
             UserEvent::Tray(e) if s.tray_event(e) => el.exit(),
             UserEvent::Tray(_) => {}
@@ -5801,6 +5898,18 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let Some(s) = &mut self.state else { return };
+        if s.lines_in {
+            s.take_lines();
+        }
+        if let Some(said) = s.shell.notice.is_none().then(config::trouble).flatten() {
+            (s.shell.notice_ok, s.shell.notice, s.stale) = (false, Some(said), true);
+        }
+        if s.update_at.is_some_and(|t| t <= Instant::now()) {
+            s.update_at = Some(Instant::now() + UPDATE_EVERY);
+            if s.shell.config.auto_update && update::state() == update::State::Current {
+                update::check(false);
+            }
+        }
         s.idle_update();
         if !s.calling.is_empty() {
             s.stale = true;
@@ -5818,12 +5927,13 @@ impl ApplicationHandler<UserEvent> for App {
         }
         if s.hidden {
             // no frames are drawn while hidden, so wake for the next schedule
-            match s.polled.is_none_or(|t| t.elapsed() >= HIDDEN_CHECK) && s.shell.config.schedules.iter().any(|x| x.waiting.is_some() && !x.queued) {
+            match s.polled.is_none_or(|t| t.elapsed() >= HIDDEN_CHECK) && (!s.drivers.is_empty() || s.shell.config.schedules.iter().any(|x| x.waiting.is_some() && !x.queued)) {
                 true => s.poll(),
                 false => s.run_schedules(true),
             }
             if let Some(send) = s.shell.next_queued(&s.store) {
                 s.act(Some(send));
+                s.shell.save_drafts(&s.ui);
             }
             s.release();
             s.continue_reset();
@@ -5833,8 +5943,8 @@ impl ApplicationHandler<UserEvent> for App {
                 s.alert();
             }
             let resets = s.shell.config.continue_on_reset && !s.resets.is_empty();
-            let idle = !resets && !s.shell.goals.values().any(goal::Goal::is_due) && s.shell.config.schedules.is_empty() && s.held.is_empty() && !(s.installs_updates() && update::ready());
-            let next = s.trim_at.into_iter().chain(s.shell.team.wakes()).chain(s.shell.previews.due()).chain((!idle).then(|| Instant::now() + HIDDEN_CHECK)).min();
+            let idle = !resets && s.drivers.is_empty() && !s.shell.goals.values().any(goal::Goal::is_due) && s.shell.config.schedules.is_empty() && s.held.is_empty() && !(s.installs_updates() && update::ready());
+            let next = s.trim_at.into_iter().chain(s.shell.team.wakes()).chain(s.shell.previews.due()).chain(s.update_at).chain((!idle).then(|| Instant::now() + HIDDEN_CHECK)).min();
             el.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
             s.quick.pace(el);
             return;
@@ -5855,8 +5965,14 @@ impl ApplicationHandler<UserEvent> for App {
     }
 }
 
+fn no_gpu(why: &str) -> ! {
+    crash::log(&format!("Nova cannot draw: {why}"));
+    platform::tell("Nova could not start drawing. Update your graphics driver, then open Nova again.");
+    std::process::exit(1)
+}
+
 fn main() {
-    crash::hook();
+    crash::hook(Args::plain());
     if let Some(code) = remote::askpass_client() {
         std::process::exit(code);
     }

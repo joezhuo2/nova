@@ -144,11 +144,11 @@ fn load(state: &Path) -> BTreeMap<String, String> {
 }
 
 fn store(state: &Path, marks: &BTreeMap<String, String>) -> Result<(), String> {
-    state.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(state, serde_json::to_string_pretty(marks).unwrap_or_default())).map_err(|e| e.to_string())
+    crate::config::write_whole(state, &serde_json::to_string_pretty(marks).unwrap_or_default()).map_err(|e| e.to_string())
 }
 
 fn put(path: &Path, text: &str) -> Result<(), String> {
-    path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, text)).map_err(|e| format!("Could not write {}: {e}", path.display()))
+    crate::config::write_whole(path, text).map_err(|e| format!("Could not write {}: {e}", path.display()))
 }
 
 fn text(path: &Path) -> Result<String, String> {

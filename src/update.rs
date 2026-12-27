@@ -119,6 +119,10 @@ pub fn check(manual: bool) {
     });
 }
 
+pub fn installer_failed() {
+    set(State::Current);
+}
+
 pub fn download(manual: bool) {
     let State::Found { version, url } = state() else { return };
     // no installer to run here: the release page has the archive to unpack
@@ -127,7 +131,7 @@ pub fn download(manual: bool) {
     }
     set(State::Downloading(version.clone()));
     std::thread::spawn(move || {
-        let ok = curl(&["-o", &installer().to_string_lossy(), &url]).is_some();
+        let ok = curl(&["--max-time", "7200", "--speed-limit", "1000", "--speed-time", "60", "-o", &installer().to_string_lossy(), &url]).is_some();
         if !ok {
             crate::crash::log(&format!("Update download failed: could not save {url} to {}", installer().display()));
         }

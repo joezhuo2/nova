@@ -79,7 +79,7 @@ fn keep_tail(err: Option<ChildStderr>, far: Option<PathBuf>, tail: &Tail) -> Rec
         let kept = tail.clone();
         std::thread::spawn(move || {
             let _ended = ended;
-            for line in BufReader::new(err).lines().map_while(Result::ok).filter(|l| !l.trim().is_empty()) {
+            for line in BufReader::new(err).split(b'\n').map_while(Result::ok).map(|l| String::from_utf8_lossy(&l).trim_end().to_string()).filter(|l| !l.trim().is_empty()) {
                 if let Some(folder) = &far {
                     crate::remote::refused(folder, &line);
                 }
@@ -100,7 +100,8 @@ fn held(proc: &Mutex<Proc>) -> MutexGuard<'_, Proc> {
 
 fn end(mut child: Child, tree: bool) {
     if cfg!(windows) && tree {
-        let _ = hidden(Command::new("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()])).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        // the tree is found through the first process, so that one must still be there
+        let _ = hidden(Command::new("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()])).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -388,7 +389,11 @@ impl Drop for Driver {
         let mut p = held(&self.proc);
         if let Some(child) = p.child.take() {
             drop(p);
-            end(child, self.acp.is_some());
+            let tree = self.acp.is_some();
+            match tree {
+                true => _ = std::thread::spawn(move || end(child, tree)),
+                false => end(child, tree),
+            }
         } else if !std::mem::replace(&mut p.gone, true) {
             drop(p);
             (self.say)(None);

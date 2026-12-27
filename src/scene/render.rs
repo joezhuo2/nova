@@ -5,6 +5,7 @@ use crate::ui::Ui;
 use crate::ui::render::UiRenderer;
 use glam::Vec2;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 use winit::window::Window;
@@ -77,6 +78,9 @@ pub struct Popup {
 
 pub struct Renderer {
     pub adapter: String,
+    lost: Arc<AtomicBool>,
+    born: Instant,
+    missed: u32,
     instance: wgpu::Instance,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -210,14 +214,21 @@ impl Targets {
     }
 }
 
-impl Renderer {
-    pub async fn new(window: Arc<Window>, scene: &Scene) -> Self {
+struct Gpu {
+    instance: wgpu::Instance,
+    surface: wgpu::Surface<'static>,
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+}
+
+impl Gpu {
+    async fn open(window: &Arc<Window>, backends: Option<wgpu::Backends>) -> Result<Self, String> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-        if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
-            desc.backends = wgpu::Backends::DX12;
-        }
+        desc.backends = backends.unwrap_or(desc.backends);
         let instance = wgpu::Instance::new(desc);
-        let surface = instance.create_surface(window.clone()).expect("create surface");
+        let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower),
@@ -226,20 +237,35 @@ impl Renderer {
                 apply_limit_buckets: false,
             })
             .await
-            .expect("no GPU adapter");
-        let info = adapter.get_info();
-        eprintln!("adapter {} ({:?}, {:?})", info.name, info.backend, info.device_type);
-        let required_limits = wgpu::Limits { max_non_sampler_bindings: 16_384, ..Default::default() };
+            .map_err(|e| e.to_string())?;
+        let widest = adapter.limits().max_texture_dimension_2d;
+        let required_limits = wgpu::Limits { max_non_sampler_bindings: 16_384, max_texture_dimension_2d: widest, ..Default::default() };
         let memory_hints = wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: 4 << 20..8 << 20 };
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor { required_limits, memory_hints, ..Default::default() })
             .await
-            .expect("no GPU device");
-
+            .map_err(|e| e.to_string())?;
         let size = window.inner_size();
-        let mut config = surface
-            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
-            .expect("surface unsupported");
+        let config = surface
+            .get_default_config(&adapter, size.width.clamp(1, widest), size.height.clamp(1, widest))
+            .ok_or("the window cannot be drawn on")?;
+        Ok(Gpu { instance, surface, adapter, device, queue, config })
+    }
+}
+
+impl Renderer {
+    pub async fn new(window: Arc<Window>, scene: &Scene) -> Result<Self, String> {
+        let first = if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() { Some(wgpu::Backends::DX12) } else { None };
+        let gpu = match Gpu::open(&window, first).await {
+            Err(_) if first.is_some() => Gpu::open(&window, None).await?,
+            gpu => gpu?,
+        };
+        let Gpu { instance, surface, adapter, device, queue, mut config } = gpu;
+        let info = adapter.get_info();
+        eprintln!("adapter {} ({:?}, {:?})", info.name, info.backend, info.device_type);
+        let lost = Arc::new(AtomicBool::new(false));
+        let flag = lost.clone();
+        device.set_device_lost_callback(move |_, _| flag.store(true, Ordering::Relaxed));
         let caps = surface.get_capabilities(&adapter);
         config.format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
         config.present_mode = wgpu::PresentMode::AutoVsync;
@@ -309,7 +335,10 @@ impl Renderer {
         let targets = Self::targets(&device, &wgpu::SurfaceConfiguration { width: SMALL.0, height: SMALL.1, ..config.clone() }, &post_bgl, &composite, &sampler);
         let mut ui = UiRenderer::new(&device, &queue, config.format);
         ui.set_backdrop(&device, targets.backdrop(), &targets.hdr);
-        Renderer {
+        Ok(Renderer {
+            lost,
+            born: Instant::now(),
+            missed: 0,
             adapter: format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type),
             instance,
             surface,
@@ -344,7 +373,7 @@ impl Renderer {
             shown: None,
             same: 0,
             changed: Instant::now(),
-        }
+        })
     }
 
     fn strand_buffers(device: &wgpu::Device, globals: &wgpu::Buffer, pipe: &wgpu::RenderPipeline, capacity: usize) -> (wgpu::Buffer, wgpu::Buffer, wgpu::BindGroup) {
@@ -459,7 +488,18 @@ impl Renderer {
         Targets { hdr, mips, down, up, composite }
     }
 
+    /// Whether the graphics driver was reset or replaced, which leaves this renderer drawing nothing.
+    pub fn lost(&self) -> bool {
+        self.lost.load(Ordering::Relaxed) || (self.missed >= 5 && self.born.elapsed() >= Duration::from_secs(5))
+    }
+
+    pub fn lose(&self) {
+        self.device.destroy();
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
+        let widest = self.device.limits().max_texture_dimension_2d;
+        let (width, height) = (width.min(widest), height.min(widest));
         if width == 0 || height == 0 || (width, height) == (self.config.width, self.config.height) {
             return;
         }
@@ -519,7 +559,16 @@ impl Renderer {
 
     fn acquire(&mut self) -> (Duration, Option<wgpu::SurfaceTexture>) {
         let wait = Instant::now();
-        let frame = match self.surface.get_current_texture() {
+        let got = self.surface.get_current_texture();
+        self.missed = match got {
+            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Validation => self.missed + 1,
+            _ => 0,
+        };
+        if self.missed > 0 {
+            // only a poll reports that the device itself is gone
+            _ = self.device.poll(wgpu::PollType::Poll);
+        }
+        let frame = match got {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => Some(f),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(&self.device, &self.config);

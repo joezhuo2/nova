@@ -144,13 +144,25 @@ fn why(lines: &[String], code: Option<u32>) -> String {
     }
 }
 
-// The installer puts claude in ~/.local/bin and adds that to the user PATH, which this process read before it ran.
-fn on_path() {
-    if crate::agents::acp::find("claude").is_some() {
-        return;
+const PACKAGE: &str = "node_modules/@anthropic-ai/claude-code/bin";
+
+fn claude_folder(path: &[PathBuf], home: Option<PathBuf>) -> Option<PathBuf> {
+    let has = |d: &PathBuf| d.join(CLAUDE).is_file();
+    let npm = |d: &PathBuf| d.ends_with(PACKAGE);
+    if path.iter().any(|d| has(d) && !npm(d)) {
+        return None;
     }
-    let Some(bin) = std::env::home_dir().map(|h| h.join(".local").join("bin")).filter(|b| b.join(CLAUDE).is_file()) else { return };
-    let paths: Vec<PathBuf> = std::iter::once(bin).chain(std::env::var_os("PATH").iter().flat_map(std::env::split_paths)).collect();
+    let own = home.map(|h| h.join(".local").join("bin")).filter(has);
+    let shim = path.iter().filter(|d| cfg!(windows) && d.join("claude.cmd").is_file()).map(|d| d.join(PACKAGE)).find(has);
+    own.or(shim).filter(|b| !path.contains(b))
+}
+
+// The installer puts claude in ~/.local/bin and adds that to the user PATH, which this process read before it ran.
+// npm puts only a claude.cmd on the PATH, which a program cannot start by the name claude; the real one is in its package.
+fn on_path() {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let Some(bin) = claude_folder(&std::env::split_paths(&path).collect::<Vec<_>>(), std::env::home_dir()) else { return };
+    let paths: Vec<PathBuf> = std::iter::once(bin).chain(std::env::split_paths(&path)).collect();
     if let Ok(joined) = std::env::join_paths(paths) {
         // shortcut: safe on Windows, which locks its environment block; on Unix a thread reading the environment meanwhile races it, move PATH into Command::env if that bites
         unsafe { std::env::set_var("PATH", joined) };

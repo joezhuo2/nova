@@ -727,6 +727,7 @@ mod tests {
         let (began, mut worst, mut rounds) = (Instant::now(), Duration::ZERO, 0);
         while lock(&nova.channel.peers).as_ref().unwrap().len() > 1 {
             rounds += 1;
+            (0..10).for_each(|i| _ = nova.store.apply(&format!("c{i}"), E::Permission(None)));
             (0..10).for_each(|i| nova.ask(&format!("c{i}"), &format!("r{rounds}"), "AskUserQuestion", json!({"questions": wide})));
             let at = Instant::now();
             nova.channel.publish(&nova.store);

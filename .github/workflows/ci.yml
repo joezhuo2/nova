@@ -146,6 +146,13 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: env.DONE != 'true'
         run: cargo build --release --locked
+      - name: Check that nova.exe needs no Visual C++ runtime
+        if: runner.os == 'Windows' && env.DONE != 'true'
+        run: |
+          if grep -aoiE '(vcruntime|msvcp|vcomp)[0-9_]*[.]dll' target/release/nova.exe | sort -u | grep .; then
+            echo "::error::nova.exe needs these files, which a new PC does not have"
+            exit 1
+          fi
       - name: Package (Windows)
         if: runner.os == 'Windows' && env.DONE != 'true'
         shell: pwsh

@@ -314,7 +314,7 @@ fn within(root: &Path, main: &str, tip: &str) -> bool {
 
 fn stale(lock: &str) -> bool {
     let pid = lock.strip_prefix("claude ").and_then(|l| l.rsplit_once("(pid ")).and_then(|(_, p)| p.trim_end_matches(')').parse().ok());
-    pid.is_some_and(|p| !crate::agents::watch::alive(p))
+    pid.is_some_and(|p| !crate::agents::watch::alive(p, None))
 }
 
 fn listed(root: &Path) -> Vec<Tree> {

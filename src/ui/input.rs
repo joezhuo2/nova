@@ -383,6 +383,10 @@ impl TextInput {
 
     fn visual_key(&mut self, fonts: &mut FontSystem, c: char, pending: Option<char>, n: usize, counted: bool) {
         let Some((anchor, line)) = self.visual else { return };
+        if self.buffer().lines.get(anchor.line).is_none_or(|l| !l.text().is_char_boundary(anchor.index)) {
+            self.visual = None;
+            return self.show_visual();
+        }
         match (pending, c) {
             (Some('g'), 'g') => self.to_line(fonts, if counted { n - 1 } else { 0 }),
             (None, 'g') => (self.pending, self.pre) = (Some('g'), if counted { n } else { 0 }),
@@ -495,6 +499,9 @@ impl TextInput {
         if edits {
             self.marked = None;
         }
+        if edits || (matches!(key, Key::Text(_)) && !normal) {
+            self.visual = None;
+        }
         if self.most > 0 && self.marked.is_none() {
             self.trim();
         }
@@ -535,10 +542,19 @@ impl TextInput {
             }
             Key::Preedit(t) => {
                 self.unmark();
-                self.editor.delete_selection();
+                if t.is_empty() {
+                    return;
+                }
+                if self.editor.selection() != Selection::None {
+                    let before = self.snapshot();
+                    if self.editor.delete_selection() {
+                        self.remember(before);
+                        self.group = 0;
+                    }
+                }
                 let from = self.editor.cursor();
                 self.editor.insert_string(t, None);
-                self.marked = Some((from, self.editor.cursor())).filter(|_| !t.is_empty());
+                self.marked = Some((from, self.editor.cursor()));
             }
             Key::Named(NamedKey::Enter) => {
                 let c = self.editor.cursor();
@@ -730,8 +746,12 @@ impl Ui {
                 self.quads.extend(run.highlight(start, end).filter_map(|(x, w)| quad(x, run.line_top, w, super::MARKED)));
             }
         }
-        for run in inp.buffer().layout_runs() {
-            for (s, e) in super::draft::tokens(run.text) {
+        let mut found = (usize::MAX, Vec::new());
+        for run in inp.buffer().layout_runs().filter(|_| inp.file.is_none()) {
+            if found.0 != run.line_i {
+                found = (run.line_i, super::draft::tokens(run.text).into_iter().collect());
+            }
+            for &(s, e) in &found.1 {
                 self.quads.extend(run.highlight(Cursor::new(run.line_i, s), Cursor::new(run.line_i, e)).filter_map(|(x, w)| quad(x, run.line_top, w, super::TOKEN)));
             }
         }
@@ -971,6 +991,14 @@ mod tests {
         press(&mut ui, "0vl~");
         assert!(ui.inputs[input].visual.is_none() && ui.vim_normal(input) && ui.inputs[input].editor.selection() == Selection::None, "Esc leaves visual mode for normal mode");
         assert_eq!(press(&mut ui, "0vly$p"), "a b c  ea ");
+        ui.set_input(input, "one\ntwo\nthree");
+        press(&mut ui, "~GvggV");
+        for key in [Key::Named(NamedKey::Delete), Key::Shortcut("Ctrl+A".into()), Key::Named(NamedKey::Backspace)] {
+            ui.begin(Vec2::new(800.0, 600.0), 1.0, 0.016);
+            ui.input.keys = vec![key];
+            ui.input_field(input, Rect::new(0.0, 0.0, 300.0, 80.0), 14.0);
+        }
+        assert_eq!(press(&mut ui, "ky"), "", "a mark on text that is gone is dropped");
         ui.set_input(input, "say hi now");
         assert_eq!(press(&mut ui, "0wvey$p"), "say hi nowhi", "e stops on the last letter of the word");
     }
@@ -994,6 +1022,12 @@ mod tests {
         press(&mut ui, Key::Preedit("ni".into()));
         assert_eq!(press(&mut ui, Key::Text("\u{4f60}".into())), ("\u{4f60}ab".into(), plain), "the committed text takes its place");
         assert!(ui.caret.is_some_and(|c| c.x > 0.0), "the caret is reported for the candidate window");
+        ui.set_input(input, "keep me");
+        press(&mut ui, Key::Shortcut("Ctrl+A".into()));
+        assert_eq!(press(&mut ui, Key::Preedit(String::new())).0, "keep me", "an empty composition deletes nothing");
+        assert_eq!(press(&mut ui, Key::Preedit("ni".into())).0, "ni");
+        press(&mut ui, Key::Preedit(String::new()));
+        assert_eq!(press(&mut ui, Key::Shortcut("Ctrl+Z".into())).0, "keep me", "what the composition replaced can be undone");
     }
 
     #[test]

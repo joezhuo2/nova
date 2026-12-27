@@ -315,6 +315,7 @@ pub struct Agent {
     pub limited_until: Option<u64>,
     pub retry: Option<(u32, u32, u64, String)>,
     pub pending_permission: Option<Permission>,
+    pub asks: VecDeque<Permission>,
     pub error: Option<String>,
     pub unsent: Option<Vec<(String, String)>>,
     pub remote: Option<String>,
@@ -411,6 +412,7 @@ impl Agent {
             limited_until: None,
             retry: None,
             pending_permission: None,
+            asks: VecDeque::new(),
             error: None,
             unsent: None,
             remote: None,
@@ -701,6 +703,16 @@ impl Agent {
                 }
             }
             AgentEvent::Permission(p) => {
+                let p = match (p, &self.pending_permission) {
+                    // tools run side by side, so a second request can come while the first still waits for its answer
+                    (Some(p), Some(now)) if !p.request_id.is_empty() && !now.request_id.is_empty() && p.request_id != now.request_id => {
+                        self.asks.retain(|a| a.request_id != p.request_id);
+                        self.asks.push_back(p);
+                        return;
+                    }
+                    (None, _) => self.asks.pop_front(),
+                    (p, _) => p,
+                };
                 let waiting = p.is_some();
                 self.pending_permission = p;
                 self.set_status(if waiting { Status::NeedsPermission } else { Status::Working });
@@ -744,6 +756,7 @@ impl Agent {
                     self.context_window = *w;
                 }
                 self.pending_permission = None;
+                self.asks.clear();
                 self.set_status(if error { Status::Error } else { Status::Waiting });
             }
             AgentEvent::Todos(todos) => {
@@ -782,6 +795,7 @@ impl Agent {
                 self.remote = None;
                 let busy = matches!(self.status, Status::Working | Status::NeedsPermission);
                 self.pending_permission = None;
+                self.asks.clear();
                 self.set_status(if busy { Status::Error } else { Status::Done });
             }
             AgentEvent::Init { .. } | AgentEvent::Subagent { .. } | AgentEvent::Usage(_) | AgentEvent::Windows(..) | AgentEvent::Mail(_) | AgentEvent::Browsing { .. } | AgentEvent::Browsed { .. } => {}
@@ -954,11 +968,13 @@ impl Store {
         if from == to {
             if let Some(a) = self.agents.iter_mut().find(|a| a.id == from) {
                 (a.source, a.status, a.since, a.ended, a.pending_permission, a.left) = (Source::Spawned, Status::Waiting, SystemTime::now(), None, None, None);
+                a.asks.clear();
             }
             return;
         }
         let Some(mut a) = self.get(from).cloned() else { return };
         (a.id, a.source, a.status, a.since, a.ended, a.pending_permission, a.left) = (to.into(), Source::Spawned, Status::Waiting, SystemTime::now(), None, None, None);
+        a.asks.clear();
         self.agents.push(a);
     }
 
@@ -967,6 +983,7 @@ impl Store {
         let Some(mut a) = self.get(from).cloned() else { return };
         (a.id, a.source, a.status, a.since, a.ended, a.pending_permission, a.left) = (to.into(), Source::Spawned, Status::Waiting, SystemTime::now(), None, None, None);
         a.messages.truncate(keep);
+        a.asks.clear();
         a.unsent = None;
         (a.steps, a.diffs, a.files, a.todos, a.old_todos, a.tasks, a.steps_total, a.tools) = Default::default();
         a.shots.clear();
@@ -1143,6 +1160,8 @@ impl Store {
             }
         } else if line["type"] == "control_cancel_request" && pending.is_some_and(|p| line["request_id"] == p.request_id.as_str()) {
             self.apply(id, AgentEvent::Permission(None));
+        } else if line["type"] == "control_cancel_request" {
+            self.agents.iter_mut().filter(|a| a.id == id).for_each(|a| a.asks.retain(|p| line["request_id"] != p.request_id.as_str()));
         } else if line["type"] == "user" && pending.is_some_and(|p| p.request_id.is_empty() && blocks.iter().any(|b| b["tool_use_id"] == p.tool_use.as_str())) {
             self.apply(id, AgentEvent::Permission(None));
         }
@@ -1573,6 +1592,19 @@ mod tests {
         assert!(store.get("a").unwrap().pending_permission.is_some(), "another request's cancel leaves the card");
         store.apply_live("a", &serde_json::json!({"type": "control_cancel_request", "request_id": "r1"}));
         assert!(store.get("a").unwrap().pending_permission.is_none(), "a request answered on the phone clears the card");
+
+        let ask = |id: &str| AgentEvent::Permission(Some(Permission { request_id: id.into(), tool: "Bash".into(), description: String::new(), input: Value::Null, tool_use: id.into(), suggestions: Default::default() }));
+        let shown = |store: &Store| store.get("a").unwrap().pending_permission.as_ref().map(|p| p.request_id.clone());
+        ["p1", "p2", "p3"].iter().for_each(|id| _ = store.apply("a", ask(id)));
+        assert_eq!(shown(&store).as_deref(), Some("p1"), "a second request does not replace the first");
+        store.apply_live("a", &serde_json::json!({"type": "control_cancel_request", "request_id": "p2"}));
+        store.fork("a", "copy");
+        store.apply("copy", AgentEvent::Permission(None));
+        assert!(store.get("copy").unwrap().pending_permission.is_none(), "a copy does not wait for the old chat's requests");
+        store.apply("a", AgentEvent::Permission(None));
+        assert_eq!(shown(&store).as_deref(), Some("p3"), "the next one waiting shows once the first is answered, a cancelled one never");
+        store.apply("a", AgentEvent::Permission(None));
+        assert_eq!(shown(&store), None);
 
         store.apply("a", AgentEvent::Remote(Some("https://claude.ai/code/session_1".into())));
         store.apply_live("a", &serde_json::json!({"type": "system", "subtype": "bridge_state", "state": "failed", "failure_kind": "transient"}));

@@ -446,8 +446,15 @@ fn path_of(m: &Mcp, text: &str) -> Vec<&'static str> {
     if nested { vec![m.key, "servers"] } else { vec![m.key] }
 }
 
+fn text_of(path: &Path) -> Result<String, String> {
+    match fs::read_to_string(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("it could not be read: {e}")),
+        text => Ok(text.unwrap_or_default()),
+    }
+}
+
 fn read_entry(home: &Path, m: &Mcp, name: &str) -> Result<Option<Value>, String> {
-    let Ok(text) = fs::read_to_string(home.join(m.file)) else { return Ok(None) };
+    let text = text_of(&home.join(m.file))?;
     if text.trim().is_empty() {
         return Ok(None);
     }
@@ -469,7 +476,7 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
 
 fn edit(home: &Path, m: &Mcp, name: &str, v: Option<&Value>, drop: bool) -> Result<bool, String> {
     let path = home.join(m.file);
-    let text = fs::read_to_string(&path).unwrap_or_default();
+    let text = text_of(&path)?;
     let (mut out, made) = match m.toml {
         true => (toml_set(&text, m.key, name, v)?, false),
         false => json_set(&text, &path_of(m, &text), name, v, drop)?,

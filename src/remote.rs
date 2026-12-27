@@ -497,7 +497,7 @@ struct Ask {
 struct Asks {
     list: Vec<Ask>,
     // the only place a password is kept: in this process's memory, until a login with it is refused or Nova exits
-    saved: HashMap<String, String>,
+    saved: HashMap<(String, String), String>,
     refused: HashSet<String>,
     declined: HashSet<String>,
     next: u64,
@@ -549,12 +549,19 @@ fn serve(stream: TcpStream, token: &str) {
     _ = writeln!(&stream, "{}", json!({ "answer": answer }));
 }
 
+fn reusable(prompt: &str) -> bool {
+    // names of hosts, users and key files can hold these words too
+    let said: Vec<String> = prompt.split_whitespace().filter(|w| !w.contains(['@', '/', '\\'])).map(str::to_lowercase).collect();
+    let said = said.join(" ").replace("one-time", "otp").replace("one time", "otp");
+    !said.split(|c: char| !c.is_alphanumeric()).any(|w| ["otp", "code", "codes", "passcode", "token", "pin", "2fa", "mfa", "authenticator", "verification"].contains(&w))
+}
+
 fn ask(target: &str, prompt: &str) -> mpsc::Receiver<Option<String>> {
     let prompt: String = prompt.chars().filter(|c| *c == '\n' || !c.is_control()).take(2000).collect();
     let secret = !prompt.contains("(yes/no");
     let (tx, rx) = mpsc::channel();
     let mut a = asks();
-    match (a.declined.contains(target), a.saved.get(target).filter(|_| secret)) {
+    match (a.declined.contains(target), a.saved.get(&(target.into(), prompt.clone())).filter(|_| secret)) {
         (true, _) => _ = tx.send(None),
         (_, Some(p)) => _ = tx.send(Some(p.clone())),
         _ => match a.list.iter_mut().find(|q| q.target == target && q.prompt == prompt) {
@@ -588,7 +595,9 @@ pub fn answer(id: u64, reply: Option<String>) {
     let q = a.list.remove(i);
     match &reply {
         Some(p) if q.secret => {
-            a.saved.insert(q.target.clone(), p.clone());
+            if reusable(&q.prompt) {
+                a.saved.insert((q.target.clone(), q.prompt.clone()), p.clone());
+            }
             a.refused.remove(&q.target);
         }
         None => _ = a.declined.insert(q.target.clone()),
@@ -601,7 +610,9 @@ pub fn answer(id: u64, reply: Option<String>) {
 
 pub fn forget(target: &str) {
     let mut a = asks();
-    if a.saved.remove(target).is_some() {
+    let known = a.saved.len();
+    a.saved.retain(|k, _| k.0 != target);
+    if a.saved.len() < known {
         a.refused.insert(target.into());
     }
 }
@@ -611,7 +622,7 @@ pub fn retry(target: &str) {
 }
 
 pub fn has_password(target: &str) -> bool {
-    asks().saved.contains_key(target)
+    asks().saved.keys().any(|k| k.0 == target)
 }
 
 pub fn demo_ask(kind: &str) {
@@ -897,11 +908,18 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_password_answers_only_the_prompt_it_was_typed_for() {
+        for (prompt, again) in [("dev@box's password: ", true), ("Enter passphrase for key '/k': ", true), ("Verification code: ", false), ("One-time password (OTP): ", false), ("PIN: ", false), ("Passcode or option (1-3): ", false), ("Enter one-time password: ", false), ("joe@vscode-box's password: ", true), ("Enter passphrase for key 'C:\\code\\id': ", true), ("Passwort: ", true)] {
+            assert_eq!(reusable(prompt), again, "{prompt}");
+        }
+    }
+
+    #[test]
     fn one_refused_login_on_any_path_forgets_the_password() {
         let target = "tester@refused.test";
         let folder = Remote::Ssh { target: target.into(), port: None }.path("/srv");
         let keep = |p: &str| {
-            asks().saved.insert(target.into(), p.into());
+            asks().saved.insert((target.into(), "password:".into()), p.into());
         };
         keep("hunter2");
         refused(&folder, "cat: /srv/x: Permission denied");

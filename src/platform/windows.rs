@@ -24,6 +24,8 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, IsIconic, IsWindowVisible, SW_RESTORE, ShowWindowAsync};
+use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY, FindWindowExW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_COPYDATA};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, IMAGE_ICON, LR_SHARED, LoadImageW, FindWindowW, GetForegroundWindow, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SystemParametersInfoW, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO,
@@ -181,7 +183,7 @@ pub fn private_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
         let rules = (&raw mut rules).cast();
         ok(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token))?;
         let me = ok(GetTokenInformation(token, TokenUser, user.as_mut_ptr().cast(), bytes, &mut size));
-        windows_sys::Win32::Foundation::CloseHandle(token);
+        CloseHandle(token);
         me?;
         ok(InitializeAcl(list, bytes, ACL_REVISION))?;
         ok(AddAccessAllowedAce(list, ACL_REVISION, FILE_ALL_ACCESS, (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid))?;
@@ -224,6 +226,12 @@ pub fn text_scale() -> f32 {
     let (key, value) = (wide("Software\\Microsoft\\Accessibility"), wide("TextScaleFactor"));
     unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut percent as *mut _ as _, &mut size) };
     percent.clamp(100, 225) as f32 / 100.0
+}
+
+/// Shows a message on a thread of its own, since the window's thread may be ending, and waits for it to be read.
+pub fn tell(text: &str) {
+    let (text, title) = (wide(text), wide("Nova"));
+    _ = std::thread::spawn(move || unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND) }).join();
 }
 
 /// Local time minus UTC, in seconds.
@@ -326,14 +334,22 @@ pub fn cursor_in(hwnd: HWND) -> Option<glam::Vec2> {
 
 /// True when another Nova already runs; `show` brings its window up.
 pub fn nova_is_running(show: bool) -> bool {
-    unsafe {
-        CreateMutexW(null(), 0, wide("NovaSingleInstance").as_ptr());
-        if GetLastError() != ERROR_ALREADY_EXISTS {
-            return false;
+    // the other one may still be starting, with no tray window yet, or be on its way out
+    for _ in 0..60 {
+        unsafe {
+            let mutex = CreateMutexW(null(), 0, wide("NovaSingleInstance").as_ptr());
+            if GetLastError() != ERROR_ALREADY_EXISTS {
+                return false;
+            }
+            let tray = FindWindowW(wide(TRAY_CLASS).as_ptr(), null());
+            if !show || (!tray.is_null() && PostMessageW(tray, CALLBACK, 0, WM_LBUTTONUP as LPARAM) != 0) {
+                return true;
+            }
+            CloseHandle(mutex);
         }
-        let tray = FindWindowW(wide(TRAY_CLASS).as_ptr(), null());
-        !show || (!tray.is_null() && PostMessageW(tray, CALLBACK, 0, WM_LBUTTONUP as LPARAM) != 0)
+        std::thread::sleep(std::time::Duration::from_millis(250));
     }
+    false
 }
 
 const HAND_OVER: usize = 0x4e6f_7661;
