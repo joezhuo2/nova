@@ -198,6 +198,7 @@ impl Ui {
                 b.scroll.target = wheeled(b.scroll.pos, b.scroll.target, wheel * self.px(60.0)).clamp(0.0, over);
                 self.input.scroll = 0.0;
             }
+            self.live |= b.alive;
             if seen && b.alive && b.rect.w > 0.0 {
                 let cols = (((b.rect.w - pad * 2.0) / cell.x).floor() as usize).max(10);
                 if let Some(t) = b.term.as_mut().filter(|_| b.screen.lock().is_ok_and(|s| s.cols != cols)) {

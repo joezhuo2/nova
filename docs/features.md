@@ -119,8 +119,9 @@ rows stay, and so does the thinking orb.
   session started in a worktree is listed under the main repository's folder.
   Its tooltip shows the folder it works in now. Drag a folder's row up or down to
   reorder the folders (the order is saved), or right-click it for **New chat
-  here**, **Open the folder**, **Copy its path**, **Fold it**, **Move up**,
-  **Move down** and **Archive**. **Archive**, also a button on a folder's row
+  here**, **Open the folder**, **Copy its path**, **Fold it**, **Move to
+  top**, **Move up**, **Move down**, **Move to bottom** and **Archive**. Folded and
+  unfolded rows are the same after a restart. **Archive**, also a button on a folder's row
   while you rest on it, hides the folder, its subfolders and all their
   sessions and strands. Only a session that failed or needs permission still
   shows. The eye button shows archived folders, dimmed, with **Unarchive**, and
@@ -1155,6 +1156,9 @@ Proposed notes are decided in Orbit or Console's Notes tab.
 
 - Claude Code sessions started in a terminal show up as strands, read-only
   while they run.
+- When Nova closed unexpectedly while chats were working, it offers **Resume** at
+  the next start. That starts each of them again and tells its agent to check
+  what is done and carry on. After an update this happens without asking.
 - Once idle, send a message to resume one inside Nova. A message sent while it is
   still busy is queued and sent once it is idle.
 

@@ -15,6 +15,7 @@ pub mod import;
 pub mod handoff;
 pub mod kiro;
 mod lines;
+mod lean;
 pub mod limits;
 pub mod mcp;
 pub mod notebook;
@@ -29,6 +30,7 @@ pub mod watch;
 pub mod relay;
 pub mod undo;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -52,7 +54,7 @@ pub const MESSAGES: usize = 64;
 const DIFFS: usize = 30;
 const DIFF_LINES: usize = 400;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Status {
     Working,
     Waiting,
@@ -73,13 +75,13 @@ impl Status {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Source {
     Spawned,
     External,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Diff {
     pub path: String,
     pub hunks: Vec<diff::Hunk>,
@@ -88,13 +90,13 @@ pub struct Diff {
     pub undone: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct FileStat {
     pub added: u32,
     pub removed: u32,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     pub tool: String,
     pub arg: String,
@@ -107,14 +109,14 @@ pub struct Step {
     pub change: Option<Change>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Change {
     pub path: String,
     pub stat: FileStat,
     pub line: u32,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     pub user: bool,
     pub text: String,
@@ -128,7 +130,7 @@ pub struct Message {
     pub draft: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub id: String,
     pub kind: String,
@@ -136,7 +138,7 @@ pub struct Task {
     pub started_ms: u64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Todo {
     pub id: String,
     pub text: String,
@@ -145,7 +147,7 @@ pub struct Todo {
     pub at: Option<usize>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     pub call: String,
     pub id: String,
@@ -156,7 +158,7 @@ pub struct Run {
     pub agents: Vec<RunAgent>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RunAgent {
     pub id: String,
     pub label: String,
@@ -166,7 +168,7 @@ pub struct RunAgent {
 }
 
 // an empty `from` or `to` is the agent whose line it was, until the store names it
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Mail {
     pub from: String,
     pub to: String,
@@ -174,7 +176,7 @@ pub struct Mail {
     pub at: u64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Permission {
     pub request_id: String,
     pub tool: String,
@@ -278,7 +280,7 @@ pub enum AgentEvent {
     Read(Vec<String>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Agent {
     pub id: String,
     pub parent: Option<String>,
@@ -322,6 +324,7 @@ pub struct Agent {
     pub cloud: Option<String>,
     pub chrome: Option<bool>,
     pub chrome_away: bool,
+    #[serde(skip)]
     pub web: Option<chrome::Web>,
     pub dirs: Vec<PathBuf>,
     last_message: String,

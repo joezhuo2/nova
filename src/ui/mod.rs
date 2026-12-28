@@ -366,6 +366,8 @@ pub struct Ui {
     pub size: Vec2,
     pub scale: f32,
     pub dt: f32,
+    pub passed: f32,
+    pub live: bool,
     pub time: f32,
     pub clock: f64,
     pulses: Vec<anim::Pulse>,
@@ -635,6 +637,8 @@ impl Ui {
             size: Vec2::ONE,
             scale: 1.0,
             dt: 0.0,
+            passed: 0.0,
+            live: false,
             time: 0.0,
             clock: 0.0,
             pulses: Vec::new(),
@@ -734,7 +738,7 @@ impl Ui {
     }
 
     pub fn begin(&mut self, size: Vec2, scale: f32, dt: f32) {
-        (self.size, self.scale, self.dt) = (size, scale, dt);
+        (self.size, self.scale, self.dt, self.passed, self.live) = (size, scale, dt, dt, false);
         self.time += dt;
         self.clock += dt as f64;
         self.pulses.clear();

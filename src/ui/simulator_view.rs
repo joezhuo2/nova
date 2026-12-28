@@ -65,6 +65,7 @@ impl Shell {
         let previews = &mut self.previews;
         let page = previews.pages.entry(a.id.clone()).or_default();
         let (mut live, device) = previews.phones.look(page.phone.udid.as_deref());
+        ui.live = true;
         let head = Rect { h: ui.px(ROW), ..view };
         let shut = Rect { x: head.x + head.w - row, w: row, ..head };
         if preview_tab::icon(ui, shut, "\u{E711}", &format!("Close the simulator view ({key})"), "simulator-close", true) {

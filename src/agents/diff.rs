@@ -1,7 +1,7 @@
 const CONTEXT: usize = 3;
 const MAX_CELLS: usize = 4_000_000;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Hunk {
     pub old_start: u32,
     pub new_start: u32,

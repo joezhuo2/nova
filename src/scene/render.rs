@@ -510,7 +510,7 @@ impl Renderer {
     }
 
     pub fn calm(&self) -> bool {
-        self.same > 4 && self.changed.elapsed() >= SETTLE
+        self.same > 1 && self.changed.elapsed() >= SETTLE
     }
 
     pub fn size(&self) -> Vec2 {

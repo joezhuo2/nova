@@ -1,6 +1,6 @@
 [package]
 name = "nova"
-version = "0.8.3"
+version = "0.8.4"
 edition = "2024"
 description = "Native visual client for Claude Code"
 license = "MIT"
@@ -25,7 +25,7 @@ ratex-parser = { version = "0.1.16", default-features = false }
 ratex-types = "0.1.16"
 rfd = "0.18.0"
 roxmltree = "0.21"
-serde = { version = "1", default-features = false, features = ["std"] }
+serde = { version = "1", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 vte = "0.15"
 toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse", "display"] }
@@ -51,6 +51,9 @@ accesskit_winit = { version = "0.31", default-features = false, features = ["rwh
 winresource = "0.1"
 
 [profile.release]
-lto = "thin"
+lto = false
 codegen-units = 16
 strip = true
+
+[profile.dev.package."*"]
+opt-level = 2

@@ -103,6 +103,7 @@ As built in M4:
 
 As built in M5:
 
+- `agents/lean.rs`: an ended chat is kept in memory without its history (`Agent::shed`). `chats-<hash>.txt` in Nova's settings folder, one file per Claude config folder, holds these lean chats, so a start does not read every transcript again. A line counts only while the size and time of the transcript and of its subagent and workflow files are the same and the Nova version is too; opening a chat always reads the transcript.
 - `agents/watch.rs`: besides the registry, the watcher lists transcripts written in the last 10 minutes (`projects/*/<session>.jsonl`) and shows the ones that are neither registered nor spawned by Nova. Such a session counts as working while its tail says so and the file was written in the last 5 minutes; otherwise it is done, ended at the file's modification time. This is also the rebuild on launch. Walking hundreds of project folders takes about 0.1 s, so that walk runs on its own thread (`Watcher::background`) and the one-second poll on the UI thread only reads the registry and the tails (about 2 ms).
 - `agents/mod.rs`: `Agent::fade` goes from 1 to 0 over `FADE` (10 minutes) after an agent ends; `Store::expire` removes agents at 0 together with their subagents, `Store::touch` restarts the fade (a strand click), `Store::fork` copies an agent's history under a new id.
 - Resume: sending to a root agent with no live driver starts `claude --resume <id> --fork-session` in the agent's folder with its model, effort and mode. The fork is a new spawned agent with the old history; the prompt bar moves to it. An external session that is still busy shows the reason instead of an input.
@@ -153,7 +154,7 @@ As built in M6:
 
 ## Storage
 
-`%APPDATA%/nova/config.toml`: defaults for model, effort and mode, recent folders, alert toggles, window geometry. Scratch directories for folderless agents live under `%LOCALAPPDATA%/nova/scratch/`. Nova keeps no session data of its own; on launch it rebuilds strands from Claude's transcripts for sessions still running or ended in the last 10 minutes.
+`%APPDATA%/nova/config.toml`: defaults for model, effort and mode, recent folders, alert toggles, window geometry. Scratch directories for folderless agents live under `%LOCALAPPDATA%/nova/scratch/`. On launch Nova rebuilds strands from Claude's transcripts, through the cache of `agents/lean.rs`, for sessions still running or ended in the last 10 minutes.
 
 ## Tests
 

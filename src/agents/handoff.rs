@@ -6,6 +6,7 @@ pub const PROMPT: &str = "Write a handoff summary of this chat so a fresh chat c
 pub const MOVED: &str = "**Moved to ";
 pub const CARRY_ON: &str = "Carry on from where it stopped.";
 pub const RESET: &str = "The usage limit has reset. Carry on from where you stopped.";
+pub const CLOSED: &str = "Nova closed while you were working, so your subagents and background commands stopped too. Check what is already done, then carry on from where you stopped.";
 
 pub fn reset(until: u64, now: u64) -> bool {
     until != u64::MAX && now >= until.saturating_add(60)
@@ -148,7 +149,7 @@ pub fn carried(title: &str, provider: &str, why: &str, said: &[(bool, &str)], te
     {
         (earlier, first.1) = (before, new);
     }
-    said.retain(|(user, t)| !t.trim().is_empty() && !(*user && [CARRY_ON, RESET, PROMPT].iter().any(|own| t.trim() == *own)));
+    said.retain(|(user, t)| !t.trim().is_empty() && !(*user && [CARRY_ON, RESET, CLOSED, PROMPT].iter().any(|own| t.trim() == *own)));
     let (from, asked) = (said.len().saturating_sub(CARRIED), said.iter().rposition(|m| m.0));
     let cut = |t: &str, most: usize| if t.chars().count() > most { t.chars().take(most).chain(['…']).collect() } else { t.to_string() };
     let line = |(k, (user, t)): (usize, &(bool, &str))| format!("{}: {}", if *user { "User" } else { provider }, cut(t.trim(), if asked == Some(k) { usize::MAX } else { CARRIED_CHARS }));

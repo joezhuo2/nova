@@ -12,17 +12,25 @@ const MOST: u64 = 99_999_999;
 const TITLE_CHARS: usize = 200;
 pub const GONE: &str = "Not found";
 const DID: [&str; 6] = ["Linked", "Viewed", "Commented", "Closed", "Made", "Merged"];
+type Did = &'static str;
+
+fn known<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Did, D::Error> {
+    let said = <String as serde::Deserialize>::deserialize(d)?;
+    Ok(DID.into_iter().find(|k| *k == said).unwrap_or_default())
+}
+
 const VALUED: [&str; 41] = [
     "-b", "--body", "-F", "--body-file", "-t", "--title", "--json", "-q", "--jq", "-T", "--template", "-R", "--repo", "--milestone", "-l", "--label", "-a", "--assignee", "--comment", "--reason", "--reviewer", "--add-label", "--remove-label", "--add-assignee",
     "--remove-assignee", "--add-reviewer", "--remove-reviewer", "--add-project", "--remove-project", "-B", "--base", "-H", "--head", "-S", "--subject", "-A", "--author-email", "--match-head-commit", "-i", "--interval", "--duplicate-of",
 ];
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Touch {
     pub repo: String,
     pub number: u64,
     pub issue: bool,
-    pub did: &'static str,
+    #[serde(deserialize_with = "known")]
+    pub did: Did,
     pub call: String,
     pub at: u64,
 }

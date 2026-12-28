@@ -492,7 +492,7 @@ pub fn report(a: &Agent, title: &str, r: &Report) -> (String, String) {
         _ => "finished its turn",
     };
     let body = match r.stopped {
-        true => format!("Chat {} was interrupted from outside (the project was paused or Nova closed); it did not fail. Use send_message to tell it to carry on.", a.id),
+        true => format!("Chat {} was interrupted from outside (the project was paused); it did not fail. Use send_message to tell it to carry on.", a.id),
         false => said(a, REPORT_CHARS),
     };
     (format!("{title} {what}"), format!("# {title}\n{body}"))
