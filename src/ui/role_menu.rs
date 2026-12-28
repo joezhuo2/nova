@@ -120,7 +120,8 @@ impl Shell {
         };
         let about = why.clone().unwrap_or_else(|| format!("{LEAD_TIP}{own}"));
         let mut items: Vec<(&str, &str, &str, Option<bool>)> = ROLES.iter().zip(ICONS).map(|(r, icon)| (icon, r.name, r.tip, Some(r.id == on))).collect();
-        items.push((projects::PROJECTS, name, &about, None));
+        let leads = self.wearer.chat.as_ref().is_some_and(|c| self.config.project_of(&c.0).is_some_and(|p| p.coordinator == c.0));
+        items.push((projects::PROJECTS, name, &about, leads.then_some(true)));
         menu.locked = if why.is_some() { vec![ROLES.len()] } else { Vec::new() };
         match icon_menu(ui, &mut menu, anchor, &items) {
             Some(i) if i < ROLES.len() => {

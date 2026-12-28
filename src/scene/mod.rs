@@ -60,6 +60,8 @@ pub struct Scene {
     pub flare: f32,
     pub usage: f32,
     pub reduced: bool,
+    asleep: bool,
+    missed: bool,
     rng: Rng,
 }
 
@@ -73,7 +75,7 @@ impl Scene {
             })
             .collect();
         let strands = fake::spawn(fake_strands, working, &mut rng);
-        Scene { camera: Camera::new(), strands, stars, shown_stars: STARS / 2, blink: true, time: 0.0, breath: 0.0, flare: 0.0, usage: 0.0, reduced: false, rng }
+        Scene { camera: Camera::new(), strands, stars, shown_stars: STARS / 2, blink: true, time: 0.0, breath: 0.0, flare: 0.0, usage: 0.0, reduced: false, asleep: false, missed: false, rng }
     }
 
     pub fn update(&mut self, dt: f32, cursor_ray: Option<(Vec3, Vec3)>) {

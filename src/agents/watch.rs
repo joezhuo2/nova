@@ -1,6 +1,6 @@
 use super::{Agent, AgentEvent, Source, Status, Store, fade_time};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -8,14 +8,14 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel}
 use std::time::{Duration, Instant, SystemTime};
 
 type Recent = Vec<(PathBuf, SystemTime, u64)>;
-type Scan = (Recent, Vec<Value>);
+type Scan = (Option<Recent>, Vec<Value>);
 type Folders = HashMap<PathBuf, (Option<SystemTime>, Recent)>;
 type Tails = HashMap<PathBuf, (String, u64)>;
-type Loaded = (Vec<Agent>, Tails);
+pub(super) type Loaded = (Vec<Agent>, Tails);
 
 const STALL: Duration = Duration::from_secs(300);
 // most transcripts handed to the loader thread at once, so little is read past a strand limit
-const IN_FLIGHT: usize = 64;
+const IN_FLIGHT: usize = 1024;
 const ACTIVE: Duration = Duration::from_secs(600);
 const FULL_SCAN: usize = 30;
 const QUIET_SCAN: usize = 10;
@@ -31,11 +31,13 @@ pub struct Watcher {
     running: Vec<Value>,
     turn: usize,
     recent: Recent,
+    unsettled: bool,
     pub skip: Vec<String>,
     /// Most agents worth rebuilding from transcripts, 0 for all: the scene shows no more than this.
     pub limit: usize,
     /// Recent sessions left on disk because of `limit`.
     pub waiting: usize,
+    scanned: usize,
     loader: Option<(Sender<(PathBuf, bool)>, Receiver<(PathBuf, Option<Loaded>)>)>,
     loading: HashSet<PathBuf>,
     wanted: HashSet<String>,
@@ -115,26 +117,38 @@ fn transcripts(dir: &Path) -> Recent {
     found.collect()
 }
 
-fn scan(home: &Path, seen: &mut Folders, turn: Option<usize>) -> Recent {
+fn scan(home: &Path, seen: &mut Folders, turn: Option<usize>) -> Option<Recent> {
     let now = SystemTime::now();
     let age = |t: &SystemTime| now.duration_since(*t).unwrap_or_default();
-    let mut folders = Folders::new();
+    let (mut folders, mut changed) = (Folders::new(), turn.is_none_or(|n| n.is_multiple_of(FULL_SCAN)));
     for (i, dir) in fs::read_dir(home.join("projects")).into_iter().flatten().flatten().enumerate() {
         let path = dir.path();
         let due = |every: usize| turn.is_none_or(|n| i % every == n % every);
-        let changed = || fs::metadata(&path).and_then(|m| m.modified()).ok();
-        let known = seen.remove(&path).filter(|(at, files)| !due(FULL_SCAN) && files.iter().all(|f| age(&f.1) > ACTIVE) && (!due(QUIET_SCAN) || *at == changed()));
-        let found = known.unwrap_or_else(|| (changed(), transcripts(&path)));
+        let written = || fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let before = seen.remove(&path);
+        let known = before.as_ref().is_some_and(|(at, files)| !due(FULL_SCAN) && files.iter().all(|f| age(&f.1) > ACTIVE) && (!due(QUIET_SCAN) || *at == written()));
+        let found = match before {
+            Some(before) if known => before,
+            before => {
+                let found = (written(), transcripts(&path));
+                changed |= before.is_none_or(|b| b.1 != found.1);
+                found
+            }
+        };
         folders.insert(path, found);
     }
+    changed |= !seen.is_empty();
     *seen = folders;
+    if !changed {
+        return None;
+    }
     let mut recent: Recent = seen.values().flat_map(|f| &f.1).filter(|f| age(&f.1) < fade_time()).cloned().collect();
     recent.sort_by(|a, b| b.1.cmp(&a.1));
-    recent
+    Some(recent)
 }
 
 /// Rebuilds one session and its subagents from their transcripts, away from the live store.
-fn load(path: &Path, whole: bool) -> Option<Loaded> {
+pub(super) fn load(path: &Path, whole: bool) -> Option<Loaded> {
     let id = path.file_stem()?.to_str()?;
     let (mut store, mut watcher) = (Store::default(), Watcher { pictures: whole, ..Watcher::new(PathBuf::new()) });
     watcher.admit(&mut store, id, cwd_of(path)?);
@@ -148,7 +162,7 @@ fn load(path: &Path, whole: bool) -> Option<Loaded> {
 
 impl Watcher {
     pub fn new(home: PathBuf) -> Self {
-        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, running: Vec::new(), turn: 0, recent: Vec::new(), skip: Vec::new(), limit: 0, waiting: 0, loader: None, loading: HashSet::new(), wanted: HashSet::new(), quiet: HashMap::new(), missing: HashSet::new(), used: Vec::new(), afar: HashMap::new(), pictures: true }
+        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, running: Vec::new(), turn: 0, recent: Vec::new(), unsettled: false, skip: Vec::new(), limit: 0, scanned: 0, waiting: 0, loader: None, loading: HashSet::new(), wanted: HashSet::new(), quiet: HashMap::new(), missing: HashSet::new(), used: Vec::new(), afar: HashMap::new(), pictures: true }
     }
 
     /// Walks the project folders and reads old transcripts on threads of its own: a walk of hundreds of folders costs
@@ -167,13 +181,18 @@ impl Watcher {
         });
         let (want, wanted) = channel::<(PathBuf, bool)>();
         let (done, loaded) = channel();
+        let root = home.clone();
         std::thread::spawn(move || {
-            let mut read = false;
+            let (mut read, mut kept, mut queue) = (false, super::lean::Kept::open(&root), VecDeque::new());
             loop {
-                let (path, whole) = match wanted.recv_timeout(Duration::from_secs(5)) {
+                queue.extend(wanted.try_iter());
+                let first = queue.iter().position(|next: &(PathBuf, bool)| next.1).unwrap_or(0);
+                let next = queue.remove(first).map_or_else(|| wanted.recv_timeout(Duration::from_secs(5)), Ok);
+                let (path, whole) = match next {
                     Ok(next) => next,
                     Err(RecvTimeoutError::Timeout) => {
                         if std::mem::take(&mut read) {
+                            kept.save();
                             crate::platform::trim_heap();
                         }
                         continue;
@@ -181,7 +200,7 @@ impl Watcher {
                     Err(RecvTimeoutError::Disconnected) => break,
                 };
                 read = true;
-                let found = load(&path, whole);
+                let found = if whole { load(&path, true) } else { kept.load(&path) };
                 if done.send((path, found)).is_err() {
                     break;
                 }
@@ -193,12 +212,15 @@ impl Watcher {
     pub fn poll(&mut self, store: &mut Store) {
         let mut live = Vec::new();
         let news = match &self.scans {
-            Some(scans) => scans.try_iter().last(),
+            Some(scans) => scans.try_iter().reduce(|old, new| (new.0.or(old.0), new.1)),
             None => Some((scan(&self.home, &mut Folders::new(), None), running(&self.home))),
         };
-        let scanned = news.is_some();
-        if let Some(news) = news {
-            (self.recent, self.running) = news;
+        let mut scanned = news.is_some() && (self.unsettled || self.limit != self.scanned);
+        if let Some((recent, running)) = news {
+            self.running = running;
+            if let Some(recent) = recent {
+                (self.recent, scanned) = (recent, true);
+            }
         }
         self.turn += 1;
         let running = std::mem::take(&mut self.running);
@@ -416,8 +438,12 @@ impl Watcher {
         }
         for (path, found) in finished {
             self.loading.remove(&path);
-            if let Some(found) = found {
-                self.merge(store, found);
+            match found {
+                Some(found) => self.merge(store, found),
+                None => {
+                    let len = fs::metadata(&path).map_or(0, |m| m.len());
+                    self.quiet.insert(path, len);
+                }
             }
         }
         let (now, started) = (SystemTime::now(), Instant::now());
@@ -425,7 +451,7 @@ impl Watcher {
         // subagents take room in the scene too, so every agent counts
         let mut have = store.agents.len() + self.loading.len();
         let (mut grown, mut unseen) = (Vec::new(), Vec::new());
-        self.waiting = 0;
+        (self.waiting, self.scanned) = (0, self.limit);
         for (i, (path, written, len)) in self.recent.iter().enumerate() {
             let Some(id) = path.file_stem().and_then(|n| n.to_str()) else { continue };
             if now.duration_since(*written).unwrap_or_default() >= fade_time() || live.iter().any(|l| l == id) {
@@ -445,6 +471,7 @@ impl Watcher {
             }
         }
         drop(known);
+        self.unsettled = !(grown.is_empty() && unseen.is_empty() && self.loading.is_empty());
         for i in unseen {
             let path = self.recent[i].0.clone();
             match &self.loader {

@@ -154,7 +154,7 @@ impl Shell {
         let mut list = std::mem::take(&mut self.toasts.list);
         let open = !list.is_empty() && ui.input.cursor.is_some_and(|c| self.toasts.area.contains(c));
         for t in &mut list {
-            t.age += if open { 0.0 } else { dt };
+            t.age += if open { 0.0 } else { ui.passed };
             t.gone |= t.age > SECS;
             t.t = (t.t + ui.motion_dt() / if t.gone { -BASE } else { BASE }).clamp(0.0, 1.0);
         }

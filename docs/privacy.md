@@ -1,7 +1,11 @@
 # Privacy
 
-- Nova keeps no copy of Claude's sessions. On launch it rebuilds strands from
-  Claude's transcripts.
+- Claude's transcripts stay where Claude keeps them, and Nova reads them there.
+  To start and search quickly, Nova keeps parts of them on this PC in
+  `%APPDATA%/nova`: `chats-*.txt` holds each chat's title, details and last
+  messages, and `search-index.bin` holds the text its search looks through. Neither
+  is sent anywhere. You can delete both while Nova is closed: it builds them
+  again. A chat you deleted leaves `chats-*.txt` the next time Nova starts.
 - Chats with other providers are kept on this PC, in `chats.json` and the
   `chats` folder in `%APPDATA%/nova`, so they are listed again after a restart.
   Deleting such a chat in Nova moves its history to the Recycle Bin.

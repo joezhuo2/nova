@@ -97,7 +97,18 @@ pub fn folder_dir(folder: &Path) -> Vec3 {
 }
 
 impl Scene {
+    pub fn sleep(&mut self, asleep: bool, store: &Store) {
+        self.asleep = asleep;
+        if !asleep && std::mem::take(&mut self.missed) {
+            self.sync(store);
+        }
+    }
+
     pub fn sync(&mut self, store: &Store) {
+        self.missed = self.asleep;
+        if self.asleep {
+            return;
+        }
         self.sync_within(store, MAX_STRANDS.load(Ordering::Relaxed) as usize);
     }
 
@@ -152,6 +163,17 @@ impl Scene {
 mod tests {
     use super::*;
     use crate::agents::{AgentEvent, Source, Step};
+
+    #[test]
+    fn a_hidden_scene_catches_up_when_it_shows_again() {
+        let (mut scene, mut store) = (Scene::new(0, false), Store::default());
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/w".into(), model: String::new(), mode: String::new() });
+        scene.sleep(true, &store);
+        scene.sync(&store);
+        assert!(scene.strands.is_empty());
+        scene.sleep(false, &store);
+        assert_eq!(scene.strands.len(), 1);
+    }
 
     #[test]
     fn model_colors() {

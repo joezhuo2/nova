@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.8.4] - 2026-12-28
+
+- **Nova uses much less of the computer.** Measured with 3,900 chats: a window where no agent works takes about a third of the processor time it took, and about 20 MB of memory of its own, was 30 to 50. While an agent works it takes about two thirds. Starting costs a quarter of the processor time, and all chats are listed in about 12 seconds. The first start after an update reads every chat once and takes longer. The space view with thousands of strands costs about half.
+- Folders in the session list can **Move to top** and **Move to bottom** from their right-click menu.
+- The session list opens with the same folders and subagents folded and unfolded as when you closed Nova.
+- In the row of mode and specialization icons, what is on changes only its icon's colour, with no fill behind it. The coordinator icon is blue too when the chat is a coordinator.
+- Fixed: **Resume** after Nova closed unexpectedly started the chats again but left their agents idle. The agents now carry on where they stopped, after an update too.
+- The privacy page now says which parts of Claude's transcripts Nova keeps on this PC for its list and search.
+
 ## [0.8.3] - 2026-12-27
 
 - **Idle chats give their memory back.** A chat that has done nothing for 5 minutes has its agent closed, along with the MCP servers it started. The chat stays where it is, and your next message brings it back. Change the time in **Settings > New agents > End idle chats after**; 0 is never. A chat stays open while it works, waits for you or has something running, and when you turned Remote control on for it by hand.

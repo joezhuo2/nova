@@ -1705,12 +1705,9 @@ fn icon_menu(ui: &mut Ui, m: &mut Menu, anchor: Rect, items: &[(&str, &str, &str
             }
         }
         let off = m.locked.contains(&i);
-        if !off && on == Some(true) {
-            ui.fill(seen, ui.px(ROUND_CARD) - pad, super::SELECTED);
-        }
-        let color = if off { DIM } else if on == Some(true) { super::LIT } else if i == m.sel { TEXT } else { DIM };
+        let color = if on == Some(true) { super::LIT } else if i == m.sel && !off { TEXT } else { DIM };
         let mark = ui.measure(icon, size, Font::Icon);
-        ui.text_in(icon, Rect { x: (r.x + (cell - mark) * 0.5).round(), ..r }, size, [color[0], color[1], color[2], (color[3] as f32 * m.t * if off { 0.4 } else { 1.0 }) as u8], Font::Icon, Some(seen));
+        ui.text_in(icon, Rect { x: (r.x + (cell - mark) * 0.5).round(), ..r }, size, [color[0], color[1], color[2], (color[3] as f32 * m.t * if off && on != Some(true) { 0.4 } else { 1.0 }) as u8], Font::Icon, Some(seen));
         if live {
             let state = on.map_or("", |on| if on { "on" } else { "off" });
             let [spoken, shown] = if state.is_empty() { [String::new(), String::new()] } else { [format!(", {state}"), format!(": {state}")] };
@@ -5130,6 +5127,7 @@ impl Shell {
             t.resize(cols, rows);
         }
         let alive = t.alive();
+        ui.live |= alive;
         let screen = t.screen.clone();
         let top = {
             let lines = screen.lock().unwrap().lines.len();
@@ -8944,7 +8942,7 @@ impl Shell {
             let sw = ui.measure(&settings, small, Font::Text);
             let mut row = row;
             if lead.is_some() {
-                ui.text_in(projects::PROJECTS, row, small, DIM, Font::Icon, None);
+                ui.text_in(projects::PROJECTS, row, small, super::LIT, Font::Icon, None);
                 row = Rect { x: row.x + ui.px(S24), w: row.w - ui.px(S24), ..row };
             }
             let fits = (!p.slotted && lead.is_none()) || ui.measure(&target, ui.px(14.0), Font::Title) + ui.px(12.0) + sw + left <= row.w;
@@ -13538,6 +13536,9 @@ mod tests {
                 at(&mut ui, &mut shell, "role");
             }
             assert!(at(&mut ui, &mut shell, "menu:7:Make coordinator").is_none() && said(&ui, "menu:7:Make coordinator").contains(why), "{id}");
+            let r = ui.access.iter().find(|a| a.key == "menu:7:Make coordinator").unwrap().rect;
+            assert_eq!(ui.texts.iter().any(|t| r.contains(t.pos) && t.color == crate::ui::LIT), id == "lead", "only a coordinator's icon is lit");
+            assert!(!ui.quads.iter().any(|q| q.color == crate::ui::SELECTED && q.rect == [r.x, r.y, r.w, r.h]), "no fill behind it");
         }
     }
 

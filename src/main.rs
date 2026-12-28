@@ -98,6 +98,8 @@ const AMBIENT_FRAME: Duration = Duration::from_millis(66);
 const BACKGROUND_ANIMATED: Duration = Duration::from_millis(33);
 const BACKGROUND_AMBIENT: Duration = Duration::from_millis(100);
 const CALM_FRAME: Duration = Duration::from_millis(250);
+const REST_FRAME: Duration = Duration::from_millis(950);
+const REST_AFTER: Duration = Duration::from_secs(10);
 const UNSEEN: f32 = 1.5;
 const ANIMATED_FRAME: Duration = Duration::from_millis(16);
 const CROWD: usize = 3000;
@@ -107,7 +109,7 @@ const CLOSE_UP: f32 = 0.5;
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const HOVER_LINGER: f32 = 0.12;
 const PICK_RADIUS: f32 = 9.0;
-const POLL: Duration = Duration::from_secs(1);
+const POLL: Duration = Duration::from_millis(900);
 const CALLS_A_FRAME: Duration = Duration::from_millis(4);
 const CALLS_WAIT: Duration = Duration::from_millis(50);
 const START_REPLY: Duration = Duration::from_secs(10);
@@ -352,7 +354,6 @@ struct Start {
     sent: Vec<Sent>,
     reply: Option<(calls::Reply, String)>,
     run: Option<schedule::Schedule>,
-    woke: bool,
     at: Instant,
 }
 
@@ -1280,7 +1281,7 @@ impl State {
         let mut driver = Driver::spawn(id.clone(), launch, before, on_line);
         let uuid = (!prompt.is_empty()).then(|| driver.prompt(prompt).ok()).flatten();
         self.drivers.push(driver);
-        self.starts.insert(id.clone(), Start { launch: launch.clone(), token: token.cloned(), lead: None, from: None, sent: Vec::new(), reply: None, run: None, woke: false, at: Instant::now() });
+        self.starts.insert(id.clone(), Start { launch: launch.clone(), token: token.cloned(), lead: None, from: None, sent: Vec::new(), reply: None, run: None, at: Instant::now() });
         Some((id, uuid))
     }
 
@@ -1288,13 +1289,6 @@ impl State {
         let Some(mut s) = self.starts.remove(id) else { return };
         if let Some((reply, said)) = s.reply.take() {
             _ = reply.send(Ok(said));
-        }
-        if s.woke {
-            let text = "**Nova closed while this chat was working.** The session is running again: send a message to carry on.".to_string();
-            self.store.apply(id, AgentEvent::Text(Message { user: false, text, thinking: false, id: None, ..Default::default() }));
-            if let Some(caller) = self.store.called.get(id).cloned().filter(|_| self.shell.config.project_of(id).is_some()) {
-                self.reports.push(calls::Report { caller, chat: id.into(), asks: false, stopped: true, at: Instant::now() });
-            }
         }
         self.booting.insert(id.into(), s);
     }
@@ -2352,6 +2346,7 @@ impl State {
     }
 
     fn cycle(&mut self, back: bool) {
+        self.scene.sleep(false, &self.store);
         let size = self.renderer.size();
         let ids: Vec<&String> = self.scene.strands.iter().filter(|s| self.shell.in_vault() || self.scene.tip_on_screen(s, size)).map(|s| &s.id).filter(|id| self.store.get(id).is_some()).collect();
         if ids.is_empty() {
@@ -4061,7 +4056,7 @@ impl State {
 
     fn resume_interrupted(&mut self) {
         let Some((chats, since)) = self.resuming.take() else { return };
-        let (mut left, mut resumed) = (Vec::new(), 0);
+        let (mut left, mut resumed, mut failed) = (Vec::new(), 0, 0);
         for c in chats {
             let claude = agents::acp::provider(&c.model).is_none();
             if !claude && self.restoring.is_some() {
@@ -4073,7 +4068,7 @@ impl State {
                 left.push(c);
                 continue;
             }
-            if self.drivers.iter().any(|d| d.id == c.id) {
+            if make::is(&c.model) || self.drivers.iter().any(|d| d.id == c.id) {
                 continue;
             }
             if self.store.get(&c.id).is_none() {
@@ -4089,20 +4084,17 @@ impl State {
             if let Some(a) = self.store.agents.iter_mut().find(|a| a.id == c.id && a.ended.is_none()) {
                 (a.status, a.ended) = (Status::Done, Some(SystemTime::now()));
             }
-            let before = self.drivers.len();
-            self.resume(&c.id, "");
-            if self.drivers.len() > before {
-                if let Some(s) = self.starts.get_mut(&c.id) {
-                    s.woke = true;
-                }
-                resumed += 1;
+            match self.send_own(&c.id, agents::handoff::CLOSED, true) {
+                Some(_) => resumed += 1,
+                None => failed += 1,
             }
         }
         if !left.is_empty() {
             self.resuming = Some((left, since));
         }
         if resumed > 0 {
-            (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("Resumed {resumed} chat{}", if resumed == 1 { "" } else { "s" })));
+            let not = if failed > 0 { format!(", {failed} could not start again") } else { String::new() };
+            (self.shell.notice_ok, self.shell.notice) = (failed == 0, Some(format!("Resumed {resumed} chat{}{not}", if resumed == 1 { "" } else { "s" })));
         }
     }
 
@@ -5143,6 +5135,7 @@ impl State {
                 self.pointer(Some(p * self.renderer.size()));
             }
             "strand" => {
+                self.scene.sleep(false, &self.store);
                 let titled = || self.scene.strands.iter().position(|s| self.store.get(&s.id).is_some_and(|a| a.title.contains(arg)));
                 let s = arg.parse().ok().or_else(titled).and_then(|i: usize| self.scene.strands.get(i));
                 let at = s.and_then(|s| self.scene.camera.project(s.rest(POINTS * 2 / 3, self.scene.time), self.renderer.size()));
@@ -5325,11 +5318,12 @@ impl State {
         let ambient = if self.focused { AMBIENT_FRAME } else { BACKGROUND_AMBIENT };
         let still = self.renderer.calm() && !moving && !busy && !close && !self.stale && (pulsing.is_none() || self.shell.flat());
         if self.covered && !busy {
-            return (self.last_frame + CALM_FRAME, None);
+            return (self.last_frame + REST_FRAME, None);
         }
         let step = match cap {
             _ if still && typed => BACKGROUND_ANIMATED,
-            _ if still => CALM_FRAME,
+            _ if still && (self.ui.live || self.last_input.elapsed() < REST_AFTER) => CALM_FRAME,
+            _ if still => REST_FRAME,
             Some(_) => return (self.due, None),
             None if busy || close || typed => self.display_frame,
             None if moving || self.stale || pulsing == Some(true) => fast,
@@ -5372,10 +5366,11 @@ impl State {
             return self.replay(report);
         }
         self.stale = false;
+        self.scene.sleep(self.shell.flat(), &self.store);
         #[cfg(windows)]
         self.watch_sharing();
-        let gap = (start - self.last_frame).as_secs_f32();
-        let dt = gap.min(0.1);
+        let passed = (start - self.last_frame).as_secs_f32().min(1.0);
+        let dt = passed.min(0.1);
         let gap = (start - self.last_drawn).as_secs_f32();
         (self.last_frame, self.last_drawn) = (start, start);
         if let Some(cap) = self.shell.config.frame_cap() {
@@ -5422,6 +5417,8 @@ impl State {
         let (scale, size) = (self.window.scale_factor() as f32, self.renderer.size());
         let zoom = self.shell.zoom_for(size / (scale * self.text_scale));
         self.ui.begin(size, scale * self.text_scale * zoom, dt);
+        self.ui.time += passed - dt;
+        self.ui.passed = passed;
         self.ui.clock = self.born.elapsed().as_secs_f64();
         if gap > UNSEEN {
             self.ui.forget_counts();
@@ -5433,7 +5430,7 @@ impl State {
         let project = self.scene.camera.projector(size);
         let mut folders: Vec<(Vec2, String)> = Vec::new();
         let (mut seen, mut drawn) = (HashSet::new(), 0);
-        let strands = if self.shell.sky.galaxy.full() { &[][..] } else { &self.scene.strands[..] };
+        let strands = if self.shell.sky.galaxy.full() || self.shell.flat() { &[][..] } else { &self.scene.strands[..] };
         let mut longest: Vec<(f32, Vec3)> = strands.iter().filter(|s| s.branch.is_none()).map(|s| (s.length, s.dir)).collect();
         longest.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
         for s in strands {
@@ -6039,6 +6036,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let (build, again) = s.pace();
         let next = again.map_or(build, |t| t.min(build));
+        let next = if s.covered && next > now { next.min(now + CALM_FRAME) } else { next };
         if next <= now {
             s.window.request_redraw();
             el.set_control_flow(if s.calling.is_empty() { ControlFlow::Wait } else { ControlFlow::WaitUntil(now + CALLS_WAIT) });

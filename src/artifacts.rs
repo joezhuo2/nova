@@ -15,7 +15,7 @@ pub const ONLINE: &str = "claude.ai";
 const LINKED: &str = "https://nova-file";
 const DARK: &str = "html{color-scheme:dark}body{color:#e6e8ee;background:#0f1115;margin:0}article{max-width:820px;margin:0 auto;padding:20px 28px}a{color:#aad2ff}h1,h2{border-bottom:1px solid #2a2d35;padding-bottom:6px}td,th{border:1px solid #2f333c;padding:4px 10px}blockquote{margin:0;padding:0 14px;border-left:3px solid #3a3f4a;color:#b4b8c2}blockquote[class]{color:inherit;border-color:var(--c);margin:14px 0;padding:8px 14px}blockquote[class]>p{margin:6px 0}blockquote[class]::before{content:var(--t);color:var(--c);font-weight:600}.markdown-alert-note{--c:#4c9aff;--t:\"Note\"}.markdown-alert-tip{--c:#4fc27a;--t:\"Tip\"}.markdown-alert-important{--c:#b48cff;--t:\"Important\"}.markdown-alert-warning{--c:#e0a53a;--t:\"Warning\"}.markdown-alert-caution{--c:#ff6b64;--t:\"Caution\"}hr{border:0;border-top:1px solid #2a2d35}code{font:13px Consolas,monospace;background:#1c1f26;border-radius:4px;padding:1px 5px}article pre{background:#1c1f26;border-radius:8px;padding:12px 14px;overflow:auto}article pre code{padding:0}body>pre{font:13px/1.55 Consolas,monospace;margin:0;padding:10px 0;tab-size:4}body>pre div{padding-right:16px;min-height:1.55em;width:max-content;min-width:100%;box-sizing:border-box}body>pre i{display:inline-block;width:48px;margin-right:16px;text-align:right;font-style:normal;color:#5c6270;user-select:none}body>pre b{font-weight:400}.hit{background:#2a3550;outline:0}pre .c{color:#7d828e}pre .q{color:#b0e0a8}pre .n{color:#ffc8a0}pre .k{color:#c4aaff}";
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Made {
     pub path: String,
     pub at: u64,
