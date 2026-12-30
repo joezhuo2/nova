@@ -354,21 +354,26 @@ Proposed notes are decided in Orbit or Console's Notes tab.
   next message on; with no chat open it sets the next new chat only. One is on
   at a time, and a click on the lit icon turns it off. It works on every
   provider and comes back after a restart, a fork and a handoff.
-  - **UI review**: holds what it builds to the Spacing and States rules. Asked to
-    check, it goes through every view, state and window size in the running app
-    and reports what is off, with numbers.
-  - **Bug hunt**: uses the running app like an impatient user, tries to break it,
-    and reports each bug with the steps that show it. It fixes nothing unless
-    you ask.
-  - **Performance**: measures first, then removes the biggest cost, with the
-    look and feel unchanged.
-  - **Review** and **Security review**: look through the changes, with the
-    provider's own review command if it has one. `Alt+Shift+R` and `Alt+Shift+S`
-    still send one review at once.
-  - **Ideas only**: reads the code and lists options with a recommendation, and
-    changes nothing.
-  - **Ship**: finishes and tests the work, updates the changelog and follows the
-    project's release steps. It releases only when you ask.
+  - **UI review**: holds what it builds to all four groups of build standards and
+    checks it before it is done. Asked to check, it goes through every view,
+    state and window size in the running app and reports what is off, with
+    numbers.
+  - **Bug hunt**: goes through the code function by function, asks what a user
+    can do to break each one, and reports each bug with the steps that show it.
+    It fixes nothing unless you ask.
+  - **Performance**: times every operation first, then removes each cost it
+    finds, not only the biggest, with results, look and feel unchanged.
+  - **Review** and **Security review**: go through the changes, or the code you
+    name, and list every real problem, most important first. `Alt+Shift+R` and
+    `Alt+Shift+S` still send one review at once.
+  - **Ideas only**: reads the project's notes, numbers and code, and lists
+    options with costs, risks and a first pick. It changes nothing.
+  - **Ship**: finishes the work and does all of the project's own release
+    preparation, also when you only say "wrap it up". It releases only when you
+    ask.
+  - Bug hunt, Review and Security review split large code into parts and start
+    one subagent per part. They find far more and use more tokens:
+    [what each specialization was measured to do](specializations/README.md).
   - **Make coordinator** (**New coordinator** with no chat open) is a shortcut,
     not a specialization. It is dimmed, with the reason, when it cannot run.
 
