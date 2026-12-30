@@ -23,7 +23,7 @@ which said something that holds for later chats too:
 | Messages | Found by 0.8.5 | Found by the new version | Lessons judged right, useless, wrong |
 |---|---|---|---|
 | **Held out**: 105 messages | 2 of 19, 11% | **11 of 19, 58%** | 22, 4, 2 |
-| Tuning: 150 messages | 3 of 23, 13% | 16 of 23, 70% | 20, 4, 1 |
+| Tuning: 150 messages, one build earlier | 3 of 23, 13% | 16 of 23, 70% | 20, 4, 1 |
 
 ## Every mistake in the held-out project
 
