@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.8.6] - 2026-12-30
+
+SPECS
+
+**Learn from mistakes**
+
+- **Nova now learns from what you say in passing.** Before, it noticed only orders such as "never do that". Now Claude Haiku reads each follow-up of four words or more, with the end of what the agent had said before it, so "customers get dates written out" becomes a lesson too. In tests on a project it was never tuned on, agents repeated 14% of the mistakes they had been corrected on, against 87% before. [Results](docs/specializations/lessons.md).
+- This sends more of your messages to Claude Haiku than before, still only while **Learn from mistakes** is on (off by default) and at most 40 times a day.
+- A command that fails and then works another way counts, also when a pipe hid the failure. One that an edit fixed does not.
+
+**Fixed**
+
+- Switching a kind of notification off also takes back the ones already sent. Windows shows a burst one after another, so chats that a script started kept popping up after **Notifications from agents you did not start** was off.
+- Security: pictures and previews no longer open files on another computer's network share by themselves, and shared memory never writes through a link.
+
 ## [0.8.5] - 2026-12-29
 
 - **Open Chrome when a chat needs it.** A new switch in **Settings > New agents**, off by default: when a chat uses Claude in Chrome and no browser is connected, Nova opens Chrome. Several calls or chats at once open it once. The Claude extension must be on in the Chrome profile that opens.

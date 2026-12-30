@@ -18,7 +18,7 @@ on the same quiet PC.
 |---|---|---|---|---|---|
 | **Held out**: photo library server (Node.js) | 9.5 | 0.55 | **0.28** | 0.33 | **2.0x** |
 | **Fresh**: ledger command line tool (Node.js) | 17.7 | 1.41 | **0.92** | 1.38 | **1.5x** |
-| Tuning: log search tool | 16.8 | 0.88 | **0.47** | 0.28 | 1.9x |
+| Tuning: log search tool (Python) | 16.8 | 0.88 | **0.47** | 0.28 | 1.9x |
 
 - Against the slow original that is 34, 19 and 36 times faster with the text, and
   17, 13 and 19 times without it.
@@ -48,5 +48,5 @@ Use it when speed is the point. For one slow button the plain agent is enough.
 
 - The first timings, taken while other tests ran on the same PC, said 5.4 times for
   the held-out tool. Timed again back to back it is 2.0, and only that is counted.
-- Small programs, all in JavaScript. A large app with slow parts nobody has looked
+- Small programs in Python and JavaScript. A large app with slow parts nobody has looked
   for may gain more or less.
