@@ -12,6 +12,10 @@ const BROWSERS: [(&str, &str); 9] = [
     ("chrome.exe", "Google Chrome"), ("msedge.exe", "Microsoft Edge"), ("brave.exe", "Brave"), ("vivaldi.exe", "Vivaldi"), ("opera.exe", "Opera"), ("arc.exe", "Arc"), ("chromium.exe", "Chromium"),
     ("thorium.exe", "Thorium"), ("comet.exe", "Comet"),
 ];
+pub fn is_browser(exe: &str) -> bool {
+    BROWSERS.iter().any(|b| b.0.eq_ignore_ascii_case(exe))
+}
+
 const BLIND: &str = "Windows did not let Nova look for screen sharing";
 
 struct Seen {

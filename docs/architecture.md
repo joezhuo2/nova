@@ -145,6 +145,13 @@ As built in M6:
 - **What is listed.** The newest 100 main chats Nova runs. A subagent's request shows on its main chat. Terminal sessions are left out: Nova cannot answer them, and it stops looking at them in the tray.
 - Titles, folders, logins, summaries and questions go through `privacy.rs`, as notifications do.
 
+## Work off the UI thread
+
+- **Long transcripts.** `State::ready` asks the watcher's loader thread for a chat whose transcript is over 512 KB and says whether it is there yet. Whatever needs the whole chat asks first: a message waits in the chat's queue (`Shell.reading` holds it back), a rewind in `State.later`, a tool call in `calling`, and crashed chats in `resuming`, which starts as many as fit in 8 ms per frame.
+- **Saves.** `config::save_whole` hands the text to a writer thread that keeps the last text for each file. `config::finish_saves` waits for it before Nova exits. Read a file back only at start, or after `finish_saves`.
+- **Ending an agent.** Dropping a `Driver` kills the process at once and waits for its end on a thread.
+- **Opening the browser** runs on a thread, since Windows waits for the browser to start.
+
 ## Frame pacing
 
 - Interaction or working agents: display refresh rate.

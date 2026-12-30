@@ -141,8 +141,7 @@ impl Told {
     fn save(&self) {
         let trees: serde_json::Map<String, Value> = self.trees.iter().map(|(k, p)| (k.clone(), p.to_string_lossy().into())).collect();
         if let Some(f) = &self.file {
-            _ = f.parent().map(std::fs::create_dir_all);
-            _ = std::fs::write(f, json!({"seen": self.seen, "trees": trees}).to_string());
+            crate::config::save_whole(f, &json!({"seen": self.seen, "trees": trees}).to_string());
         }
     }
 
@@ -780,6 +779,7 @@ mod tests {
         let mut told = Told::load(Some(file.clone()));
         told.trees.insert("a".into(), "/w/x".into());
         assert!(told.first("same:a:b:src/a.rs:fn x".into()) && !told.first("same:a:b:src/a.rs:fn x".into()));
+        crate::config::finish_saves();
         let mut again = Told::load(Some(file.clone()));
         assert!(!again.first("same:a:b:src/a.rs:fn x".into()) && again.first("same:a:b:src/a.rs:fn y".into()) && again.trees.len() == 1);
         _ = std::fs::remove_file(file);

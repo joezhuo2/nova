@@ -14,7 +14,7 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW};
 use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
-use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
+use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CreateMutexW, GetCurrentProcess};
 use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Shell::{
@@ -63,14 +63,48 @@ pub fn recycle(path: &std::path::Path) -> bool {
 pub fn browse(url: &str) {
     let image = |p: &std::path::Path| p.is_file() && p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "gif", "webp", "bmp"].contains(&e.to_ascii_lowercase().as_str()));
     if url.starts_with("https://") || url.starts_with("http://") || image(std::path::Path::new(url)) {
-        unsafe { ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(url).as_ptr(), null(), null(), 1) };
+        let url = url.to_string();
+        // opening waits for the browser, which takes seconds when it has to start
+        std::thread::spawn(move || shell_open(&url, None));
     }
 }
 
+pub const OPEN: &str = "--shell-open";
+
+pub fn open_here(mut args: impl Iterator<Item = String>) -> i32 {
+    let file = args.next().unwrap_or_default();
+    i32::from(!shell_execute(&file, args.next().as_deref()))
+}
+
+fn shell_open(file: &str, args: Option<&str>) -> bool {
+    use std::os::windows::process::CommandExt;
+    let apart = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(OPEN).arg(file).args(args).creation_flags(CREATE_BREAKAWAY_FROM_JOB).status());
+    apart.map_or_else(|_| shell_execute(file, args), |s| s.success())
+}
+
+fn shell_execute(file: &str, args: Option<&str>) -> bool {
+    let args = args.map(wide);
+    unsafe { ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(file).as_ptr(), args.as_ref().map_or(null(), |a| a.as_ptr()), null(), 1) as isize > 32 }
+}
+
 pub fn browse_chrome(url: &str) {
-    let done = unsafe { ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("chrome.exe").as_ptr(), wide(url).as_ptr(), null(), 1) };
-    if done as isize <= 32 {
-        browse(url);
+    let url = url.to_string();
+    std::thread::spawn(move || shell_open("chrome.exe", Some(&url)) || shell_open(&url, None));
+}
+
+pub fn browser_running() -> bool {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        let mut p = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let (mut more, mut found) = (Process32FirstW(snap, &mut p) != 0, false);
+        while more && !found {
+            let len = p.szExeFile.iter().position(|c| *c == 0).unwrap_or(p.szExeFile.len());
+            found = super::sharing::is_browser(&String::from_utf16_lossy(&p.szExeFile[..len]));
+            more = Process32NextW(snap, &mut p) != 0;
+        }
+        windows_sys::Win32::Foundation::CloseHandle(snap);
+        found
     }
 }
 

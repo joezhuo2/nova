@@ -1140,6 +1140,30 @@ impl Store {
         }
     }
 
+    fn family<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Agent> {
+        self.agents.iter().filter(move |a| a.id == id || (a.parent.is_some() && crate::root_of(self, &a.id) == id))
+    }
+
+    pub fn chrome_away(&self, id: &str) -> bool {
+        self.agents.iter().any(|a| a.chrome_away && crate::root_of(self, &a.id) == id)
+    }
+
+    /// What a line of a running chat, already applied, says about its browser; `known` is whether the chat had been told before that none is connected.
+    pub fn needs_chrome(&self, id: &str, line: &Value, known: bool) -> Option<chrome::Need> {
+        let blocks = line["message"]["content"].as_array()?;
+        if line["type"] == "assistant" {
+            let browser = |b: &Value| b["type"] == "tool_use" && b["name"].as_str().is_some_and(|n| n.starts_with(chrome::TOOLS));
+            return blocks.iter().any(browser).then_some(chrome::Need::Called);
+        }
+        let away = |b: &Value| {
+            let said = b["content"].as_str().or_else(|| b["content"].as_array()?.iter().find_map(|c| c["text"].as_str()))?;
+            let call = b["tool_use_id"].as_str()?;
+            let maybe = parse::browser_away("list_connected_browsers", said).filter(|_| !said.contains("third-party provider"));
+            maybe.and_then(|_| self.family(id).find_map(|a| a.steps.iter().rev().find(|s| s.id == call))).and_then(|s| parse::browser_away(s.tool.strip_prefix(chrome::TOOLS)?, said))
+        };
+        (!known && blocks.iter().any(|b| b["type"] == "tool_result" && away(b).is_some())).then_some(chrome::Need::Away)
+    }
+
     pub fn browsing(&self, a: &Agent) -> bool {
         let by = a.web.as_ref().and_then(|w| self.get(&w.by));
         by.is_some_and(|b| b.busy() && b.steps.back().is_some_and(|s| s.tool.starts_with(chrome::TOOLS)))

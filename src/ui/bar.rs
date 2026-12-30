@@ -298,7 +298,8 @@ const TOGGLES: [(&str, TrayEvent); 36] = [
     ("Zoom", TrayEvent::Zoom),
 ];
 const LESSONS_ROW: usize = 20;
-const LAUNCH: [(&str, &str); 22] = [
+const OPEN_CHROME_ROW: usize = 22;
+const LAUNCH: [(&str, &str); 23] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
     ("Worktree per session", "New agents in a git folder work in their own git worktree"),
     ("1M context on Sonnet", "Sonnet agents start with the 1M token context window"),
@@ -321,6 +322,7 @@ const LAUNCH: [(&str, &str); 22] = [
     ("Time estimates", "The agent now and then says how much working time it still needs, and the chat shows it when you rest the cursor on the time of its last message. A chat that started others adds what they still need. Applies to new and resumed chats"),
     (lessons_card::NAME, lessons_card::TIP),
     (lessons_card::AUTO, lessons_card::AUTO_TIP),
+    ("Open Chrome when a chat needs it", "When a chat uses Claude in Chrome and no browser is connected, Nova opens Chrome. The Claude extension must be on in the profile that opens and signed in to the same claude.ai account as Claude Code"),
 ];
 const AUTO_ULTRA_ROW: [&str; 2] = ["Auto ultracode", "A new chat whose task looks large, such as an audit, a migration or a prompt of many pages, starts in ultracode, and a notice says so. Only when no other mode is on"];
 const NUMBERS: [[&str; 2]; 13] = [
@@ -744,6 +746,7 @@ pub struct Shell {
     pub notice: Option<String>,
     pub notice_ok: bool,
     pub resume_offer: Option<String>,
+    pub reading: HashSet<String>,
     pub handoff: Option<String>,
     pub unrouted: bool,
     skip_rule: Option<String>,
@@ -2294,6 +2297,7 @@ impl Shell {
             notice: None,
             notice_ok: false,
             resume_offer: None,
+            reading: HashSet::default(),
             handoff: None,
             unrouted: false,
             skip_rule: None,
@@ -3596,7 +3600,7 @@ impl Shell {
     }
 
     pub fn next_queued(&mut self, store: &Store) -> Option<Action> {
-        let due = self.queued.keys().find(|id| !self.config.paused(id) && store.get(id).is_none_or(|a| !a.busy())).cloned();
+        let due = self.queued.keys().find(|id| !self.config.paused(id) && !self.reading.contains(id.as_str()) && store.get(id).is_none_or(|a| !a.busy())).cloned();
         let (id, text) = self.queued.remove_entry(&due?)?;
         let (first, rest) = crate::agents::relay::dequeue(&text);
         store.get(&id)?;
@@ -3604,6 +3608,15 @@ impl Shell {
             self.queued.insert(id.clone(), rest.into());
         }
         Some(Action::Send(id, first.into()))
+    }
+
+    pub fn hold(&mut self, id: &str, text: &str, first: bool) {
+        let queue = self.queued.entry(id.into()).or_default();
+        if first && !queue.is_empty() {
+            *queue = format!("{text}\u{C}{queue}");
+        } else {
+            crate::agents::relay::enqueue(queue, text);
+        }
     }
 
     pub fn queue_once(&mut self, id: &str, text: &str) {
@@ -6567,7 +6580,7 @@ impl Shell {
             "remote" => action = Some(Action::Remote(id.clone())),
             "chrome" => action = Some(Action::Chrome(id.clone())),
             "connect" if self.repos.demo.is_some() => (self.notice_ok, self.notice) = (true, Some("The demo opens nothing".into())),
-            "connect" => crate::platform::browse_chrome("https://claude.ai/chrome"),
+            "connect" => crate::platform::browse_chrome(crate::agents::chrome::PAGE),
             "coordinator" => match crate::agents::acp::provider(&a.model) {
                 Some(p) => (self.notice_ok, self.notice) = (false, Some(projects::not_claude(p.0.name))),
                 None => action = Some(Action::Promote(id.clone())),
@@ -9578,15 +9591,18 @@ impl Shell {
         let mut action = None;
         if let Some(q) = self.queued.get(here).cloned() {
             let said = crate::agents::relay::queued(&q, crate::agents::relay::shown, " ").lines().map(|l| l.strip_prefix('>').map_or(l, str::trim_start)).collect::<Vec<_>>().join(" ");
+            let reading = self.reading.contains(here);
+            let until = if reading { "Held until this long chat is read" } else { "Held until this turn ends" };
             let buttons = [("Edit", "Edit: put the held message back in the box; Enter holds it again"), ("Send now", "Send now: the agent reads it at its next step")];
+            let buttons = &buttons[..if reading { 1 } else { 2 }];
             let room = buttons.iter().map(|b| ui.measure(b.0, small, Font::Label) + ui.px(S16 + 2.0)).sum::<f32>();
-            let label = ui.fit(&format!("Held until this turn ends: {said}"), small, Font::Text, (row.w * 0.7 - room).max(ui.px(60.0)));
+            let label = ui.fit(&format!("{until}: {said}"), small, Font::Text, (row.w * 0.7 - room).max(ui.px(60.0)));
             let r = Rect { x: tx, w: ui.measure(&label, small, Font::Text) + ui.px(S24) + room, ..row };
             ui.fill(r, ui.px(ROUND), super::KEY);
             ui.text_in(&label, Rect { x: r.x + ui.px(S12), ..r }, small, DIM, Font::Text, None);
-            ui.describe("held", Role::Label, format!("Held until this turn ends: {said}"), r);
+            ui.describe("held", Role::Label, format!("{until}: {said}"), r);
             let mut bx = r.x + ui.px(S12) + ui.measure(&label, small, Font::Text) + ui.px(S8);
-            for (word, about) in buttons {
+            for &(word, about) in buttons {
                 let b = Rect { x: bx, w: ui.measure(word, small, Font::Label) + ui.px(16.0), ..row };
                 bx += b.w + ui.px(2.0);
                 if word == "Send now" {
@@ -9846,8 +9862,8 @@ impl Shell {
         let chat = [TrayEvent::ExpandSteps, TrayEvent::CostEstimate].map(toggle_at);
         let general = (HOTKEYS.len() + 1..voice_row).filter(|i| !bar_rows.contains(i) && !visual.contains(i) && !alerts.contains(i) && !chat.contains(i)).collect();
         let (pulls, folders, standards) = (launch + MERGE_ROW - 3, launch + LAUNCH.len(), limits + 9 + away.len());
-        let agents = (launch..pulls).chain(folders..standards).filter(|i| cfg!(windows) || *i != limits + 5).collect();
-        let behaviour = (pulls..launch + MERGE_ROW + 3).chain(chat).chain(launch + MERGE_ROW + 3..folders).chain(standards..items).collect();
+        let agents = (launch..pulls).chain([launch + OPEN_CHROME_ROW]).chain(folders..standards).filter(|i| cfg!(windows) || *i != limits + 5).collect();
+        let behaviour = (pulls..launch + MERGE_ROW + 3).chain(chat).chain((launch + MERGE_ROW + 3..folders).filter(|i| *i != launch + OPEN_CHROME_ROW)).chain(standards..items).collect();
         let providers = (accounts_end..rings_row).chain(servers).chain([rings_row]).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
         let sections = [general, visual, agents, behaviour, (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers, alerts, (voice_row..colors).collect()];
         SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, layout_row, zoom_row, privacy_row, colors, color_rows, launch, dirs, limits, away, rules, designs, vaults, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
@@ -10431,7 +10447,7 @@ impl Shell {
                 } else if let Some(&(name, tip)) = LAUNCH.get(k) {
                     let (mut tip, own) = (Cow::Borrowed(tip), self.own_compaction(ui.time).clone());
                     let c = &self.config;
-                    let on = [c.thinking, c.worktree, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset, c.compact_early.unwrap_or(own.early()), c.artifacts, c.computer, c.timeline, c.estimates, c.lessons, c.accept_lessons][k];
+                    let on = [c.thinking, c.worktree, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset, c.compact_early.unwrap_or(own.early()), c.artifacts, c.computer, c.timeline, c.estimates, c.lessons, c.accept_lessons, c.open_chrome][k];
                     let track = switch_track(ui, label.x + label.w, r);
                     let mut until = track.x;
                     if k == COMPACT_ROW {
@@ -10477,6 +10493,7 @@ impl Shell {
                             17 => c.computer ^= true,
                             18 => c.timeline ^= true,
                             21 => c.accept_lessons ^= true,
+                            OPEN_CHROME_ROW => c.open_chrome ^= true,
                             _ => c.estimates ^= true,
                         }
                         c.save();
@@ -11714,6 +11731,7 @@ mod tests {
         assert!(frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true).is_none());
         assert_eq!(shell.queued.get("a").map(String::as_str), Some("later"));
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert!(ui.access.iter().any(|a| a.key == "held" && a.label == "Held until this turn ends: later") && ui.access.iter().any(|a| a.key == "held:Send now"));
         let edit = ui.access.iter().find(|a| a.key == "held:Edit").map(|a| a.rect).expect("the held message shows above the box");
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(edit.x + edit.w * 0.5, edit.y + edit.h * 0.5)), true);
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
@@ -13645,6 +13663,31 @@ mod tests {
     }
 
     #[test]
+    fn a_message_to_a_chat_that_is_still_read_waits_in_order_and_is_sent_once() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::External, folder: "/work".into(), model: "m".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Status(Status::Done));
+        shell.queue_once("a", "second");
+        shell.hold("a", "first", true);
+        shell.reading.insert("a".into());
+        shell.hold("a", "third", false);
+        assert!(shell.next_queued(&store).is_none() && shell.has_queued("a"));
+        shell.open_aimed(&mut ui, "a".into());
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        let has = |key: &str| ui.access.iter().any(|a| a.key == key);
+        assert!(ui.access.iter().any(|a| a.key == "held" && a.label.starts_with("Held until this long chat is read: ")));
+        assert!(has("held:Edit") && !has("held:Send now"), "nothing can be sent before the chat is read");
+        shell.reading.clear();
+        let mut sent = Vec::new();
+        while let Some(Action::Send(_, text)) = shell.next_queued(&store) {
+            sent.push(text);
+        }
+        assert_eq!(sent, ["first", "second\n\nthird"]);
+    }
+
+    #[test]
     fn a_schedule_picks_its_chat_from_a_menu_and_opens_it() {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
@@ -14935,7 +14978,7 @@ mod tests {
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
         let privacy = format!("toggle:{}", TOGGLES.iter().position(|t| t.1 == TrayEvent::Privacy).unwrap());
-        assert_eq!(keys[..4], [privacy.as_str(), "launch:1", "launch:22", "launch:11"], "rows from General, New agents, Behaviour, then Hotkeys, by label or tip, any case");
+        assert_eq!(keys[..4], [privacy.as_str(), "launch:1", "launch:23", "launch:11"], "rows from General, New agents, Behaviour, then Hotkeys, by label or tip, any case");
         ui.set_input(shell.search_input, "compact at");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "launch:15");
@@ -14992,7 +15035,7 @@ mod tests {
         assert!(!ui.access.iter().any(|a| a.label == "Fast mode"), "fast mode lives in the bar's bolt menu only");
         assert!(click(&mut ui, &mut shell, "launch:2").is_none() && !shell.config.wide_context, "launch options flip in the config");
         assert!(click(&mut ui, &mut shell, "launch:4").is_none() && shell.config.chrome, "Claude in Chrome for new agents");
-        assert!(matches!(click(&mut ui, &mut shell, "launch:22"), Some(Action::AddDir)));
+        assert!(matches!(click(&mut ui, &mut shell, "launch:23"), Some(Action::AddDir)));
         click(&mut ui, &mut shell, "settings-tab:Behaviour");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert_eq!(heads(&ui)[..2], ["Pull requests", "Chats"]);

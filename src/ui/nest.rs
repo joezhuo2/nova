@@ -2,6 +2,7 @@ use crate::agents::import::{Old, home, owner};
 use crate::agents::{Agent, Source, Store};
 use crate::config::{Config, folder_name, in_wsl};
 use super::{FastMap as HashMap, FastSet as HashSet};
+use std::ffi::OsStr;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -116,6 +117,14 @@ struct One<'a> {
     hand: bool,
 }
 
+struct Spot<'a> {
+    top: bool,
+    rows: bool,
+    moved: Option<&'a PathBuf>,
+    scratch: Option<&'a Path>,
+    away: bool,
+}
+
 fn scratch(home: &Path) -> Option<&Path> {
     home.ancestors().find(|d| d.parent().is_some_and(|p| p.ends_with("nova/scratch")))
 }
@@ -130,7 +139,7 @@ pub fn nest(store: &Store, olds: &[Old], config: &Config, made: &HashMap<String,
     }
     let projects: HashSet<PathBuf> = config.projects.iter().flat_map(|p| std::iter::once(&p.folder).chain(&p.folders)).map(|f| home(f)).collect();
     let chosen: HashSet<PathBuf> = config.folder.iter().chain(&config.recent).map(|f| home(f)).chain(used.iter().cloned()).collect();
-    let homes: HashSet<&Path> = all.values().map(|o| o.home).collect();
+    let homes: HashSet<&Path> = all.values().map(|o| o.home.as_os_str()).collect::<HashSet<_>>().into_iter().map(Path::new).collect();
     let beside = |f: &Path| {
         let name = f.file_name()?.to_str()?;
         name.rmatch_indices('-').map(|(i, _)| f.with_file_name(&name[..i])).find(|d| homes.contains(d.as_path()))
@@ -138,24 +147,32 @@ pub fn nest(store: &Store, olds: &[Old], config: &Config, made: &HashMap<String,
     let mine = homes.iter().filter(|f| !projects.contains(**f) && !chosen.contains(**f));
     let moved: HashMap<PathBuf, PathBuf> = mine.filter_map(|f| Some((f.to_path_buf(), if in_wsl(f) { beside(f) } else { owner(f) }?))).collect();
     let row = |f: &Path| moved.get(f).cloned().unwrap_or_else(|| f.into());
-    let own: HashSet<PathBuf> = chosen.into_iter().chain(all.values().filter(|o| o.hand && o.by.is_none()).map(|o| row(o.home))).filter(|f| !crate::usage::placed(&f.to_string_lossy())).collect();
+    let by_hand: HashSet<&OsStr> = all.values().filter(|o| o.hand && o.by.is_none()).map(|o| o.home.as_os_str()).collect();
+    let own: HashSet<PathBuf> = chosen.into_iter().chain(by_hand.into_iter().map(|f| row(Path::new(f)))).filter(|f| !crate::usage::placed(&f.to_string_lossy())).collect();
     let top = |f: &Path| f.as_os_str().is_empty() || projects.contains(f) || own.contains(f);
 
+    // thousands of chats share a few folders, and comparing paths part by part is slow, so each folder is looked at once
+    let spots: HashMap<&OsStr, Spot> = homes.iter().map(|f| {
+        let moved = moved.get(*f);
+        let spot = Spot { top: top(f), rows: top(moved.map_or(*f, PathBuf::as_path)), moved, scratch: scratch(f), away: config.put_away(f) };
+        (f.as_os_str(), spot)
+    }).collect();
+    let spot = |o: &One| &spots[o.home.as_os_str()];
     let mut owners: HashMap<&Path, Option<&str>> = HashMap::default();
-    for (id, o) in all.iter().filter(|(_, o)| scratch(o.home) == Some(o.home)) {
+    for (id, o) in all.iter().filter(|(_, o)| spot(o).scratch == Some(o.home)) {
         owners.entry(o.home).and_modify(|one| *one = None).or_insert(Some(id));
     }
     let parent = |id: &str| {
         let o = all.get(id)?;
         let known = |p: &&str| *p != id && all.contains_key(p);
         let inside = || o.home.iter().rev().filter_map(|c| c.to_str()).filter(|c| c.len() == 36).find(known);
-        let owned = || scratch(o.home).filter(|s| *s != o.home).and_then(|s| *owners.get(s)?).filter(known);
+        let owned = || spot(o).scratch.filter(|s| *s != o.home).and_then(|s| *owners.get(s)?).filter(known);
         o.by.filter(known).or_else(inside).or_else(owned)
     };
     let host = |id: &str| {
         let mut p = parent(id)?;
         for _ in 0..8 {
-            match parent(p).filter(|_| !top(all[p].home)) {
+            match parent(p).filter(|_| !spot(&all[p]).top) {
                 Some(next) => p = next,
                 None => return (p != id).then_some(p),
             }
@@ -163,13 +180,13 @@ pub fn nest(store: &Store, olds: &[Old], config: &Config, made: &HashMap<String,
         None
     };
     let mut out = Nest::default();
-    for (id, o) in all.iter().filter(|(_, o)| !top(o.home)) {
+    for (id, o) in all.iter().filter(|(_, o)| !spot(o).top) {
         match host(id) {
             Some(p) => {
                 let name = folder_name(o.home).unwrap_or_else(|| "Scratch folder".into());
                 _ = out.under.insert(id.to_string(), Seat { parent: p.into(), key: format!("{p}/{name}"), name: crate::config::folder_shown(o.home).unwrap_or(name) });
             }
-            None if top(&row(o.home)) => {}
+            None if spot(o).rows => {}
             None => _ = out.homes.insert(id.to_string(), TEMP.into()),
         }
     }
@@ -189,11 +206,11 @@ pub fn nest(store: &Store, olds: &[Old], config: &Config, made: &HashMap<String,
     out.groups.sort_by_key(|g| g.0 == Path::new(TEMP));
     out.hosts = out.under.values().map(|s| s.parent.clone()).collect();
     for (id, o) in &all {
-        if let Some(to) = moved.get(o.home).filter(|_| !out.homes.contains_key(*id)) {
+        if let Some(to) = spot(o).moved.filter(|_| !out.homes.contains_key(*id)) {
             out.homes.insert(id.to_string(), to.clone());
         }
     }
-    let put = |(id, o): &(&&str, &One)| config.put_away(o.home) || out.homes.get(**id).is_some_and(|f| config.put_away(f));
+    let put = |(id, o): &(&&str, &One)| spot(o).away || out.homes.get(**id).is_some_and(|f| config.put_away(f));
     out.away = all.iter().filter(put).map(|(id, _)| id.to_string()).collect();
     let guests: Vec<String> = out.under.iter().filter(|(_, s)| out.away.contains(&s.parent)).map(|(id, _)| id.clone()).collect();
     out.away.extend(guests);

@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.8.5] - 2026-12-29
+
+- **Open Chrome when a chat needs it.** A new switch in **Settings > New agents**, off by default: when a chat uses Claude in Chrome and no browser is connected, Nova opens Chrome. Several calls or chats at once open it once. The Claude extension must be on in the Chrome profile that opens.
+
+**Freezes**
+
+- **Resume** after Nova closed unexpectedly no longer freezes the window while it reads the chats. With 12 long chats it stood still for 3.4 seconds. The chats now start one after another while you go on working.
+- Sending a message to a long chat from an earlier run, opening it from a notification, and going back to an earlier message in it no longer freeze the window. Nova reads the chat in the background, and your message waits in its queue until then.
+- **Make coordinator** and every other restart of a chat no longer wait for the old agent to end.
+- A coordinator that writes to old chats, scheduled prompts and goals no longer freeze the window while a long chat is read.
+- Settings, the chat list and running chats are saved in the background, so a busy disk no longer holds up the window.
+- Opening a link or Chrome no longer holds up the window while the browser starts.
+- The session list is sorted into folders faster, which took a moment each time a chat started when you have thousands of them.
+
+**Fixed**
+
+- Quitting Nova no longer closes a browser or image viewer that Nova had to start (Windows).
+- A chat you delete while **Resume** is offered or still starting chats is no longer started again.
+
 ## [0.8.4] - 2026-12-28
 
 - **Nova uses much less of the computer.** Measured with 3,900 chats: a window where no agent works takes about a third of the processor time it took, and about 20 MB of memory of its own, was 30 to 50. While an agent works it takes about two thirds. Starting costs a quarter of the processor time, and all chats are listed in about 12 seconds. The first start after an update reads every chat once and takes longer. The space view with thousands of strands costs about half.

@@ -49,6 +49,11 @@ pub fn browse_chrome(url: &str) {
     _ = detach(Command::new("sh").args(["-c", script, url]));
 }
 
+// a chat opens Chrome here only once its browser tool says that none is connected
+pub fn browser_running() -> bool {
+    true
+}
+
 pub fn raise_chrome(_: &str) -> bool {
     cfg!(target_os = "macos") && quiet(Command::new("open").args(["-a", "Google Chrome"]))
 }
