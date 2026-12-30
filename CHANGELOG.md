@@ -2,6 +2,8 @@
 
 ## [0.8.5] - 2026-12-29
 
+- **Open Chrome when a chat needs it.** A new switch in **Settings > New agents**, off by default: when a chat uses Claude in Chrome and no browser is connected, Nova opens Chrome. Several calls or chats at once open it once. The Claude extension must be on in the Chrome profile that opens.
+
 **Freezes**
 
 - **Resume** after Nova closed unexpectedly no longer freezes the window while it reads the chats. With 12 long chats it stood still for 3.4 seconds. The chats now start one after another while you go on working.

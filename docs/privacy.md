@@ -141,6 +141,9 @@
   read) is copied from the session file to `%LOCALAPPDATA%/nova/shots` when
   you open the chat, so it can show the picture. Copies older than 30 days are
   deleted when Nova starts.
+- With Settings > New agents > Open Chrome when a chat needs it on (off by
+  default), Nova looks at the names of the running programs to see whether a
+  browser runs, and opens `claude.ai/chrome` in Chrome when a chat needs one.
 - The Chrome view shows the newest of those pictures from a Claude in Chrome
   call and keeps it in memory only, until the chat is closed or rests. Nova
   never captures the Chrome window itself and never sends it input; a click on

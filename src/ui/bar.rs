@@ -298,7 +298,8 @@ const TOGGLES: [(&str, TrayEvent); 36] = [
     ("Zoom", TrayEvent::Zoom),
 ];
 const LESSONS_ROW: usize = 20;
-const LAUNCH: [(&str, &str); 22] = [
+const OPEN_CHROME_ROW: usize = 22;
+const LAUNCH: [(&str, &str); 23] = [
     ("Thinking lines", "New agents show a summary of their thinking in the chat"),
     ("Worktree per session", "New agents in a git folder work in their own git worktree"),
     ("1M context on Sonnet", "Sonnet agents start with the 1M token context window"),
@@ -321,6 +322,7 @@ const LAUNCH: [(&str, &str); 22] = [
     ("Time estimates", "The agent now and then says how much working time it still needs, and the chat shows it when you rest the cursor on the time of its last message. A chat that started others adds what they still need. Applies to new and resumed chats"),
     (lessons_card::NAME, lessons_card::TIP),
     (lessons_card::AUTO, lessons_card::AUTO_TIP),
+    ("Open Chrome when a chat needs it", "When a chat uses Claude in Chrome and no browser is connected, Nova opens Chrome. The Claude extension must be on in the profile that opens and signed in to the same claude.ai account as Claude Code"),
 ];
 const AUTO_ULTRA_ROW: [&str; 2] = ["Auto ultracode", "A new chat whose task looks large, such as an audit, a migration or a prompt of many pages, starts in ultracode, and a notice says so. Only when no other mode is on"];
 const NUMBERS: [[&str; 2]; 13] = [
@@ -6578,7 +6580,7 @@ impl Shell {
             "remote" => action = Some(Action::Remote(id.clone())),
             "chrome" => action = Some(Action::Chrome(id.clone())),
             "connect" if self.repos.demo.is_some() => (self.notice_ok, self.notice) = (true, Some("The demo opens nothing".into())),
-            "connect" => crate::platform::browse_chrome("https://claude.ai/chrome"),
+            "connect" => crate::platform::browse_chrome(crate::agents::chrome::PAGE),
             "coordinator" => match crate::agents::acp::provider(&a.model) {
                 Some(p) => (self.notice_ok, self.notice) = (false, Some(projects::not_claude(p.0.name))),
                 None => action = Some(Action::Promote(id.clone())),
@@ -9857,8 +9859,8 @@ impl Shell {
         let chat = [TrayEvent::ExpandSteps, TrayEvent::CostEstimate].map(toggle_at);
         let general = (HOTKEYS.len() + 1..voice_row).filter(|i| !bar_rows.contains(i) && !visual.contains(i) && !alerts.contains(i) && !chat.contains(i)).collect();
         let (pulls, folders, standards) = (launch + MERGE_ROW - 3, launch + LAUNCH.len(), limits + 9 + away.len());
-        let agents = (launch..pulls).chain(folders..standards).filter(|i| cfg!(windows) || *i != limits + 5).collect();
-        let behaviour = (pulls..launch + MERGE_ROW + 3).chain(chat).chain(launch + MERGE_ROW + 3..folders).chain(standards..items).collect();
+        let agents = (launch..pulls).chain([launch + OPEN_CHROME_ROW]).chain(folders..standards).filter(|i| cfg!(windows) || *i != limits + 5).collect();
+        let behaviour = (pulls..launch + MERGE_ROW + 3).chain(chat).chain((launch + MERGE_ROW + 3..folders).filter(|i| *i != launch + OPEN_CHROME_ROW)).chain(standards..items).collect();
         let providers = (accounts_end..rings_row).chain(servers).chain([rings_row]).chain(bar_rows).chain(switch_row..models_at + model_rows.len()).collect();
         let sections = [general, visual, agents, behaviour, (0..HOTKEYS.len() + 1).collect(), (items..accounts_end).collect(), providers, alerts, (voice_row..colors).collect()];
         SettingRows { fade_row, step_row, shell_row, editor_row, voice_row, rate_row, density_row, quiet_row, theme_row, layout_row, zoom_row, privacy_row, colors, color_rows, launch, dirs, limits, away, rules, designs, vaults, items, known, logins, accounts_end, rings_row, switch_row, ranks, models_at, servers_at, model_rows, sections }
@@ -10442,7 +10444,7 @@ impl Shell {
                 } else if let Some(&(name, tip)) = LAUNCH.get(k) {
                     let (mut tip, own) = (Cow::Borrowed(tip), self.own_compaction(ui.time).clone());
                     let c = &self.config;
-                    let on = [c.thinking, c.worktree, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset, c.compact_early.unwrap_or(own.early()), c.artifacts, c.computer, c.timeline, c.estimates, c.lessons, c.accept_lessons][k];
+                    let on = [c.thinking, c.worktree, c.wide_context, c.catch_up, c.chrome, c.auto_fix, c.auto_merge, c.auto_comments, false, c.suggestions, c.calls, c.shared_memory, c.unified_instructions, c.share, c.continue_on_reset, c.compact_early.unwrap_or(own.early()), c.artifacts, c.computer, c.timeline, c.estimates, c.lessons, c.accept_lessons, c.open_chrome][k];
                     let track = switch_track(ui, label.x + label.w, r);
                     let mut until = track.x;
                     if k == COMPACT_ROW {
@@ -10488,6 +10490,7 @@ impl Shell {
                             17 => c.computer ^= true,
                             18 => c.timeline ^= true,
                             21 => c.accept_lessons ^= true,
+                            OPEN_CHROME_ROW => c.open_chrome ^= true,
                             _ => c.estimates ^= true,
                         }
                         c.save();
@@ -14966,7 +14969,7 @@ mod tests {
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         let keys: Vec<&str> = ui.access.iter().map(|a| a.key.as_str()).filter(|k| k.starts_with("hotkey:") || k.starts_with("launch:") || k.starts_with("toggle:")).collect();
         let privacy = format!("toggle:{}", TOGGLES.iter().position(|t| t.1 == TrayEvent::Privacy).unwrap());
-        assert_eq!(keys[..4], [privacy.as_str(), "launch:1", "launch:22", "launch:11"], "rows from General, New agents, Behaviour, then Hotkeys, by label or tip, any case");
+        assert_eq!(keys[..4], [privacy.as_str(), "launch:1", "launch:23", "launch:11"], "rows from General, New agents, Behaviour, then Hotkeys, by label or tip, any case");
         ui.set_input(shell.search_input, "compact at");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         click(&mut ui, &mut shell, "launch:15");
@@ -15023,7 +15026,7 @@ mod tests {
         assert!(!ui.access.iter().any(|a| a.label == "Fast mode"), "fast mode lives in the bar's bolt menu only");
         assert!(click(&mut ui, &mut shell, "launch:2").is_none() && !shell.config.wide_context, "launch options flip in the config");
         assert!(click(&mut ui, &mut shell, "launch:4").is_none() && shell.config.chrome, "Claude in Chrome for new agents");
-        assert!(matches!(click(&mut ui, &mut shell, "launch:22"), Some(Action::AddDir)));
+        assert!(matches!(click(&mut ui, &mut shell, "launch:23"), Some(Action::AddDir)));
         click(&mut ui, &mut shell, "settings-tab:Behaviour");
         (0..30).for_each(|_| drop(frame(&mut ui, &mut shell, Vec::new())));
         assert_eq!(heads(&ui)[..2], ["Pull requests", "Chats"]);

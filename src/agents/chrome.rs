@@ -1,7 +1,32 @@
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub const TOOLS: &str = "mcp__claude-in-chrome__";
+pub const PAGE: &str = "https://claude.ai/chrome";
+const OPEN_AGAIN: Duration = Duration::from_secs(60);
+
+static OPENED: Mutex<Option<Instant>> = Mutex::new(None);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Need {
+    Called,
+    Away,
+}
+
+fn opens(need: Need, running: impl FnOnce() -> bool, since: Option<Duration>) -> bool {
+    since.is_none_or(|s| s >= OPEN_AGAIN) && (need == Need::Away || !running())
+}
+
+pub fn open_for(need: Need) {
+    std::thread::spawn(move || {
+        let mut at = OPENED.lock().unwrap_or_else(|e| e.into_inner());
+        if opens(need, crate::platform::browser_running, at.map(|t| t.elapsed())) {
+            *at = Some(Instant::now());
+            crate::platform::browse_chrome(PAGE);
+        }
+    });
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Web {
@@ -70,6 +95,39 @@ mod tests {
     fn answer(store: &mut Store, by: &str, id: &str, content: Value, at: &str) {
         let parent = (by != "a").then_some(by);
         store.apply_line("a", &json!({"type": "user", "parent_tool_use_id": parent, "timestamp": at, "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": content}]}}));
+    }
+
+    #[test]
+    fn a_chat_needs_chrome_when_it_calls_a_browser_tool_or_no_browser_answers() {
+        let lost = "Browser extension is not connected. Please ensure the Claude browser extension is installed and running";
+        let used = |id: &str, tool: &str| json!({"type": "assistant", "message": {"id": id, "content": [{"type": "tool_use", "id": id, "name": tool, "input": {}}]}});
+        let said = |id: &str, text: &str| json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": [{"type": "text", "text": text}]}]}});
+        let mut store = Store::default();
+        store.apply_line("a", &json!({"type": "system", "subtype": "init", "cwd": "/work"}));
+        let mut need = |line: Value| {
+            let known = store.chrome_away("a");
+            store.apply_line("a", &line);
+            store.needs_chrome("a", &line, known)
+        };
+        assert_eq!(need(used("t1", "Bash")), None);
+        assert_eq!(need(said("t1", lost)), None, "only the browser tools count");
+        assert_eq!(need(used("t2", "mcp__claude-in-chrome__tabs_context_mcp")), Some(Need::Called));
+        assert_eq!(need(said("t2", lost)), Some(Need::Away));
+        assert_eq!(need(used("t3", "mcp__claude-in-chrome__list_connected_browsers")), Some(Need::Called));
+        assert_eq!(need(said("t3", "[]")), None, "a chat that still has no browser does not open another tab");
+        assert_eq!(need(said("t3", r#"[{"deviceId": "d"}]"#)), None);
+        assert_eq!(need(said("t3", "[]")), Some(Need::Away));
+        assert_eq!(need(said("t3", r#"[{"deviceId": "d"}]"#)), None);
+        assert_eq!(need(said("t2", "Browser extension is not connected. It is not available with a third-party provider")), None);
+    }
+
+    #[test]
+    fn chrome_opens_once_and_a_call_opens_it_only_when_no_browser_runs() {
+        let soon = Some(Duration::from_secs(5));
+        assert!(opens(Need::Away, || true, None) && opens(Need::Called, || false, None));
+        assert!(!opens(Need::Called, || true, None), "a running browser may be connected");
+        assert!(!opens(Need::Away, || true, soon) && !opens(Need::Called, || false, soon), "several calls and chats share one opening");
+        assert!(opens(Need::Away, || true, Some(OPEN_AGAIN)));
     }
 
     fn tabs(on: u32) -> Value {

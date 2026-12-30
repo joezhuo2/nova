@@ -3928,7 +3928,14 @@ impl State {
             if let Some(ahead) = ahead {
                 self.shell.team.ahead(&id, ahead);
             }
+            let known = self.shell.config.open_chrome && self.store.chrome_away(&id);
             self.store.apply_live(&id, &line);
+            if let Some(need) = Some(&line).filter(|_| self.shell.config.open_chrome && !self.demo).and_then(|l| self.store.needs_chrome(&id, l, known)) {
+                agents::chrome::open_for(need);
+                if need == agents::chrome::Need::Away {
+                    (self.shell.notice_ok, self.shell.notice) = (true, Some("Opening Chrome for this chat".into()));
+                }
+            }
             if self.learns() {
                 lessons::hear(&self.shell.lessons, &id, &line);
             }

@@ -857,7 +857,12 @@ Proposed notes are decided in Orbit or Console's Notes tab.
   menu shows "on, not connected" and **Connect Chrome**, which opens
   `claude.ai/chrome` in Chrome. The extension must be on in the Chrome profile
   you have open, and signed in to the same claude.ai account and organization as
-  Claude Code.
+  Claude Code. **Open Chrome when a chat needs it** in Settings > New agents, off
+  by default, does that step for you: Nova opens `claude.ai/chrome` in Chrome when
+  a chat calls a browser tool while no browser runs (Windows), and when the tool
+  answers that no browser is connected. Calls and chats that need it within the
+  same minute open it once, and a chat that is told again that no browser is
+  connected does not open another tab.
 - **Chrome view**: when an agent uses Claude in Chrome, the area beside the
   messages gets a **Preview / Chrome** switch. The Chrome side shows the site,
   what the agent is doing (Clicking, Typing, Reading the page), a Stop button

@@ -195,6 +195,7 @@ pub struct Config {
     pub dashboard: Vec<String>,
     pub system_details: bool,
     pub chrome: bool,
+    pub open_chrome: bool,
     pub wide_context: bool,
     pub compact_early: Option<bool>,
     pub max_turns: u32,
@@ -382,6 +383,7 @@ impl Default for Config {
             dashboard: crate::ui::bar::dashboard::every(),
             system_details: false,
             chrome: false,
+            open_chrome: false,
             wide_context: true,
             compact_early: None,
             max_turns: 0,
@@ -712,6 +714,7 @@ fn parse(text: &str) -> Config {
     c.artifacts = flag("artifacts", false);
     c.timeline = flag("timeline", false);
     c.estimates = flag("estimates", false);
+    c.open_chrome = flag("open_chrome", false);
     c.computer = flag("computer", false);
     c.share = flag("share_with_clis", false);
     c.continue_on_reset = flag("continue_on_reset", false);
@@ -904,6 +907,7 @@ pub fn render(c: &Config) -> String {
     t.insert("artifacts".into(), Value::Boolean(c.artifacts));
     t.insert("timeline".into(), Value::Boolean(c.timeline));
     t.insert("estimates".into(), Value::Boolean(c.estimates));
+    t.insert("open_chrome".into(), Value::Boolean(c.open_chrome));
     t.insert("computer".into(), Value::Boolean(c.computer));
     t.insert("share_with_clis".into(), Value::Boolean(c.share));
     t.insert("continue_on_reset".into(), Value::Boolean(c.continue_on_reset));
@@ -2024,6 +2028,7 @@ bad line
         assert!(TODO_TOOLS.iter().all(|(k, v)| planned.iter().any(|e| e.0 == *k && e.1 == *v)), "newer Claude models get no todo tool unless Nova asks for it");
         assert!(!Config::default().agent_env().iter().any(|e| TODO_TOOLS[0].0 == e.0), "the timeline is off until switched on");
         assert!(!Config::default().estimates && !parse("").estimates && parse(&render(&Config { estimates: true, ..Config::default() })).estimates, "time estimates are off until switched on");
+        assert!(!Config::default().open_chrome && !parse("").open_chrome && parse(&render(&Config { open_chrome: true, ..Config::default() })).open_chrome, "Chrome opens by itself only once switched on");
         assert!(!Config::default().lessons && !parse("").lessons && parse(&render(&Config { lessons: true, ..Config::default() })).lessons, "learning is off until switched on");
         assert!(!Config::default().accept_lessons && !parse("").accept_lessons && parse(&render(&Config { accept_lessons: true, ..Config::default() })).accept_lessons, "lessons wait for the user until switched on");
         assert!(!Config::default().unified_instructions && !parse("").unified_instructions, "one instructions file is off until switched on");

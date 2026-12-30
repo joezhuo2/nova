@@ -79,6 +79,22 @@ pub fn browse_chrome(url: &str) {
     std::thread::spawn(move || shell_open("chrome.exe", Some(&url)) || shell_open(&url, None));
 }
 
+pub fn browser_running() -> bool {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        let mut p = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let (mut more, mut found) = (Process32FirstW(snap, &mut p) != 0, false);
+        while more && !found {
+            let len = p.szExeFile.iter().position(|c| *c == 0).unwrap_or(p.szExeFile.len());
+            found = super::sharing::is_browser(&String::from_utf16_lossy(&p.szExeFile[..len]));
+            more = Process32NextW(snap, &mut p) != 0;
+        }
+        windows_sys::Win32::Foundation::CloseHandle(snap);
+        found
+    }
+}
+
 pub fn raise_chrome(title: &str) -> bool {
     unsafe extern "system" fn each(hwnd: HWND, list: LPARAM) -> i32 {
         let mut buf = [0u16; 512];
