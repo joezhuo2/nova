@@ -1237,6 +1237,7 @@ Proposed notes are decided in Orbit or Console's Notes tab.
   updates, and the one-time note that Nova still runs in the tray. A kind you
   skip shows no notification, does not flash the taskbar and is not in the list
   that arrives after quiet hours; what Nova says inside its own window stays.
+  Switching one off also takes back the ones Windows still has queued or listed.
   A check for updates you ask for yourself always gets its answer. Nova
   registers itself for notifications under
   `HKCU\Software\Classes\AppUserModelId\joezhuo2.Nova` and the `nova-toast:`

@@ -205,9 +205,27 @@ fn rested(since: &mut HashMap<String, Instant>, idle: Vec<String>, now: Instant,
 
 const NO_GOAL: &str = "A picture or video model cannot work on a goal: pick another model first";
 
-fn hears(c: &Config, a: &Agent, root: &Agent, called: bool) -> bool {
-    let scripted = called || (root.source == Source::External && root.scripted);
-    (c.alert_subagents || a.parent.is_none()) && (c.alert_scripted || !scripted)
+#[derive(Clone, Copy)]
+struct Told {
+    kind: toast::Kind,
+    sub: bool,
+    scripted: bool,
+}
+
+impl Told {
+    fn new(kind: toast::Kind, a: &Agent, root: &Agent, called: bool) -> Self {
+        Told { kind, sub: a.parent.is_some(), scripted: called || (root.source == Source::External && root.scripted) }
+    }
+
+    fn wanted(&self, c: &Config) -> bool {
+        c.tells(self.kind) && (c.alert_subagents || !self.sub) && (c.alert_scripted || !self.scripted)
+    }
+}
+
+type Toasted = HashMap<(String, &'static str), Told>;
+
+fn unwanted(toasted: &mut Toasted, c: &Config) -> Vec<(String, &'static str)> {
+    toasted.extract_if(|_, s| !s.wanted(c)).map(|(at, _)| at).collect()
 }
 
 fn goals_fired(goals: &HashMap<String, goal::Goal>, fired: &mut Vec<(String, Alert)>) {
@@ -444,7 +462,7 @@ struct State {
     selected: Option<String>,
     seen: HashMap<String, Status>,
     focused: bool,
-    toasted: HashSet<String>,
+    toasted: Toasted,
     awake: bool,
     held: Vec<toast::Toast>,
     usage_seen: toast::UsageWatch,
@@ -1681,12 +1699,15 @@ impl State {
             self.seen.retain(|id, _| ids.contains(id.as_str()));
             self.asked_for.retain(|id, _| ids.contains(id.as_str()));
         }
-        for chat in answered.into_iter().filter(|c| self.toasted.contains(*c)) {
+        for chat in answered {
+            if self.toasted.remove(&(chat.to_string(), "permission")).is_none() {
+                continue;
+            }
             toast::remove("permission", chat);
             self.held.retain(|t| t.tag != "permission" || t.group != chat);
         }
         if let Some(chat) = self.shell.showing().filter(|_| self.focused && !self.hidden).map(|id| root_of(&self.store, id)) {
-            if self.toasted.remove(chat) {
+            if self.toasted.extract_if(|at, _| at.0 == chat).count() > 0 {
                 toast::clear(chat);
                 self.held.retain(|t| t.group != chat);
             }
@@ -1701,15 +1722,19 @@ impl State {
         for (id, kind) in fired.into_iter().filter(|f| !told.contains(&f.0)) {
             let chat = root_of(&self.store, &id);
             let root = self.store.get(chat).filter(|_| !(self.focused && !self.hidden));
-            let Some((a, _)) = self.store.get(&id).zip(root).filter(|(a, root)| news.get(&id).map_or_else(|| c.tells(toast::kind(kind, a)), |n| c.tells(n.0)) && hears(c, a, root, self.store.called.contains_key(chat))) else { continue };
+            let Some((a, root)) = self.store.get(&id).zip(root) else { continue };
+            let sent = Told::new(news.get(&id).map_or_else(|| toast::kind(kind, a), |n| n.0), a, root, self.store.called.contains_key(chat));
+            if !sent.wanted(c) {
+                continue;
+            }
             let mut toast = toast::for_agent(&self.store, a, kind, chat, self.drivers.iter().any(|d| d.id == chat), now);
             if let Some((kind, lines)) = news.get(&id) {
                 toast.kind = *kind;
                 toast.lines.truncate(1);
                 toast.lines.extend(lines.iter().filter(|l| !l.is_empty()).cloned());
             }
+            self.toasted.insert((chat.to_string(), toast.tag), sent);
             ready.push(toast);
-            self.toasted.insert(chat.to_string());
         }
         for t in ready {
             flash |= self.notify(t);
@@ -2533,6 +2558,10 @@ impl State {
                 }
                 c.save();
                 self.apply_settings();
+                for (chat, tag) in unwanted(&mut self.toasted, &self.shell.config) {
+                    toast::remove(tag, &chat);
+                    self.held.retain(|t| t.tag != tag || t.group != chat);
+                }
                 if e == TrayEvent::InstallUpdates && self.installs_updates() && matches!(update::state(), update::State::Found { .. }) {
                     update::download(false);
                 }
@@ -5825,7 +5854,7 @@ impl ApplicationHandler<UserEvent> for App {
             selected: None,
             seen: HashMap::new(),
             focused: true,
-            toasted: HashSet::new(),
+            toasted: HashMap::new(),
             awake: false,
             held: Vec::new(),
             quiet_at: Instant::now(),
@@ -6289,7 +6318,7 @@ mod tests {
         store.apply_line("nested", &serde_json::json!({"type": "derived-from", "sessions": [{"id": "x", "via": "subprocess"}]}));
         let told = |c: &Config, id: &str, called: bool| {
             let a = store.get(id).unwrap();
-            hears(c, a, store.get(root_of(&store, id)).unwrap(), called)
+            Told::new(toast::Kind::Finished, a, store.get(root_of(&store, id)).unwrap(), called).wanted(c)
         };
         let on = Config::default();
         assert!(["mine", "sub", "terminal", "script", "nested"].iter().all(|id| told(&on, id, false)), "everything notifies until it is switched off");
@@ -6301,6 +6330,25 @@ mod tests {
     }
 
     #[test]
+    fn switching_a_notification_off_takes_back_the_ones_already_sent() {
+        let sent = |kind, sub, scripted| Told { kind, sub, scripted };
+        let mut toasted = Toasted::from([
+            (("mine".into(), "finished"), sent(toast::Kind::Finished, false, false)),
+            (("mine".into(), "permission"), sent(toast::Kind::Permission, true, false)),
+            (("script".into(), "finished"), sent(toast::Kind::Finished, false, true)),
+        ]);
+        let mut c = Config::default();
+        assert!(unwanted(&mut toasted, &c).is_empty(), "everything is on");
+        c.alert_scripted = false;
+        assert_eq!(unwanted(&mut toasted, &c), [("script".to_string(), "finished")]);
+        c.alert_subagents = false;
+        assert_eq!(unwanted(&mut toasted, &c), [("mine".to_string(), "permission")]);
+        c.notifications = false;
+        assert_eq!(unwanted(&mut toasted, &c), [("mine".to_string(), "finished")]);
+        assert!(toasted.is_empty());
+    }
+
+    #[test]
     fn a_skipped_kind_of_notification_is_not_wanted() {
         let mut store = Store::default();
         store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/w".into(), model: "m".into(), mode: String::new() });
@@ -6309,7 +6357,7 @@ mod tests {
             let ask = agents::Permission { request_id: "r".into(), tool: tool.into(), description: String::new(), input: Value::Null, tool_use: "t".into(), suggestions: Default::default() };
             store.apply("a", AgentEvent::Permission(Some(ask).filter(|_| !tool.is_empty())));
             let a = store.get("a").unwrap();
-            c.tells(toast::kind(alert, a)) && hears(c, a, a, false)
+            Told::new(toast::kind(alert, a), a, a, false).wanted(c)
         };
         let cases = [
             (Alert::Permission, "Bash", Config { alert_permission: false, ..all.clone() }),
