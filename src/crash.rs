@@ -121,10 +121,14 @@ fn from_json(v: &Value) -> Option<Chat> {
     Some(Chat { id: text("id")?, session: text("session")?, model: text("model")?, effort: text("effort"), mode: text("mode")?, folder: PathBuf::from(text("folder")?), title: text("title")? })
 }
 
+fn listed(chats: &[Chat]) -> String {
+    Value::Array(chats.iter().map(to_json).collect()).to_string()
+}
+
 fn save(dir: &Path, chats: &[Chat]) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     let tmp = dir.join(STATE).with_extension("json.tmp");
-    fs::write(&tmp, Value::Array(chats.iter().map(to_json).collect()).to_string())?;
+    fs::write(&tmp, listed(chats))?;
     fs::rename(tmp, dir.join(STATE))
 }
 
@@ -157,11 +161,12 @@ pub fn begin() -> (Last, Vec<Chat>) {
 
 pub fn record(chats: &[Chat]) {
     if let Some(d) = crate::config::dir() {
-        _ = save(&d, chats);
+        crate::config::save_whole(&d.join(STATE), &listed(chats));
     }
 }
 
 pub fn end(update: bool) {
+    crate::config::finish_saves();
     if let Some(d) = crate::config::dir() {
         end_in(&d, update);
     }

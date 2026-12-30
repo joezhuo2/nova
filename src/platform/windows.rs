@@ -63,15 +63,20 @@ pub fn recycle(path: &std::path::Path) -> bool {
 pub fn browse(url: &str) {
     let image = |p: &std::path::Path| p.is_file() && p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "gif", "webp", "bmp"].contains(&e.to_ascii_lowercase().as_str()));
     if url.starts_with("https://") || url.starts_with("http://") || image(std::path::Path::new(url)) {
-        unsafe { ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(url).as_ptr(), null(), null(), 1) };
+        let url = url.to_string();
+        // opening waits for the browser, which takes seconds when it has to start
+        std::thread::spawn(move || shell_open(&url, None));
     }
 }
 
+fn shell_open(file: &str, args: Option<&str>) -> bool {
+    let args = args.map(wide);
+    unsafe { ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(file).as_ptr(), args.as_ref().map_or(null(), |a| a.as_ptr()), null(), 1) as isize > 32 }
+}
+
 pub fn browse_chrome(url: &str) {
-    let done = unsafe { ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("chrome.exe").as_ptr(), wide(url).as_ptr(), null(), 1) };
-    if done as isize <= 32 {
-        browse(url);
-    }
+    let url = url.to_string();
+    std::thread::spawn(move || shell_open("chrome.exe", Some(&url)) || shell_open(&url, None));
 }
 
 pub fn raise_chrome(title: &str) -> bool {

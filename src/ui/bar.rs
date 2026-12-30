@@ -744,6 +744,7 @@ pub struct Shell {
     pub notice: Option<String>,
     pub notice_ok: bool,
     pub resume_offer: Option<String>,
+    pub reading: HashSet<String>,
     pub handoff: Option<String>,
     pub unrouted: bool,
     skip_rule: Option<String>,
@@ -2294,6 +2295,7 @@ impl Shell {
             notice: None,
             notice_ok: false,
             resume_offer: None,
+            reading: HashSet::default(),
             handoff: None,
             unrouted: false,
             skip_rule: None,
@@ -3596,7 +3598,7 @@ impl Shell {
     }
 
     pub fn next_queued(&mut self, store: &Store) -> Option<Action> {
-        let due = self.queued.keys().find(|id| !self.config.paused(id) && store.get(id).is_none_or(|a| !a.busy())).cloned();
+        let due = self.queued.keys().find(|id| !self.config.paused(id) && !self.reading.contains(id.as_str()) && store.get(id).is_none_or(|a| !a.busy())).cloned();
         let (id, text) = self.queued.remove_entry(&due?)?;
         let (first, rest) = crate::agents::relay::dequeue(&text);
         store.get(&id)?;
@@ -3604,6 +3606,15 @@ impl Shell {
             self.queued.insert(id.clone(), rest.into());
         }
         Some(Action::Send(id, first.into()))
+    }
+
+    pub fn hold(&mut self, id: &str, text: &str, first: bool) {
+        let queue = self.queued.entry(id.into()).or_default();
+        if first && !queue.is_empty() {
+            *queue = format!("{text}\u{C}{queue}");
+        } else {
+            crate::agents::relay::enqueue(queue, text);
+        }
     }
 
     pub fn queue_once(&mut self, id: &str, text: &str) {
@@ -13642,6 +13653,26 @@ mod tests {
         assert!(shell.next_queued(&store).is_none() && shell.has_queued("a"));
         shell.config.projects[0].paused = false;
         assert!(matches!(shell.next_queued(&store), Some(Action::Send(_, text)) if text == "go"));
+    }
+
+    #[test]
+    fn a_message_to_a_chat_that_is_still_read_waits_in_order_and_is_sent_once() {
+        let mut ui = Ui::new();
+        let mut shell = Shell::new(&mut ui, Config::default());
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::External, folder: "/work".into(), model: "m".into(), mode: "auto".into() });
+        store.apply("a", AgentEvent::Status(Status::Done));
+        shell.queue_once("a", "second");
+        shell.hold("a", "first", true);
+        shell.reading.insert("a".into());
+        shell.hold("a", "third", false);
+        assert!(shell.next_queued(&store).is_none() && shell.has_queued("a"));
+        shell.reading.clear();
+        let mut sent = Vec::new();
+        while let Some(Action::Send(_, text)) = shell.next_queued(&store) {
+            sent.push(text);
+        }
+        assert_eq!(sent, ["first", "second\n\nthird"]);
     }
 
     #[test]

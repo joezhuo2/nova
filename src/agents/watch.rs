@@ -75,7 +75,7 @@ fn born(session: &Value) -> Option<u64> {
     v.as_u64().or_else(|| v.as_str()?.parse().ok())
 }
 
-const SHORT: u64 = 2 << 20;
+const SHORT: u64 = 512 << 10;
 
 fn weight(path: &Path) -> u64 {
     let subagents = fs::read_dir(path.with_extension("").join("subagents")).into_iter().flatten().flatten();

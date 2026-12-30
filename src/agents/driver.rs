@@ -389,13 +389,13 @@ impl Driver {
 impl Drop for Driver {
     fn drop(&mut self) {
         let mut p = held(&self.proc);
-        if let Some(child) = p.child.take() {
+        if let Some(mut child) = p.child.take() {
             drop(p);
             let tree = self.tree;
-            match tree {
-                true => _ = std::thread::spawn(move || end(child, tree)),
-                false => end(child, tree),
+            if !tree {
+                _ = child.kill();
             }
+            std::thread::spawn(move || end(child, tree));
         } else if !std::mem::replace(&mut p.gone, true) {
             drop(p);
             (self.say)(None);

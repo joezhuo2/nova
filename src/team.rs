@@ -640,10 +640,7 @@ impl Team {
 
     pub fn save(&self) {
         let Some(p) = &self.path else { return };
-        let new = p.with_extension("new");
-        if let Err(e) = std::fs::write(&new, self.state().to_string()).and_then(|()| std::fs::rename(&new, p)) {
-            crate::crash::log(&format!("Could not save {}: {e}", p.display()));
-        }
+        crate::config::save_whole(p, &self.state().to_string());
     }
 
     pub fn file(&mut self, chat: &str, o: Outcome) {

@@ -540,10 +540,52 @@ pub fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
     wrote.inspect_err(|_| _ = std::fs::remove_file(&part))
 }
 
-pub fn save_whole(path: &Path, text: &str) {
-    if let Err(e) = write_whole(path, text) {
-        tell_trouble(format!("Could not save {}: {e}", path.file_name().unwrap_or_default().to_string_lossy()));
+#[derive(Default)]
+struct Saves {
+    due: Vec<(PathBuf, String)>,
+    writing: bool,
+    begun: bool,
+}
+
+static SAVES: (Mutex<Saves>, std::sync::Condvar) = (Mutex::new(Saves { due: Vec::new(), writing: false, begun: false }), std::sync::Condvar::new());
+
+fn write_saves() {
+    let (saves, changed) = &SAVES;
+    loop {
+        let mut s = locked(saves);
+        while s.due.is_empty() {
+            s = changed.wait(s).unwrap_or_else(|e| e.into_inner());
+        }
+        let (path, text) = s.due.remove(0);
+        s.writing = true;
+        drop(s);
+        if let Err(e) = write_whole(&path, &text) {
+            tell_trouble(format!("Could not save {}: {e}", path.file_name().unwrap_or_default().to_string_lossy()));
+        }
+        locked(saves).writing = false;
+        changed.notify_all();
     }
+}
+
+/// Saves on a thread of its own, since a busy disk can hold a write for seconds; of several texts for one file the last one is written.
+pub fn save_whole(path: &Path, text: &str) {
+    let (saves, changed) = &SAVES;
+    let mut s = locked(saves);
+    if !std::mem::replace(&mut s.begun, true) {
+        std::thread::spawn(write_saves);
+    }
+    match s.due.iter_mut().find(|d| d.0 == path) {
+        Some(d) => d.1 = text.into(),
+        None => s.due.push((path.into(), text.into())),
+    }
+    changed.notify_all();
+}
+
+/// Waits until everything given to `save_whole` is on disk, for the way out.
+pub fn finish_saves() {
+    let (saves, changed) = &SAVES;
+    let busy = |s: &mut Saves| s.writing || !s.due.is_empty();
+    drop(changed.wait_timeout_while(locked(saves), std::time::Duration::from_secs(20), busy));
 }
 
 fn parse(text: &str) -> Config {
@@ -2241,6 +2283,21 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
         std::fs::create_dir(&blocked).unwrap();
         assert_eq!(read_kept(&blocked, whole).as_deref(), Some(""));
         assert!(write_whole(&blocked, "x").is_err() && blocked.is_dir());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn saves_run_on_their_own_thread_and_the_last_text_of_each_file_is_on_disk_at_the_end() {
+        let dir = std::env::temp_dir().join(format!("nova-saves-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        for n in 0..50 {
+            save_whole(&dir.join("a.toml"), &format!("n = {n}"));
+            save_whole(&dir.join("b.json"), &n.to_string());
+        }
+        finish_saves();
+        let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+        assert_eq!((read("a.toml"), read("b.json")), ("n = 49".into(), "49".into()));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no half-written file is left");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

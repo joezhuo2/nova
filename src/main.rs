@@ -110,6 +110,8 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const HOVER_LINGER: f32 = 0.12;
 const PICK_RADIUS: f32 = 9.0;
 const POLL: Duration = Duration::from_millis(900);
+const POLL_SOON: Duration = Duration::from_millis(100);
+const RESUMES_A_FRAME: Duration = Duration::from_millis(8);
 const CALLS_A_FRAME: Duration = Duration::from_millis(4);
 const CALLS_WAIT: Duration = Duration::from_millis(50);
 const START_REPLY: Duration = Duration::from_secs(10);
@@ -423,6 +425,7 @@ struct State {
     resting: HashMap<String, Instant>,
     booting: HashMap<String, Start>,
     promoting: Vec<String>,
+    later: Vec<(String, Action)>,
     waking: Vec<(String, Action)>,
     woken: HashMap<String, Instant>,
     rewound: Vec<(Receiver<Result<(), String>>, Option<(String, String)>)>,
@@ -514,7 +517,7 @@ struct State {
     tracked: bool,
     running: Vec<crash::Chat>,
     interrupted: Vec<crash::Chat>,
-    resuming: Option<(Vec<crash::Chat>, Instant)>,
+    resuming: Option<(Vec<crash::Chat>, Instant, [usize; 2])>,
     restoring: Option<std::sync::mpsc::Receiver<(agents::chats::Chat, Vec<AgentEvent>)>>,
 }
 
@@ -870,6 +873,61 @@ impl State {
             }
         }
         (self.shell.notice_ok, self.shell.notice) = (true, Some("Ultracode is off for this chat".into()));
+    }
+
+    /// False while the loader thread still reads the chat's long transcript; what needs all of it asks again at the next poll.
+    fn ready(&mut self, id: &str) -> bool {
+        let root = root_of(&self.store, id).to_string();
+        let read = |s: &Self| s.watchers.iter().any(|w| w.reading(&root));
+        if self.store.get(&root).is_none_or(|a| !a.lean) || (self.shell.reading.contains(&root) && !read(self)) {
+            self.shell.reading.remove(&root);
+            return true;
+        }
+        self.watchers.iter_mut().for_each(|w| w.whole(&mut self.store, &root, false));
+        if read(self) {
+            self.shell.reading.insert(root);
+            return false;
+        }
+        true
+    }
+
+    /// Hands back an action whose chat is ready, or keeps it until then: a message waits in the chat's queue, where a restart does not lose it.
+    fn when_read(&mut self, action: Action) -> Option<Action> {
+        let id = match &action {
+            Action::Send(id, _) | Action::Rewind(id, ..) => id.clone(),
+            _ => return Some(action),
+        };
+        let again = self.shell.reading.contains(&id);
+        if self.drivers.iter().any(|d| d.id == id) || self.ready(&id) {
+            return Some(action);
+        }
+        let said = match action {
+            Action::Send(_, text) => {
+                self.shell.hold(&id, &text, !again);
+                "Reading this long chat, then your message is sent"
+            }
+            _ => {
+                if !self.later.iter().any(|l| l.0 == id) {
+                    self.later.push((id, action));
+                }
+                "Reading this long chat first"
+            }
+        };
+        (self.shell.notice_ok, self.shell.notice) = (true, Some(said.into()));
+        None
+    }
+
+    fn awaits_read(&self) -> bool {
+        !self.shell.reading.is_empty() || !self.promoting.is_empty() || self.resuming.is_some()
+    }
+
+    fn act_later(&mut self) {
+        for id in self.shell.reading.clone() {
+            self.ready(&id);
+        }
+        let (wait, read): (Vec<_>, Vec<_>) = std::mem::take(&mut self.later).into_iter().partition(|l| self.shell.reading.contains(&l.0));
+        self.later = wait;
+        read.into_iter().for_each(|(_, action)| self.act(Some(action)));
     }
 
     fn whole(&mut self, id: &str) {
@@ -1413,12 +1471,19 @@ impl State {
             return;
         }
         self.called_at = Instant::now();
+        let mut unread = Vec::new();
         while let Some(c) = self.calling.pop_front() {
+            let to = c.args["chat"].as_str().filter(|_| matches!(c.tool.as_str(), "start_chat" | "send_message")).unwrap_or_default().to_string();
+            if !to.is_empty() && !self.drivers.iter().any(|d| d.id == to) && !self.ready(&to) {
+                unread.push(c);
+                continue;
+            }
             self.call(c);
             if !self.hidden && self.called_at.elapsed() >= CALLS_A_FRAME {
                 break;
             }
         }
+        self.calling.extend(unread);
     }
 
     fn poll(&mut self) {
@@ -1462,6 +1527,7 @@ impl State {
         let (wait, read): (Vec<_>, Vec<_>) = std::mem::take(&mut self.promoting).into_iter().partition(|id| self.watchers.iter().any(|w| w.reading(id)));
         self.promoting = wait;
         read.iter().for_each(|id| self.lead_with(id));
+        self.act_later();
         self.store.pinned = self.shell.pinned_chats();
         self.store.pinned.extend(self.shell.team.chats());
         for id in &self.store.pinned.clone() {
@@ -1953,6 +2019,9 @@ impl State {
         }
         for l in self.shell.team.due() {
             let id = l.at_work().to_string();
+            if [&id, &l.builder].into_iter().any(|c| !self.drivers.iter().any(|d| d.id == *c) && !self.ready(c)) {
+                continue;
+            }
             let Some(a) = self.store.get(&id) else {
                 self.watchers.iter_mut().for_each(|w| w.want(&mut self.store, &id));
                 if self.store.get(&id).is_none() && !self.watchers.iter().any(|w| w.reading(&id)) && self.shell.team.halt(&id, "the {who} is gone from Nova") {
@@ -2263,7 +2332,7 @@ impl State {
     }
 
     fn bring_in(&mut self, chat: &str) -> bool {
-        self.whole(chat);
+        self.watchers.iter_mut().for_each(|w| w.whole(&mut self.store, chat, false));
         if let Some(c) = agents::chats::get(chat).filter(|_| !self.demo && self.store.get(chat).is_none()) {
             agents::chats::put(&mut self.store, &c, agents::chats::events(&c));
         }
@@ -2273,6 +2342,11 @@ impl State {
     // a chat Nova was started for shows up once the watcher has read its transcript
     fn open_chat(&mut self, chat: String, since: Instant, note: Option<&'static str>) {
         if self.bring_in(&chat) {
+            // the note would be lost when the rest of the chat comes in
+            if note.is_some() && since.elapsed() < OPEN_WAIT && !self.ready(&chat) {
+                self.toast_open = Some((chat, since, note));
+                return;
+            }
             if let Some(note) = note {
                 self.store.apply(&chat, AgentEvent::Text(Message { user: false, text: format!("**{note}.**"), thinking: false, id: None, ..Default::default() }));
             }
@@ -2499,6 +2573,7 @@ impl State {
                 if self.tracked {
                     crash::end(relaunch);
                 }
+                config::finish_saves();
                 std::process::exit(0)
             }
             Err(e) => {
@@ -2983,6 +3058,9 @@ impl State {
         }
         let Some(chat) = s.bound().map(String::from) else { return self.launch_scheduled(i, s) };
         let live = self.demo || self.drivers.iter().any(|d| d.id == chat);
+        if !live && !self.ready(&chat) {
+            return;
+        }
         let hold = self.restarts.contains(&chat) || self.shell.handoff.as_deref() == Some(chat.as_str());
         let mut step = schedule::step(self.store.get(&chat), live, hold, false, self.stuck(&chat), now);
         if !live && self.store.get(&chat).is_some() && matches!(step, schedule::Step::Send | schedule::Step::Seek(_)) {
@@ -3571,7 +3649,7 @@ impl State {
 
     fn save_limits(&self) {
         if let Some(path) = usage_path() {
-            _ = std::fs::write(path.with_file_name("limits.json"), agents::limits::save_all(&self.store.limits).to_string());
+            config::save_whole(&path.with_file_name("limits.json"), &agents::limits::save_all(&self.store.limits).to_string());
         }
     }
 
@@ -3579,7 +3657,7 @@ impl State {
         let Some(path) = usage_path() else { return };
         let mut all = self.store.usage.as_ref().map_or_else(|| serde_json::json!({}), agents::parse::save_usage);
         all["logins"] = self.store.usages.iter().filter_map(|(k, u)| Some((k.clone(), agents::parse::save_usage(u.as_ref()?)))).collect::<serde_json::Map<_, _>>().into();
-        _ = std::fs::write(path, all.to_string());
+        config::save_whole(&path, &all.to_string());
     }
 
     fn learn_commands(&mut self, folder: PathBuf, list: Vec<(String, String)>) {
@@ -4037,7 +4115,7 @@ impl State {
             title: a.title.clone(),
         })).collect();
         if running != self.running {
-            let offered = self.interrupted.iter().filter(|c| !running.iter().any(|r| r.id == c.id)).cloned();
+            let offered = self.interrupted.iter().chain(self.resuming.iter().flat_map(|r| &r.0)).filter(|c| !running.iter().any(|r| r.id == c.id)).cloned();
             crash::record(&running.iter().cloned().chain(offered).collect::<Vec<_>>());
             self.running = running;
         }
@@ -4055,20 +4133,28 @@ impl State {
     }
 
     fn resume_interrupted(&mut self) {
-        let Some((chats, since)) = self.resuming.take() else { return };
-        let (mut left, mut resumed, mut failed) = (Vec::new(), 0, 0);
+        let Some((chats, since, [mut resumed, mut failed])) = self.resuming.take() else { return };
+        let (mut left, begun) = (Vec::new(), Instant::now());
         for c in chats {
+            if begun.elapsed() >= RESUMES_A_FRAME {
+                left.push(c);
+                continue;
+            }
             let claude = agents::acp::provider(&c.model).is_none();
             if !claude && self.restoring.is_some() {
                 left.push(c);
                 continue;
             }
-            if claude && self.store.get(&c.id).is_none() && since.elapsed() < OPEN_WAIT {
+            if claude && self.store.get(&c.id).is_none() && (since.elapsed() < OPEN_WAIT || self.watchers.iter().any(|w| w.reading(&c.id))) {
                 self.watchers.iter_mut().for_each(|w| w.want(&mut self.store, &c.id));
                 left.push(c);
                 continue;
             }
             if make::is(&c.model) || self.drivers.iter().any(|d| d.id == c.id) {
+                continue;
+            }
+            if !self.ready(&c.id) {
+                left.push(c);
                 continue;
             }
             if self.store.get(&c.id).is_none() {
@@ -4090,9 +4176,8 @@ impl State {
             }
         }
         if !left.is_empty() {
-            self.resuming = Some((left, since));
-        }
-        if resumed > 0 {
+            self.resuming = Some((left, since, [resumed, failed]));
+        } else if resumed > 0 {
             let not = if failed > 0 { format!(", {failed} could not start again") } else { String::new() };
             (self.shell.notice_ok, self.shell.notice) = (failed == 0, Some(format!("Resumed {resumed} chat{}{not}", if resumed == 1 { "" } else { "s" })));
         }
@@ -4130,7 +4215,7 @@ impl State {
         let action = match action {
             Some(a) => match self.asleep(&a) {
                 Some(distro) => return self.wake_for(distro, a),
-                None => Some(a),
+                None => self.when_read(a),
             },
             None => None,
         };
@@ -4310,7 +4395,7 @@ impl State {
                 let chats = std::mem::take(&mut self.interrupted);
                 crash::record(if resume { &chats } else { &self.running });
                 if resume {
-                    self.resuming = Some((chats, Instant::now()));
+                    self.resuming = Some((chats, Instant::now(), [0; 2]));
                     self.resume_interrupted();
                 }
             }
@@ -4639,6 +4724,9 @@ impl State {
     fn advance(&mut self) {
         let due: Vec<String> = self.shell.goals.iter().filter(|(id, g)| g.is_due() && !unread_report(&self.calling, id)).map(|(id, _)| id.clone()).collect();
         for id in due {
+            if !self.drivers.iter().any(|d| d.id == id) && !self.ready(&id) {
+                continue;
+            }
             let Some(a) = self.store.get(&id) else { continue };
             let limit = goal::Limit::of(a.limited_until, a.status == Status::Error, self.resets.iter().any(|r| r.0 == id), context::now());
             let mine = |x: &&Agent| x.id == id || root_of(&self.store, &x.id) == id;
@@ -5307,7 +5395,7 @@ impl State {
 
     fn pace(&self) -> (Instant, Option<Instant>) {
         let typed = self.last_input.elapsed() < INPUT_ACTIVE;
-        let busy = !self.calling.is_empty() || !self.script.is_empty() || self.hold > 0 || self.dropping;
+        let busy = !self.calling.is_empty() || !self.script.is_empty() || self.hold > 0 || self.dropping || !self.shell.reading.is_empty() || self.resuming.is_some();
         let covered = self.shell.covers_scene();
         let vault = self.shell.sky.galaxy.full();
         let close = !covered && !vault && self.scene.camera.home_ratio() < CLOSE_UP && !self.scene.reduced;
@@ -5377,7 +5465,8 @@ impl State {
             // frames start on a vsync after their due time, so pacing from due times rather than from the last frame keeps the average at the cap
             self.due = (self.due + cap).max(start + self.display_frame);
         }
-        if self.polled.is_none_or(|t| t.elapsed() >= POLL) {
+        let every = if self.awaits_read() { POLL_SOON } else { POLL };
+        if self.polled.is_none_or(|t| t.elapsed() >= every) {
             self.poll();
         }
         for id in self.shell.diffed_threads().into_iter().chain(self.shell.peeking().map(String::from)).chain(self.shell.aims()) {
@@ -5682,6 +5771,7 @@ impl ApplicationHandler<UserEvent> for App {
             resting: HashMap::new(),
             booting: HashMap::new(),
             promoting: Vec::new(),
+            later: Vec::new(),
             waking: Vec::new(),
             woken: HashMap::new(),
             rewound: Vec::new(),
@@ -5792,7 +5882,7 @@ impl ApplicationHandler<UserEvent> for App {
                         s.shell.resume_offer = Some(format!("Nova closed unexpectedly while {n} chat{} running", if n == 1 { " was" } else { "s were" }));
                         s.interrupted = chats;
                     }
-                    (crash::Last::Update, chats) if !chats.is_empty() => s.resuming = Some((chats, Instant::now())),
+                    (crash::Last::Update, chats) if !chats.is_empty() => s.resuming = Some((chats, Instant::now(), [0; 2])),
                     _ => {}
                 }
             }
@@ -6004,11 +6094,12 @@ impl ApplicationHandler<UserEvent> for App {
         let used = !s.calling.is_empty() || s.last_input.elapsed() < INPUT_ACTIVE || !s.script.is_empty() || s.hold > 0 || s.dropping;
         if s.trim_at.is_some_and(|t| t <= Instant::now()) && (s.hidden || !used) {
             s.trim_at = (!s.hidden).then(|| Instant::now() + TRIM_IDLE);
-            platform::trim_working_set();
+            std::thread::spawn(platform::trim_working_set);
         }
         if s.hidden {
             // no frames are drawn while hidden, so wake for the next schedule
-            match s.polled.is_none_or(|t| t.elapsed() >= HIDDEN_CHECK) && (!s.drivers.is_empty() || s.shell.config.schedules.iter().any(|x| x.waiting.is_some() && !x.queued)) {
+            let every = if s.awaits_read() { POLL_SOON } else { HIDDEN_CHECK };
+            match s.polled.is_none_or(|t| t.elapsed() >= every) && (s.awaits_read() || !s.drivers.is_empty() || s.shell.config.schedules.iter().any(|x| x.waiting.is_some() && !x.queued)) {
                 true => s.poll(),
                 false => s.run_schedules(true),
             }
@@ -6025,7 +6116,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             let resets = s.shell.config.continue_on_reset && !s.resets.is_empty();
             let idle = !resets && s.drivers.is_empty() && !s.shell.goals.values().any(goal::Goal::is_due) && s.shell.config.schedules.is_empty() && s.held.is_empty() && !(s.installs_updates() && update::ready());
-            let next = s.trim_at.into_iter().chain(s.shell.team.wakes()).chain(s.shell.previews.due()).chain(s.update_at).chain((!idle).then(|| Instant::now() + HIDDEN_CHECK)).min();
+            let next = s.trim_at.into_iter().chain(s.shell.team.wakes()).chain(s.shell.previews.due()).chain(s.update_at).chain((!idle).then(|| Instant::now() + HIDDEN_CHECK)).chain(s.awaits_read().then(|| Instant::now() + POLL_SOON)).min();
             el.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
             s.quick.pace(el);
             return;
@@ -6090,6 +6181,7 @@ fn main() {
         if s.tracked {
             crash::end(false);
         }
+        config::finish_saves();
         if s.installs_updates() && update::ready() {
             _ = update::run_installer(&update::installer_args(false, false, None));
         }
