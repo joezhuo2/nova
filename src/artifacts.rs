@@ -144,7 +144,8 @@ pub fn size(bytes: u64) -> String {
 #[cfg(any(windows, test))]
 pub fn linked(url: &str) -> Option<PathBuf> {
     let path = url.strip_prefix(LINKED)?.split(['#', '?']).next()?;
-    Some(crate::ui::media::locate(&format!("file://{path}"), Path::new("")).into())
+    let path = crate::ui::media::locate(&format!("file://{path}"), Path::new(""));
+    (!crate::ui::media::far(&path, Path::new(""))).then(|| path.into())
 }
 
 pub fn file_url(path: &Path) -> String {
@@ -617,6 +618,9 @@ mod tests {
         let base = md.split("<base href=\"").nth(1).and_then(|b| b.split('"').next()).unwrap();
         assert_eq!(linked(&format!("{base}b%20c.md#top")), Some(PathBuf::from(dir.join("b c.md").to_string_lossy().replace('\\', if cfg!(windows) { "/" } else { "\\" }))));
         assert_eq!(linked("https://example.com/a.md"), None);
+        for share in ["///host/share/a.md", "%5C%5Chost%5Cshare%5Ca.md"] {
+            assert_eq!(linked(&format!("{LINKED}{share}")).is_none(), cfg!(windows), "{share}");
+        }
         let rs = made("a.rs", b"fn a() {}\r\nlet x = \"<b>\";\n", 2).unwrap();
         assert!(rs.contains("<div><i>1</i><b class=\"k\">fn</b>"), "{rs}");
         assert!(rs.contains("autofocus><i>2</i><b class=\"k\">let</b>") && rs.contains("&lt;b&gt;") && !rs.contains('\r'), "{rs}");
