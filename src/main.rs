@@ -3739,6 +3739,8 @@ impl State {
                     self.shell.team.save();
                 }
                 for id in &gone {
+                    self.shell.queued.remove(*id);
+                    self.shell.reading.remove(*id);
                     if self.shell.goals.remove(*id).is_some() {
                         self.shell.save_goal(id);
                     }
@@ -4122,9 +4124,31 @@ impl State {
             title: a.title.clone(),
         })).collect();
         if running != self.running {
-            let offered = self.interrupted.iter().chain(self.resuming.iter().flat_map(|r| &r.0)).filter(|c| !running.iter().any(|r| r.id == c.id)).cloned();
-            crash::record(&running.iter().cloned().chain(offered).collect::<Vec<_>>());
             self.running = running;
+            self.record_running();
+        }
+    }
+
+    fn record_running(&self) {
+        let offered = self.interrupted.iter().chain(self.resuming.iter().flat_map(|r| &r.0)).filter(|c| !self.running.iter().any(|r| r.id == c.id));
+        crash::record(&self.running.iter().chain(offered).cloned().collect::<Vec<_>>());
+    }
+
+    fn drop_resumes(&mut self, ids: &[String]) {
+        let count = |s: &Self| s.interrupted.len() + s.resuming.as_ref().map_or(0, |r| r.0.len());
+        let before = count(self);
+        crash::without(&mut self.interrupted, ids);
+        if let Some(r) = &mut self.resuming {
+            crash::without(&mut r.0, ids);
+        }
+        if count(self) == before {
+            return;
+        }
+        if self.shell.resume_offer.is_some() {
+            self.shell.resume_offer = crash::offer(self.interrupted.len());
+        }
+        if self.tracked {
+            self.record_running();
         }
     }
 
@@ -4429,6 +4453,10 @@ impl State {
                 (id, how, far)
             })
             .collect();
+        let going: Vec<String> = jobs.iter().filter(|j| j.1.is_ok()).map(|j| j.0.clone()).collect();
+        self.drop_resumes(&going);
+        self.later.retain(|l| !going.contains(&l.0));
+        self.promoting.retain(|id| !going.contains(id));
         let (tx, proxy, roots) = (self.lines.0.clone(), self.proxy.clone(), self.shell.roots.clone());
         std::thread::spawn(move || {
             let done: Vec<serde_json::Value> = jobs
@@ -5885,8 +5913,7 @@ impl ApplicationHandler<UserEvent> for App {
             if s.tracked {
                 match crash::begin() {
                     (crash::Last::Crash, chats) if !chats.is_empty() => {
-                        let n = chats.len();
-                        s.shell.resume_offer = Some(format!("Nova closed unexpectedly while {n} chat{} running", if n == 1 { " was" } else { "s were" }));
+                        s.shell.resume_offer = crash::offer(chats.len());
                         s.interrupted = chats;
                     }
                     (crash::Last::Update, chats) if !chats.is_empty() => s.resuming = Some((chats, Instant::now(), [0; 2])),
@@ -6152,6 +6179,10 @@ fn no_gpu(why: &str) -> ! {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some(platform::OPEN) {
+        std::process::exit(platform::open_here(std::env::args().skip(2)));
+    }
     crash::hook(Args::plain());
     if let Some(code) = remote::askpass_client() {
         std::process::exit(code);

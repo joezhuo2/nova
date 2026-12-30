@@ -159,6 +159,14 @@ pub fn begin() -> (Last, Vec<Chat>) {
     crate::config::dir().map_or((Last::Clean, Vec::new()), |d| begin_in(&d))
 }
 
+pub fn without(chats: &mut Vec<Chat>, ids: &[String]) {
+    chats.retain(|c| !ids.contains(&c.id));
+}
+
+pub fn offer(n: usize) -> Option<String> {
+    (n > 0).then(|| format!("Nova closed unexpectedly while {n} chat{} running", if n == 1 { " was" } else { "s were" }))
+}
+
 pub fn record(chats: &[Chat]) {
     if let Some(d) = crate::config::dir() {
         crate::config::save_whole(&d.join(STATE), &listed(chats));
@@ -184,6 +192,16 @@ mod tests {
 
     fn chat(id: &str) -> Chat {
         Chat { id: id.into(), session: format!("s-{id}"), model: "codex:gpt-6".into(), effort: Some("high".into()), mode: "auto".into(), folder: Path::new("work").join("nova"), title: "Fix \"the\" bar".into() }
+    }
+
+    #[test]
+    fn a_deleted_chat_leaves_the_resume_offer() {
+        let mut chats = vec![chat("a"), chat("b"), chat("c")];
+        without(&mut chats, &["b".into(), "x".into()]);
+        assert_eq!(chats, [chat("a"), chat("c")]);
+        assert_eq!(offer(chats.len()).as_deref(), Some("Nova closed unexpectedly while 2 chats were running"));
+        assert_eq!(offer(1).as_deref(), Some("Nova closed unexpectedly while 1 chat was running"));
+        assert_eq!(offer(0), None, "nothing is left to offer");
     }
 
     #[test]

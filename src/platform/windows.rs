@@ -14,7 +14,7 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW};
 use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
-use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
+use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CreateMutexW, GetCurrentProcess};
 use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Shell::{
@@ -69,7 +69,20 @@ pub fn browse(url: &str) {
     }
 }
 
+pub const OPEN: &str = "--shell-open";
+
+pub fn open_here(mut args: impl Iterator<Item = String>) -> i32 {
+    let file = args.next().unwrap_or_default();
+    i32::from(!shell_execute(&file, args.next().as_deref()))
+}
+
 fn shell_open(file: &str, args: Option<&str>) -> bool {
+    use std::os::windows::process::CommandExt;
+    let apart = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(OPEN).arg(file).args(args).creation_flags(CREATE_BREAKAWAY_FROM_JOB).status());
+    apart.map_or_else(|_| shell_execute(file, args), |s| s.success())
+}
+
+fn shell_execute(file: &str, args: Option<&str>) -> bool {
     let args = args.map(wide);
     unsafe { ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(file).as_ptr(), args.as_ref().map_or(null(), |a| a.as_ptr()), null(), 1) as isize > 32 }
 }
