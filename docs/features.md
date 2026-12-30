@@ -1160,7 +1160,8 @@ Proposed notes are decided in Orbit or Console's Notes tab.
   the next start. That starts each of them again and tells its agent to check
   what is done and carry on. After an update this happens without asking.
 - Once idle, send a message to resume one inside Nova. A message sent while it is
-  still busy is queued and sent once it is idle.
+  still busy is queued and sent once it is idle. A long chat is read in the
+  background first: your message waits in its queue and goes out when that is done.
 
 > [!NOTE]
 > Resuming forks the session. The original transcript is left untouched.
