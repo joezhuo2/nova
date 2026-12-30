@@ -9591,15 +9591,18 @@ impl Shell {
         let mut action = None;
         if let Some(q) = self.queued.get(here).cloned() {
             let said = crate::agents::relay::queued(&q, crate::agents::relay::shown, " ").lines().map(|l| l.strip_prefix('>').map_or(l, str::trim_start)).collect::<Vec<_>>().join(" ");
+            let reading = self.reading.contains(here);
+            let until = if reading { "Held until this long chat is read" } else { "Held until this turn ends" };
             let buttons = [("Edit", "Edit: put the held message back in the box; Enter holds it again"), ("Send now", "Send now: the agent reads it at its next step")];
+            let buttons = &buttons[..if reading { 1 } else { 2 }];
             let room = buttons.iter().map(|b| ui.measure(b.0, small, Font::Label) + ui.px(S16 + 2.0)).sum::<f32>();
-            let label = ui.fit(&format!("Held until this turn ends: {said}"), small, Font::Text, (row.w * 0.7 - room).max(ui.px(60.0)));
+            let label = ui.fit(&format!("{until}: {said}"), small, Font::Text, (row.w * 0.7 - room).max(ui.px(60.0)));
             let r = Rect { x: tx, w: ui.measure(&label, small, Font::Text) + ui.px(S24) + room, ..row };
             ui.fill(r, ui.px(ROUND), super::KEY);
             ui.text_in(&label, Rect { x: r.x + ui.px(S12), ..r }, small, DIM, Font::Text, None);
-            ui.describe("held", Role::Label, format!("Held until this turn ends: {said}"), r);
+            ui.describe("held", Role::Label, format!("{until}: {said}"), r);
             let mut bx = r.x + ui.px(S12) + ui.measure(&label, small, Font::Text) + ui.px(S8);
-            for (word, about) in buttons {
+            for &(word, about) in buttons {
                 let b = Rect { x: bx, w: ui.measure(word, small, Font::Label) + ui.px(16.0), ..row };
                 bx += b.w + ui.px(2.0);
                 if word == "Send now" {
@@ -11728,6 +11731,7 @@ mod tests {
         assert!(frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)], &store, true).is_none());
         assert_eq!(shell.queued.get("a").map(String::as_str), Some("later"));
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        assert!(ui.access.iter().any(|a| a.key == "held" && a.label == "Held until this turn ends: later") && ui.access.iter().any(|a| a.key == "held:Send now"));
         let edit = ui.access.iter().find(|a| a.key == "held:Edit").map(|a| a.rect).expect("the held message shows above the box");
         (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(edit.x + edit.w * 0.5, edit.y + edit.h * 0.5)), true);
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
@@ -13670,6 +13674,11 @@ mod tests {
         shell.reading.insert("a".into());
         shell.hold("a", "third", false);
         assert!(shell.next_queued(&store).is_none() && shell.has_queued("a"));
+        shell.open_aimed(&mut ui, "a".into());
+        frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+        let has = |key: &str| ui.access.iter().any(|a| a.key == key);
+        assert!(ui.access.iter().any(|a| a.key == "held" && a.label.starts_with("Held until this long chat is read: ")));
+        assert!(has("held:Edit") && !has("held:Send now"), "nothing can be sent before the chat is read");
         shell.reading.clear();
         let mut sent = Vec::new();
         while let Some(Action::Send(_, text)) = shell.next_queued(&store) {
