@@ -1738,17 +1738,23 @@ never read.
 **Settings > Behaviour > Learn from mistakes** (off by default) lets agents get
 better at your projects the more they work on them.
 
-- **What Nova notices**: you correct an agent, go back to an earlier message or
-  undo its changes; a command that fails again and again, or fails and then
-  works; checks, a checker or CI that find faults; a commit that is reverted. A
-  denied request or a stopped turn counts only together with something else.
-  Corrections are recognized in English only.
+- **What Nova notices**: every follow-up you type of four words or more, with the
+  end of what the agent had said before it; going back to an earlier message or
+  undoing changes; a command that fails and then works another way, also when a
+  pipe hid the failure; checks, a checker or CI that find faults; a commit that
+  is reverted. A denied request or a stopped turn counts only together with
+  something else.
 - **What it learns**: when the turn ends, Claude Haiku reads only those moments
-  and writes at most two short lessons, or none. This uses a little of your
-  Claude plan, at most 40 calls a day, also for chats on other providers.
+  and writes at most two short lessons, or none. Most follow-ups hold none. This
+  uses a little of your Claude plan, at most 40 calls a day and 30 of them for
+  plain follow-ups, also for chats on other providers.
+- **What it is worth**: in tests on a project it was never tuned on, agents
+  repeated 14% of the mistakes they had been corrected on, against 87% without
+  it. [How that was measured](specializations/lessons.md).
 - **You decide**: lessons wait in the **Lessons** tab of the **Code** card, also
-  after a restart. **Accept**, **Edit** or **Skip** each one. What you ask for
-  outright, such as "never run cargo fmt here", is proposed at once. A lesson
+  after a restart. **Accept**, **Edit** or **Skip** each one. What you said
+  yourself, such as "never run cargo fmt here" or "customers get dates written
+  out", is proposed at once. A lesson
   Nova works out by itself is proposed after it shows up in a second chat. A
   skipped lesson is not proposed again.
 - **Accept lessons without asking**, in the same settings and off by default,
