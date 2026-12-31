@@ -3,7 +3,8 @@
 ## [Unreleased]
 
 - Fixed: Nova could stand still for many seconds after it started when Claude keeps the same chats in two project folders, for example after you renamed or linked one. It read those chats a second time from their start, which could also show their messages twice. With 222 such chats the window stood still for 5.5 seconds and now for 0.04. An idle window with such chats also uses less than half the processor time.
-- Looking for an old chat's file no longer holds up the window.
+- A chat that runs outside Nova goes on in the list when its project folder is renamed, moved or linked while Nova is open. Before, its new messages could be missing.
+- Looking for the file of an old or a new chat, and handing off a long chat that Nova has not read yet, no longer hold up the window.
 - When the window stands still for 0.4 seconds or longer, Nova's log says for how long and in which step. It holds nothing from your chats.
 
 ## [0.8.5] - 2026-12-29
