@@ -143,8 +143,18 @@ fn scan(home: &Path, seen: &mut Folders, turn: Option<usize>) -> Option<Recent> 
         return None;
     }
     let mut recent: Recent = seen.values().flat_map(|f| &f.1).filter(|f| age(&f.1) < fade_time()).cloned().collect();
-    recent.sort_by(|a, b| b.1.cmp(&a.1));
+    recent.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut ids = HashSet::new();
+    recent.retain(|f| ids.insert(f.0.file_name().map(std::ffi::OsStr::to_owned)));
     Some(recent)
+}
+
+fn own(path: &Path, id: &str) -> bool {
+    path.file_stem().is_some_and(|s| s == id)
+}
+
+fn find(home: &Path, id: &str) -> Option<PathBuf> {
+    fs::read_dir(home.join("projects")).ok()?.flatten().map(|dir| dir.path().join(format!("{id}.jsonl"))).find(|p| p.exists())
 }
 
 /// Rebuilds one session and its subagents from their transcripts, away from the live store.
@@ -200,7 +210,8 @@ impl Watcher {
                     Err(RecvTimeoutError::Disconnected) => break,
                 };
                 read = true;
-                let found = if whole { load(&path, true) } else { kept.load(&path) };
+                let placed = if path.parent() == Some(&root) { path.file_stem().and_then(|s| find(&root, s.to_str()?)) } else { Some(path.clone()) };
+                let found = placed.and_then(|p| if whole { load(&p, true) } else { kept.load(&p) });
                 if done.send((path, found)).is_err() {
                     break;
                 }
@@ -376,9 +387,13 @@ impl Watcher {
             return;
         }
         self.wanted.insert(id.into());
-        // shortcut: finds the transcript with one walk of the project folders on the UI thread, once per click; move it to the loader thread if that walk gets slow
-        let Some(path) = self.transcript(id) else { return };
-        self.fetch(store, path);
+        let path = match &self.loader {
+            Some(_) => Some(self.known(id).unwrap_or_else(|| self.home.join(format!("{id}.jsonl")))),
+            None => self.transcript(id),
+        };
+        if let Some(path) = path {
+            self.fetch(store, path);
+        }
     }
 
     pub fn want_at(&mut self, store: &mut Store, id: &str, path: &Path) {
@@ -448,6 +463,7 @@ impl Watcher {
         }
         let (now, started) = (SystemTime::now(), Instant::now());
         let known: HashMap<&str, &Agent> = store.agents.iter().map(|a| (a.id.as_str(), a)).collect();
+        let followed: HashMap<&str, &PathBuf> = self.tails.iter().filter(|(path, t)| own(path, &t.0)).map(|(path, t)| (t.0.as_str(), path)).collect();
         // subagents take room in the scene too, so every agent counts
         let mut have = store.agents.len() + self.loading.len();
         let (mut grown, mut unseen) = (Vec::new(), Vec::new());
@@ -459,6 +475,7 @@ impl Watcher {
             }
             match known.get(id) {
                 Some(a) if a.source == Source::Spawned => {}
+                Some(_) if followed.get(id).is_some_and(|f| *f != path) => {}
                 Some(a) if a.ended.is_some() && self.tails.get(path).is_some_and(|t| *len <= t.1) => {}
                 Some(_) => grown.push(i),
                 None if self.quiet.get(path).is_some_and(|seen| len <= seen) => {}
@@ -470,7 +487,7 @@ impl Watcher {
                 }
             }
         }
-        drop(known);
+        drop((known, followed));
         self.unsettled = !(grown.is_empty() && unseen.is_empty() && self.loading.is_empty());
         for i in unseen {
             let path = self.recent[i].0.clone();
@@ -511,20 +528,19 @@ impl Watcher {
         }
     }
 
+    fn known(&self, id: &str) -> Option<PathBuf> {
+        let tailed = self.tails.iter().find(|(path, tail)| tail.0 == id && own(path, id)).map(|t| t.0);
+        tailed.or_else(|| self.recent.iter().map(|r| &r.0).find(|p| own(p, id))).cloned()
+    }
+
     fn transcript(&mut self, id: &str) -> Option<PathBuf> {
-        if let Some((path, _)) = self.tails.iter().find(|(path, tail)| tail.0 == id && path.file_stem().is_some_and(|s| s == id)) {
-            return Some(path.clone());
-        }
-        let scanned = self.recent.iter().map(|r| &r.0).find(|p| p.file_stem().is_some_and(|s| s == id)).cloned();
+        let scanned = self.known(id);
         if scanned.is_none() && !self.missing.insert(id.into()) {
             return None;
         }
-        let path = scanned.or_else(|| {
-            let projects = fs::read_dir(self.home.join("projects")).ok()?.flatten();
-            projects.map(|dir| dir.path().join(format!("{id}.jsonl"))).find(|p| p.exists())
-        })?;
+        let path = scanned.or_else(|| find(&self.home, id))?;
         self.missing.remove(id);
-        self.tails.insert(path.clone(), (id.into(), 0));
+        self.tails.entry(path.clone()).or_insert((id.into(), 0));
         Some(path)
     }
 
@@ -736,6 +752,55 @@ mod tests {
         done.send((path.clone(), load(&path, true))).unwrap();
         watcher.poll(&mut store);
         assert!(!watcher.reading(SESSION) && !store.get(SESSION).unwrap().lean);
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_chat_found_in_two_project_folders_is_read_once() {
+        let home = std::env::temp_dir().join(format!("nova-watch-twice-{}", std::process::id()));
+        let text = include_str!("fixtures/transcript.jsonl");
+        let write = |folder: &str, secs: u64| {
+            let file = home.join("projects").join(folder).join(format!("{SESSION}.jsonl"));
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, text).unwrap();
+            fs::File::options().write(true).open(&file).unwrap().set_modified(SystemTime::now() - Duration::from_secs(secs)).unwrap();
+            file
+        };
+        let old = write("old-name", 9);
+        let (mut store, mut watcher) = (Store::default(), Watcher::new(home.clone()));
+        watcher.poll(&mut store);
+        let said = store.get(SESSION).unwrap().messages.len();
+        let new = write("new-name", 5);
+        assert_eq!(scan(&home, &mut Folders::new(), None).unwrap().iter().map(|r| &r.0).collect::<Vec<_>>(), [&new], "the copy written last is listed");
+        for _ in 0..3 {
+            watcher.poll(&mut store);
+        }
+        assert!(watcher.tails.contains_key(&old) && !watcher.tails.contains_key(&new), "the other copy is not read from its start");
+        assert!(said > 0 && store.get(SESSION).unwrap().messages.len() == said && !watcher.unsettled);
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_chat_that_was_not_listed_yet_is_looked_for_by_the_loader() {
+        let home = std::env::temp_dir().join(format!("nova-watch-find-{}", std::process::id()));
+        let project = home.join("projects").join("work");
+        fs::create_dir_all(&project).unwrap();
+        let file = project.join(format!("{SESSION}.jsonl"));
+        fs::write(&file, include_str!("fixtures/transcript.jsonl")).unwrap();
+        let (mut store, mut watcher) = (Store::default(), Watcher::background(home.clone()));
+        let ids = [SESSION, "gone"];
+        ids.iter().for_each(|id| watcher.want(&mut store, id));
+        assert!(ids.iter().all(|id| watcher.reading(id)) && watcher.tails.is_empty() && watcher.missing.is_empty(), "nothing is looked for on the caller's thread");
+        for _ in 0..200 {
+            watcher.poll(&mut store);
+            if !ids.iter().any(|id| watcher.reading(id)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(store.get(SESSION).is_some_and(|a| !a.messages.is_empty()) && store.get("gone").is_none());
+        watcher.want(&mut store, "gone");
+        assert!(!watcher.reading("gone"), "a chat that is nowhere is looked for once");
         fs::remove_dir_all(&home).unwrap();
     }
 
