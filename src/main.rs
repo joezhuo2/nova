@@ -1510,7 +1510,9 @@ impl State {
         if self.rooted.is_none_or(|t| t.elapsed() >= ROOTS_EVERY) {
             let first = self.rooted.is_none();
             self.rooted = Some(Instant::now());
+            let looking = stall::step("account folders");
             let roots = accounts::config_roots();
+            drop(looking);
             if first && !self.demo {
                 agents::search::warm(roots.clone());
             }
@@ -1581,7 +1583,9 @@ impl State {
         }
         self.note_running();
         self.store.lead_runs();
+        let drawn = stall::step("the scene");
         self.scene.sync(&self.store);
+        drop(drawn);
         if let Some((chat, since, note)) = self.toast_open.take() {
             self.open_chat(chat, since, note);
         }
