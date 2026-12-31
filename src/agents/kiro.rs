@@ -186,6 +186,7 @@ impl Workers {
     }
 
     pub fn poll(&mut self, store: &mut Store, kiro_on: bool) {
+        let _step = crate::stall::step("Kiro chats");
         self.find();
         let ids: Vec<String> = self.live.keys().cloned().collect();
         for id in ids {

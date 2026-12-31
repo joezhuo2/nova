@@ -13,6 +13,7 @@ use super::{FastMap as HashMap, FastSet as HashSet};
 use std::ffi::OsStr;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -87,6 +88,7 @@ pub struct Sessions {
     pub menu: Option<(String, Rect)>,
     olds: Arc<Vec<Old>>,
     nest: (u64, Arc<Nest>),
+    births: Vec<(PathBuf, SystemTime, SystemTime, Receiver<Option<SystemTime>>)>,
     scan: Option<import::Growing>,
     scanned: Option<f32>,
     loaded: bool,
@@ -489,6 +491,7 @@ impl Sessions {
             dropped: None,
             olds: Arc::default(),
             nest: Default::default(),
+            births: Vec::new(),
             scan: None,
             scanned: None,
             loaded: false,
@@ -767,10 +770,14 @@ impl Sessions {
         let live = |a: &&Agent| a.source == Source::External && a.ended.is_none() && !a.scripted && a.made_by.is_none() && crate::agents::acp::provider(&a.model).is_none();
         for a in store.agents.iter().filter(live).filter(|a| nest.away.contains(&a.id) && !self.nest.1.away.contains(&a.id) && !nest.under.contains_key(&a.id)) {
             let Some(at) = config.archived_folders.iter().filter(|f| a.home.starts_with(&f.0)).map(|f| UNIX_EPOCH + Duration::from_secs(f.1)).max() else { continue };
-            let born = roots.iter().find_map(|r| crate::agents::export::find_in(r, &a.id)).and_then(|p| p.metadata().ok()?.created().ok());
-            if born.unwrap_or(a.started) > at + Duration::from_secs(1) && config.bring_back(&a.home) {
-                config.save();
+            let (tx, rx) = channel();
+            let (search, id) = (roots.to_vec(), a.id.clone());
+            let look = move || _ = tx.send(search.iter().find_map(|r| crate::agents::export::find_in(r, &id)).and_then(|p| p.metadata().ok()?.created().ok()));
+            match roots.is_empty() {
+                true => look(),
+                false => _ = std::thread::spawn(look),
             }
+            self.births.push((a.home.clone(), at, a.started, rx));
         }
         self.nest = (sign, Arc::new(nest));
         if before != (made.clone(), used.clone()) && !crate::config::DEMO.load(std::sync::atomic::Ordering::Relaxed) {
@@ -832,6 +839,16 @@ impl Sessions {
             self.settle(store, config, roots);
             self.settled = (glance(store, &self.olds, config), ui.time);
         }
+        self.births.retain(|(home, at, started, found)| {
+            let born = match found.try_recv() {
+                Err(TryRecvError::Empty) => return true,
+                born => born.ok().flatten(),
+            };
+            if born.unwrap_or(*started) > *at + Duration::from_secs(1) && config.bring_back(home) {
+                config.save();
+            }
+            false
+        });
         if e <= 0.0 {
             self.searching = false;
             return None;
