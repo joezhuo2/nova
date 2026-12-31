@@ -6,7 +6,7 @@ use crate::rules::{Rule, Verdict};
 
 pub(super) const LESSONS: &str = "\u{E7BE}";
 pub(super) const NAME: &str = "Learn from mistakes";
-pub(super) const TIP: &str = "Nova notices when you correct an agent, undo or deny something, and when a command, a check or CI fails and gets fixed. Claude Haiku reads only those moments and proposes a lesson; the ones you accept are told to later chats, on every provider. Uses a little of your Claude plan";
+pub(super) const TIP: &str = "Claude Haiku reads your follow-up messages, what you undo or deny, and commands, checks or CI that fail and get fixed, and proposes a lesson when one holds for later chats; the ones you accept are told to later chats, on every provider. Uses a little of your Claude plan";
 pub(super) const AUTO: &str = "Accept lessons without asking";
 pub(super) const AUTO_TIP: &str = "While Learn from mistakes is on, new lessons are used at once, also as a permission rule, a line in NOVA.md or a skill, and a notice says so. Lessons that already wait stay for you. Remove one in More > Code > Lessons";
 const EMPTY: &str = "Nothing learned yet. After you correct an agent, or it fixes something that kept failing, a lesson can wait here for you to accept";

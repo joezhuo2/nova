@@ -161,7 +161,11 @@ fn change<T>(path: &Path, edit: impl FnOnce(&str) -> Result<(String, T), String>
     let (new, out) = edit(&old)?;
     if new != old {
         let part = path.with_extension("part");
-        fs::File::create(&part).and_then(|mut f| f.write_all(new.as_bytes()).and_then(|()| f.sync_all())).and_then(|()| patient(|| fs::rename(&part, path))).map_err(said)?;
+        match fs::remove_file(&part) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(said(e)),
+            _ => {}
+        }
+        fs::OpenOptions::new().write(true).create_new(true).open(&part).and_then(|mut f| f.write_all(new.as_bytes()).and_then(|()| f.sync_all())).and_then(|()| patient(|| fs::rename(&part, path))).map_err(said)?;
     }
     Ok(out)
 }
@@ -1213,6 +1217,26 @@ mod tests {
         assert_eq!((typed.at, typed.model.as_str(), typed.text.as_str()), (None, HUMAN, "Ship it on Friday: QA signed off"), "a line without a stamp is the user's");
         assert_eq!(line(&typed), "- Ship it on Friday: QA signed off");
         assert!(parse("# Decisions").is_none() && parse("- ").is_none());
+    }
+
+    #[test]
+    fn a_write_replaces_a_leftover_part_and_never_follows_a_link() {
+        let dir = temp("part");
+        fs::create_dir_all(&dir).unwrap();
+        let part = file(&dir, "facts").with_extension("part");
+        fs::write(&part, "half a write").unwrap();
+        add(&dir, "facts", "one", "high", "m", 1).unwrap();
+        #[cfg(unix)]
+        {
+            let (own, link) = (dir.join("own.txt"), std::os::unix::fs::symlink::<PathBuf, &Path>);
+            fs::write(&own, "mine").unwrap();
+            link(own.clone(), &part).unwrap();
+            add(&dir, "facts", "two", "high", "m", 2).unwrap();
+            assert_eq!(fs::read_to_string(&own).unwrap(), "mine");
+            assert!(!fs::symlink_metadata(file(&dir, "facts")).unwrap().is_symlink());
+        }
+        assert!(entries(&dir, "facts")[0].text == "one" && !part.exists());
+        _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

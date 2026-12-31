@@ -225,6 +225,11 @@ pub fn locate(src: &str, folder: &std::path::Path) -> String {
     folder.join(path).to_string_lossy().into()
 }
 
+pub fn far(path: &str, folder: &std::path::Path) -> bool {
+    let share = |p: &str| cfg!(windows) && matches!(p.as_bytes(), [b'/' | b'\\', b'/' | b'\\' | b'?', ..]);
+    share(path) && !(share(&folder.to_string_lossy()) && std::path::Path::new(path).starts_with(folder))
+}
+
 const VIDEO_EXTS: [&str; 6] = ["mp4", "webm", "mov", "mkv", "avi", "m4v"];
 
 pub fn video(src: &str) -> bool {
@@ -266,6 +271,15 @@ fn fetch(target: &str) -> Option<Vec<u8>> {
 }
 
 impl Ui {
+    fn far(&self, target: &str) -> bool {
+        far(target, self.folder.as_deref().unwrap_or(std::path::Path::new("")))
+    }
+
+    pub fn named(&mut self, src: &str) -> (String, Look) {
+        let target = locate(src, self.folder.as_deref().unwrap_or(std::path::Path::new("")));
+        if self.far(&target) { (target, Look::Failed) } else { self.picture(src) }
+    }
+
     /// The image a message names, read or downloaded and decoded off the UI thread, with where it lives.
     pub fn picture(&mut self, src: &str) -> (String, Look) {
         let target = locate(src, self.folder.as_deref().unwrap_or(std::path::Path::new("")));
@@ -303,7 +317,7 @@ impl Ui {
         let mut hasher = super::hasher();
         ("poster", &target).hash(&mut hasher);
         let key = hasher.finish();
-        if web(&target) {
+        if web(&target) || self.far(&target) {
             return (target, Look::Failed);
         }
         let job = || -> Job {
@@ -481,6 +495,18 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn another_computers_share_is_far_unless_the_folder_is_on_it() {
+        let path = std::path::Path::new;
+        for share in [r"\\host\share\a.png", "//host/share/a.png", r"\\?\UNC\host\share\a.png"] {
+            assert_eq!(far(share, path("")), cfg!(windows), "{share}");
+            assert_eq!(far(&locate(share, path(r"C:\app")), path(r"C:\app")), cfg!(windows), "{share}");
+            assert_eq!(far(share, path(r"\\other\share")), cfg!(windows), "{share}");
+        }
+        assert_eq!(far(r"\??\UNC\host\share\a.png", path("")), cfg!(windows));
+        assert!(!far(r"\\host\share\app\a.png", path(r"\\host\share\app")) && !far("C:/app/a.png", path("")) && !far("/srv/a.png", path("")));
     }
 
     #[test]

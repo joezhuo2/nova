@@ -1,11 +1,30 @@
 # Changelog
 
-## [Unreleased]
+## [0.8.7] - 2026-12-31
 
 - Fixed: Nova could stand still for many seconds after it started when Claude keeps the same chats in two project folders, for example after you renamed or linked one. It read those chats a second time from their start, which could also show their messages twice. With 222 such chats the window stood still for 5.5 seconds and now for 0.04. An idle window with such chats also uses less than half the processor time.
 - A chat that runs outside Nova goes on in the list when its project folder is renamed, moved or linked while Nova is open. Before, its new messages could be missing.
 - Looking for the file of an old or a new chat, and handing off a long chat that Nova has not read yet, no longer hold up the window.
 - When the window stands still for 0.4 seconds or longer, Nova's log says for how long and in which step. It holds nothing from your chats.
+
+## [0.8.6] - 2026-12-31
+
+**Specializations**
+
+- **All seven specialization texts are rewritten and measured** against the same agent without one. On projects they were never tuned on, with Sonnet 5.6, Bug hunt found 78 real bugs instead of 8.5, Review 87 real problems instead of 13 and Security review 34 instead of 9. On open source apps picked afterwards the three found 3 to 5 times as much.
+- Ideas only missed none of 24 points that matter, instead of 10. Ship failed none of 30 release checks after "wrap it up", instead of 20, on a project an earlier text had failed on. UI review left 2.5 faults in a new app instead of 7. Performance made programs 1.5 to 2 times faster than the plain agent did.
+- They cost more: 2 to 6 times the plain agent. On Opus 5.6 UI review and Ideas only gain less, and some projects show no gain. [Every result, also those without a gain](docs/specializations/README.md).
+
+**Learn from mistakes**
+
+- **Nova now learns from what you say in passing.** Before, it noticed only orders such as "never do that". Now Claude Haiku reads each follow-up of four words or more, with the end of what the agent had said before it, so "customers get dates written out" becomes a lesson too. In tests on a project it was never tuned on, agents repeated 14% of the mistakes they had been corrected on, against 87% before. [Results](docs/specializations/lessons.md).
+- This sends more of your messages to Claude Haiku than before, still only while **Learn from mistakes** is on (off by default) and at most 40 times a day.
+- A command that fails and then works another way counts, also when a pipe hid the failure. One that an edit fixed does not.
+
+**Fixed**
+
+- Switching a kind of notification off also takes back the ones already sent. Windows shows a burst one after another, so chats that a script started kept popping up after **Notifications from agents you did not start** was off.
+- Security: pictures and previews no longer open files on another computer's network share by themselves, and shared memory never writes through a link.
 
 ## [0.8.5] - 2026-12-29
 
