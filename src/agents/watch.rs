@@ -8,7 +8,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel}
 use std::time::{Duration, Instant, SystemTime};
 
 type Recent = Vec<(PathBuf, SystemTime, u64)>;
-type Scan = (Option<Recent>, Vec<Value>);
+type Moves = HashMap<PathBuf, PathBuf>;
+type Scan = (Option<Recent>, Vec<Value>, Moves);
 type Folders = HashMap<PathBuf, (Option<SystemTime>, Recent)>;
 type Tails = HashMap<PathBuf, (String, u64)>;
 pub(super) type Loaded = (Vec<Agent>, Tails);
@@ -28,6 +29,8 @@ pub struct Watcher {
     tails: Tails,
     live: Vec<String>,
     scans: Option<Receiver<Scan>>,
+    apart: Moves,
+    compare: Option<Sender<Moves>>,
     running: Vec<Value>,
     turn: usize,
     recent: Recent,
@@ -117,6 +120,12 @@ fn transcripts(dir: &Path) -> Recent {
     found.collect()
 }
 
+/// Which followed files are gone, or with `same` also one file with the listed one they are paired with.
+fn moved(apart: &Moves, same: bool) -> Moves {
+    let one = |from: &Path, to: &Path| fs::canonicalize(from).ok().is_some_and(|real| fs::canonicalize(to).is_ok_and(|other| other == real));
+    apart.iter().filter(|(from, to)| matches!(from.try_exists(), Ok(false)) || (same && one(from, to))).map(|(from, to)| (from.clone(), to.clone())).collect()
+}
+
 fn scan(home: &Path, seen: &mut Folders, turn: Option<usize>) -> Option<Recent> {
     let now = SystemTime::now();
     let age = |t: &SystemTime| now.duration_since(*t).unwrap_or_default();
@@ -172,18 +181,23 @@ pub(super) fn load(path: &Path, whole: bool) -> Option<Loaded> {
 
 impl Watcher {
     pub fn new(home: PathBuf) -> Self {
-        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, running: Vec::new(), turn: 0, recent: Vec::new(), unsettled: false, skip: Vec::new(), limit: 0, scanned: 0, waiting: 0, loader: None, loading: HashSet::new(), wanted: HashSet::new(), quiet: HashMap::new(), missing: HashSet::new(), used: Vec::new(), afar: HashMap::new(), pictures: true }
+        Watcher { home, tails: HashMap::new(), live: Vec::new(), scans: None, apart: Moves::new(), compare: None, running: Vec::new(), turn: 0, recent: Vec::new(), unsettled: false, skip: Vec::new(), limit: 0, scanned: 0, waiting: 0, loader: None, loading: HashSet::new(), wanted: HashSet::new(), quiet: HashMap::new(), missing: HashSet::new(), used: Vec::new(), afar: HashMap::new(), pictures: true }
     }
 
     /// Walks the project folders and reads old transcripts on threads of its own: a walk of hundreds of folders costs
     /// about 0.1 s and one long transcript more than that, too long for a frame.
     pub fn background(home: PathBuf) -> Self {
         let (tx, rx) = sync_channel(1);
+        let (compare, pairs) = channel::<Moves>();
         let dir = home.clone();
         std::thread::spawn(move || {
-            let mut seen = Folders::new();
-            for n in 0.. {
-                if tx.send((scan(&dir, &mut seen, Some(n)), running(&dir))).is_err() {
+            let (mut seen, mut apart) = (Folders::new(), Moves::new());
+            for n in 0usize.. {
+                let list = scan(&dir, &mut seen, Some(n));
+                let asked = pairs.try_iter().last().map(|new| apart = new).is_some();
+                let same = asked || n.is_multiple_of(FULL_SCAN);
+                let moves = if same || n.is_multiple_of(QUIET_SCAN) { moved(&apart, same) } else { Moves::new() };
+                if tx.send((list, running(&dir), moves)).is_err() {
                     break;
                 }
                 std::thread::sleep(Duration::from_secs(1));
@@ -217,19 +231,20 @@ impl Watcher {
                 }
             }
         });
-        Watcher { scans: Some(rx), loader: Some((want, loaded)), ..Watcher::new(home) }
+        Watcher { scans: Some(rx), compare: Some(compare), loader: Some((want, loaded)), ..Watcher::new(home) }
     }
 
     pub fn poll(&mut self, store: &mut Store) {
         let _step = crate::stall::step("chat files");
         let mut live = Vec::new();
         let news = match &self.scans {
-            Some(scans) => scans.try_iter().reduce(|old, new| (new.0.or(old.0), new.1)),
-            None => Some((scan(&self.home, &mut Folders::new(), None), running(&self.home))),
+            Some(scans) => scans.try_iter().reduce(|old, new| (new.0.or(old.0), new.1, old.2.into_iter().chain(new.2).collect())),
+            None => Some((scan(&self.home, &mut Folders::new(), None), running(&self.home), Moves::new())),
         };
         let mut scanned = news.is_some() && (self.unsettled || self.limit != self.scanned);
-        if let Some((recent, running)) = news {
+        if let Some((recent, running, moves)) = news {
             self.running = running;
+            scanned |= self.rename(&moves);
             if let Some(recent) = recent {
                 (self.recent, scanned) = (recent, true);
             }
@@ -322,26 +337,36 @@ impl Watcher {
         any
     }
 
-    /// Goes on reading a followed chat under its listed name once its old file is gone, or when both names are the same file.
+    /// Pairs each followed chat with the other file it is listed under. Comparing hundreds of files takes too long for a
+    /// frame, so the thread that walks the folders does it.
     fn follow(&mut self) {
         let at: HashMap<&str, &PathBuf> = self.tails.iter().filter(|(path, t)| own(path, &t.0)).map(|(path, t)| (t.0.as_str(), path)).collect();
-        let mut moves = HashMap::new();
-        for (to, ..) in &self.recent {
-            let Some(from) = to.file_stem().and_then(|s| at.get(s.to_str()?)).filter(|from| **from != to) else { continue };
-            let same = || fs::canonicalize(from).ok().is_some_and(|real| fs::canonicalize(to).is_ok_and(|other| other == real));
-            if matches!(from.try_exists(), Ok(false)) || same() {
-                moves.insert(from.with_extension(""), to.with_extension(""));
-                moves.insert((*from).clone(), to.clone());
+        let listed = |to: &PathBuf| Some(((*at.get(to.file_stem()?.to_str()?)?).clone(), to.clone()));
+        let apart: Moves = self.recent.iter().filter_map(|(to, ..)| listed(to)).filter(|(from, to)| from != to).collect();
+        match &self.compare {
+            None => {
+                self.rename(&moved(&apart, true));
             }
+            Some(compare) if apart != self.apart => {
+                let _ = compare.send(apart.clone());
+                self.apart = apart;
+            }
+            Some(_) => {}
         }
+    }
+
+    /// Goes on reading moved chats, with their subagents, under their new names.
+    fn rename(&mut self, moves: &Moves) -> bool {
         if moves.is_empty() {
-            return;
+            return false;
         }
+        let moves: Moves = moves.iter().flat_map(|(from, to)| [(from.clone(), to.clone()), (from.with_extension(""), to.with_extension(""))]).collect();
         for (path, tail) in std::mem::take(&mut self.tails) {
             let to = path.ancestors().find_map(|a| Some((moves.get(a)?, path.strip_prefix(a).ok()?)));
             let to = to.map(|(to, rest)| if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) });
             self.tails.insert(to.unwrap_or(path), tail);
         }
+        true
     }
 
     fn rest(&self, store: &mut Store) {
@@ -917,6 +942,85 @@ mod tests {
     }
 
     #[test]
+    fn a_followed_chat_is_compared_with_its_listed_copy_off_the_callers_thread() {
+        let (home, project, _) = half_a_chat("compare");
+        let ((compare, compared), (scans, news)) = (channel(), sync_channel(4));
+        let (mut store, mut watcher) = (Store::default(), Watcher { compare: Some(compare), scans: Some(news), ..Watcher::new(home.clone()) });
+        let list = || scan(&home, &mut Folders::new(), None);
+        scans.send((list(), Vec::new(), Moves::new())).unwrap();
+        watcher.poll(&mut store);
+        assert!(compared.try_iter().next().is_none(), "a chat with one file is not compared");
+        let before = all_said(&store);
+        fs::rename(&project, home.join("projects").join("a-new")).unwrap();
+        for _ in 0..3 {
+            scans.send((list(), Vec::new(), Moves::new())).unwrap();
+            watcher.poll(&mut store);
+        }
+        let asked: Vec<Moves> = compared.try_iter().collect();
+        assert_eq!(asked.len(), 1, "the same pair is asked about once, however often a scan brings news");
+        assert!(watcher.tails.keys().all(|p| p.starts_with(&project)), "the caller's thread did not look itself");
+        scans.send((None, Vec::new(), moved(&asked[0], false))).unwrap();
+        watcher.poll(&mut store);
+        assert!(!watcher.tails.is_empty() && watcher.tails.keys().all(|p| p.starts_with(home.join("projects").join("a-new"))));
+        assert_eq!(all_said(&store), before, "nothing is read twice");
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn the_folder_walk_finds_that_a_followed_chat_was_renamed() {
+        let (home, project, rest) = half_a_chat("walk");
+        let new = home.join("projects").join("a-new");
+        let (mut store, mut watcher) = (Store::default(), Watcher::background(home.clone()));
+        let mut until = |done: &dyn Fn(&Watcher) -> bool| {
+            for _ in 0..300 {
+                watcher.poll(&mut store);
+                if done(&watcher) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            false
+        };
+        assert!(until(&|w| w.tails.keys().any(|p| p.starts_with(&project))));
+        fs::rename(&project, &new).unwrap();
+        std::io::Write::write_all(&mut fs::File::options().append(true).open(new.join(format!("{SESSION}.jsonl"))).unwrap(), rest.as_bytes()).unwrap();
+        assert!(until(&|w| w.tails.keys().all(|p| p.starts_with(&new))));
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    #[ignore = "measures"]
+    fn time_polls_beside_newer_copies_of_the_followed_chats() {
+        let home = std::env::temp_dir().join(format!("nova-watch-cost-{}", std::process::id()));
+        let text = include_str!("fixtures/transcript.jsonl");
+        let write = |folder: &str, id: &str| {
+            let dir = home.join("projects").join(folder);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("{id}.jsonl")), text.replace(SESSION, id)).unwrap();
+        };
+        let ids: Vec<String> = (0..222).map(|n| format!("chat-{n}")).collect();
+        ids.iter().for_each(|id| write("a-first", id));
+        write("other", "writer");
+        let (mut store, mut watcher) = (Store::default(), Watcher::background(home.clone()));
+        let mut run = |name: &str, secs: u64| {
+            let (until, mut took) = (Instant::now() + Duration::from_secs(secs), Vec::new());
+            while Instant::now() < until {
+                write("other", "writer");
+                let at = Instant::now();
+                watcher.poll(&mut store);
+                took.push(at.elapsed().as_secs_f64() * 1000.0);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            took.sort_by(f64::total_cmp);
+            println!("{name}: longest polls {:.1?} ms, over 20 ms {}, sum {:.0} ms in {secs} s, {} agents", &took[took.len() - 3..], took.iter().filter(|t| **t > 20.0).count(), took.iter().sum::<f64>(), store.agents.len());
+        };
+        run("one folder", 10);
+        ids.iter().for_each(|id| write("b-copy", id));
+        run("newer copies", 40);
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
     fn a_running_chat_is_looked_for_by_the_loader_and_never_seems_to_end() {
         let (home, project, _) = half_a_chat("running");
         fs::create_dir_all(home.join("sessions")).unwrap();
@@ -926,7 +1030,7 @@ mod tests {
         let ((want, wanted), (done, loaded), (scans, news)) = (channel(), channel(), sync_channel(4));
         let (mut store, mut watcher) = (Store::default(), Watcher { loader: Some((want, loaded)), scans: Some(news), ..Watcher::new(home.clone()) });
         watcher.want(&mut store, SESSION);
-        scans.send((None, running(&home))).unwrap();
+        scans.send((None, running(&home), Moves::new())).unwrap();
         (0..3).for_each(|_| watcher.poll(&mut store));
         let asked: Vec<PathBuf> = wanted.try_iter().map(|w| w.0).collect();
         assert_eq!(asked, [SESSION, "new"].map(|id| watcher.somewhere(id)), "each is looked for once, off the caller's thread");
