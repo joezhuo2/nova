@@ -302,10 +302,79 @@ jobs:
         env:
           CARGO_INCREMENTAL: 1
 
-  release:
-    # a failed macOS or Linux job leaves its archive out but does not hold back the Windows release
+  sign:
+    name: sign (windows-x64)
     if: "!cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.plan.outputs.unreleased == 'true'"
     needs: [plan, test, package]
+    runs-on: windows-latest
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            assets
+            installer
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          name: nova-windows-x64-${{ needs.plan.outputs.tree }}
+          run-id: ${{ needs.plan.outputs.built || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - uses: Azure/artifact-signing-action@v2
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: CrystalFlux
+          certificate-profile-name: CrystalFlux
+          files: ${{ github.workspace }}\dist\nova-${{ env.VERSION }}-windows-x64.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Build the installer again around the signed nova.exe
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$($env:VERSION)" "/DExe=$PWD\dist\nova-$($env:VERSION)-windows-x64.exe" installer\nova.iss
+      - uses: Azure/artifact-signing-action@v2
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: CrystalFlux
+          certificate-profile-name: CrystalFlux
+          files: ${{ github.workspace }}\dist\nova-${{ env.VERSION }}-windows-x64-setup.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Check the signatures
+        shell: pwsh
+        run: |
+          foreach ($file in "dist\nova-$($env:VERSION)-windows-x64.exe", "dist\nova-$($env:VERSION)-windows-x64-setup.exe") {
+            $signature = Get-AuthenticodeSignature $file
+            $signature | Format-List Path, Status, StatusMessage, SignerCertificate, TimeStamperCertificate
+            if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate) { throw "$file is not signed and timestamped" }
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-windows-x64
+          path: dist/*.exe
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  release:
+    # a failed macOS or Linux job leaves its archive out but does not hold back the Windows release
+    if: "!cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.plan.outputs.unreleased == 'true' && needs.sign.result == 'success'"
+    needs: [plan, test, package, sign]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -324,6 +393,12 @@ jobs:
           merge-multiple: true
           run-id: ${{ needs.plan.outputs.built || github.run_id }}
           github-token: ${{ github.token }}
+      - name: Drop the unsigned Windows files
+        run: rm -f dist/nova-*-windows-x64*.exe
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          name: signed-windows-x64
       - name: Keep only the systems whose tests passed
         run: |
           passed=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "success") | .name')

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.8.8] - 2026-12-31
+
+- **Nova for Windows is now code signed.** The installer and `nova.exe` carry a timestamped signature from Microsoft Artifact Signing, so Windows can show who published them and that nobody changed them.
+
 ## [0.8.7] - 2026-12-31
 
 - Fixed: Nova could stand still for many seconds after it started when Claude keeps the same chats in two project folders, for example after you renamed or linked one. It read those chats a second time from their start, which could also show their messages twice. With 222 such chats the window stood still for 5.5 seconds and now for 0.04. An idle window with such chats also uses less than half the processor time.

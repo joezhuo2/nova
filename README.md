@@ -44,6 +44,8 @@ Get the latest installer from
 [Releases](https://github.com/joezhuo2/nova/releases/latest).
 
 - Run the installer, then open Nova from the Start menu.
+- The installer and `nova.exe` are code signed from v0.8.8 on. To check a
+  download, right-click it and pick **Properties > Digital Signatures**.
 - Nova adds a tray icon.
 
 > [!IMPORTANT]
