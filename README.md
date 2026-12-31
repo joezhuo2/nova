@@ -64,6 +64,8 @@ Linux needs.
 | **[Three layouts](docs/features.md#console-layout)** | Orbit, the space scene, Console, a flat grey window with a session list, split chat panes and side cards, or [Vault](docs/features.md#vault-layout), your long-term notes as stars; `Alt+Shift+O` switches live |
 | **[Launching](docs/features.md#launch-agents)** | A prompt bar with slash commands and `@` files, a prompt box over any app, git worktrees, and the model, effort and permission mode per chat |
 | **[Modes](docs/modes.md)** | Fast for quicker answers, Persistent for long jobs, and Eco and Feather to spend less: 33% and 57% cheaper in tests |
+| **[Specializations](docs/specializations/README.md)** | One job per chat: Bug hunt, Review, Security review, UI review, Performance, Ideas only or Ship, each measured against the same agent without it |
+| **[Lessons](docs/specializations/lessons.md)** | Learns from your corrections: agents repeated 14% of the mistakes they were corrected on, against 87% without it |
 | **[Chats](docs/features.md#inspect-and-talk)** | Messages back to the first one, tool calls, files, diffs with comments, a terminal and a live web preview |
 | **[Projects](docs/features.md#projects)** | Folders with their own instructions, files and defaults, and a [coordinator](docs/features.md#coordinator-and-threads) that splits work into threads and keeps you updated |
 | **[Providers](docs/features.md#launch-agents)** | Codex, opencode, Kiro, GitHub Copilot, Gemini, Qwen, Antigravity and Grok beside Claude, local models through Ollama or your own server, several accounts and handoff between them |
@@ -99,6 +101,7 @@ Settings > Hotkeys.
 |---|---|
 | [docs/features.md](docs/features.md) | Every feature in detail |
 | [docs/modes.md](docs/modes.md) | Fast, Persistent, Eco and Feather mode: when to use each, and measured results |
+| [docs/specializations](docs/specializations/README.md) | What each specialization and Lessons were measured to do, on every test project |
 | [docs/hotkeys.md](docs/hotkeys.md) | Mouse controls and keyboard shortcuts |
 | [docs/macos-linux.md](docs/macos-linux.md) | What differs on macOS and Linux |
 | [docs/privacy.md](docs/privacy.md) | What Nova stores, reads and sends |

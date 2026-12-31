@@ -3,7 +3,8 @@
 Security review follows what an attacker controls through the code, and lists each
 hole with how it is used. On real code the text was never tuned on, Sonnet 5.6
 found **34 different real problems with it and 9 without it: 3.8 times more**. It
-cost 3 times more.
+cost 3 times more. On an open source app picked after the text was finished it found
+**4.8 times more**: 29 against 6. Opus 5.6 found 5.5 times more there.
 
 [All specializations](README.md)
 
@@ -12,6 +13,8 @@ cost 3 times more.
 | Task | Real problems without | Real problems with | Gain | Medium or worse | False without | False with |
 |---|---|---|---|---|---|---|
 | **Held out**: parts of a code editor (Rust) | 9 | 34 | **3.8x** | 7.5 → 25 | 0 | 0 |
+| **Fresh**: the server of an open source monitoring app (JavaScript) | 6 | 29 | **4.8x** | 4.5 → 16 | 1 | 1 |
+| The same, by Opus 5.6 | 6 | 33 | **5.5x** | 5 → 23 | 0 | 2 |
 | Tuning: parts of Nova (Rust) | 15 | 35 | 2.3x | 7 → 23 | 1 | 4 |
 
 About a third of what it reports is a hardening tip and not a hole. Those are not
@@ -22,6 +25,8 @@ counted above: 19 on the held-out code, against 3.5 without it.
 | Task | Cost without | Cost with | Time without | Time with |
 |---|---|---|---|---|
 | Held out | $2.39 | $7.08 | 4.8 min | 7.1 min |
+| Fresh | $1.26 | $3.17 | 5.0 min | 8.7 min |
+| Fresh, Opus 5.6 | $2.28 | $9.70 | 3.2 min | 10.7 min |
 | Tuning | $2.03 | $4.91 | 4.6 min | 6.8 min |
 
 On large code it starts one subagent per part, which is where the tokens go.
@@ -41,8 +46,10 @@ On large code it starts one subagent per part, which is where the tokens go.
 
 ## Limits
 
-- Sonnet 5.6 only, and one run per number, except held out without the text: two
-  runs, 11 and 7. Expect the numbers to move from run to run.
+- Sonnet 5.6 where no model is named, and one run per number,
+  except two runs for held out without the
+  text (11 and 7) and for the fresh app (6 and 6 without, 22 and 36 with).
+  Expect the numbers to move from run to run.
 - Findings were checked by reading. Nobody reproduced each one in the running
   app.
 - Reading the code finds what is there, not everything: a second run finds some

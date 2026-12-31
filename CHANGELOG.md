@@ -1,8 +1,12 @@
 # Changelog
 
-## [0.8.6] - 2026-12-30
+## [0.8.6] - 2026-12-31
 
-SPECS
+**Specializations**
+
+- **All seven specialization texts are rewritten and measured** against the same agent without one. On projects they were never tuned on, with Sonnet 5.6, Bug hunt found 78 real bugs instead of 8.5, Review 87 real problems instead of 13 and Security review 34 instead of 9. On open source apps picked afterwards the three found 3 to 5 times as much.
+- Ideas only missed none of 24 points that matter, instead of 10. Ship failed none of 30 release checks after "wrap it up", instead of 20, on a project an earlier text had failed on. UI review left 2.5 faults in a new app instead of 7. Performance made programs 1.5 to 2 times faster than the plain agent did.
+- They cost more: 2 to 6 times the plain agent. On Opus 5.6 UI review and Ideas only gain less, and some projects show no gain. [Every result, also those without a gain](docs/specializations/README.md).
 
 **Learn from mistakes**
 
