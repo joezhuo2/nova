@@ -235,6 +235,10 @@ impl Watcher {
             }
         }
         self.turn += 1;
+        scanned |= self.take_loaded(store);
+        if scanned {
+            self.follow();
+        }
         let running = std::mem::take(&mut self.running);
         for session in &running {
             let Some(id) = session["sessionId"].as_str() else { continue };
@@ -247,9 +251,9 @@ impl Watcher {
             }
             if store.get(id).is_none() {
                 self.admit(store, id, session["cwd"].as_str().unwrap_or_default().into());
-                if session["entrypoint"].as_str().is_some_and(|e| e.starts_with("sdk")) {
-                    store.apply(id, AgentEvent::Scripted(true));
-                }
+            }
+            if session["entrypoint"].as_str().is_some_and(|e| e.starts_with("sdk")) && store.get(id).is_some_and(|a| !a.scripted) {
+                store.apply(id, AgentEvent::Scripted(true));
             }
             self.tail_session(store, id);
             if let Some(name) = session["name"].as_str() {
@@ -283,13 +287,61 @@ impl Watcher {
     }
 
     fn behind(&mut self, id: &str) -> bool {
-        let Some(path) = self.transcript(id).filter(|_| self.loader.is_some()) else { return false };
-        let long = || !self.quiet.contains_key(&path) && fs::metadata(&path).is_ok_and(|m| m.len() > SHORT);
-        if self.loading.contains(&path) || !long() {
-            return self.loading.contains(&path);
+        let Some((want, _)) = &self.loader else { return false };
+        if self.reading(id) {
+            return true;
         }
-        self.quiet.insert(path.clone(), 0);
-        self.loader.as_ref().is_some_and(|l| l.0.send((path.clone(), true)).is_ok()) && self.loading.insert(path)
+        let path = self.known(id);
+        if path.as_ref().is_some_and(|p| fs::metadata(p).map_or(0, |m| m.len()) <= SHORT) || self.missing.contains(id) {
+            return false;
+        }
+        let path = path.unwrap_or_else(|| self.somewhere(id));
+        let asked = want.send((path.clone(), true)).is_ok();
+        self.missing.insert(id.into());
+        asked && self.loading.insert(path)
+    }
+
+    /// Stands for the transcript of a chat whose folder the loader still has to find.
+    fn somewhere(&self, id: &str) -> PathBuf {
+        self.home.join(format!("{id}.jsonl"))
+    }
+
+    fn take_loaded(&mut self, store: &mut Store) -> bool {
+        let finished: Vec<_> = self.loader.iter().flat_map(|l| l.1.try_iter()).collect();
+        let any = !finished.is_empty();
+        for (path, found) in finished {
+            self.loading.remove(&path);
+            match found {
+                Some(found) => self.merge(store, found),
+                None => {
+                    let len = fs::metadata(&path).map_or(0, |m| m.len());
+                    self.quiet.insert(path, len);
+                }
+            }
+        }
+        any
+    }
+
+    /// Goes on reading a followed chat under its listed name once its old file is gone, or when both names are the same file.
+    fn follow(&mut self) {
+        let at: HashMap<&str, &PathBuf> = self.tails.iter().filter(|(path, t)| own(path, &t.0)).map(|(path, t)| (t.0.as_str(), path)).collect();
+        let mut moves = HashMap::new();
+        for (to, ..) in &self.recent {
+            let Some(from) = to.file_stem().and_then(|s| at.get(s.to_str()?)).filter(|from| **from != to) else { continue };
+            let same = || fs::canonicalize(from).ok().is_some_and(|real| fs::canonicalize(to).is_ok_and(|other| other == real));
+            if matches!(from.try_exists(), Ok(false)) || same() {
+                moves.insert(from.with_extension(""), to.with_extension(""));
+                moves.insert((*from).clone(), to.clone());
+            }
+        }
+        if moves.is_empty() {
+            return;
+        }
+        for (path, tail) in std::mem::take(&mut self.tails) {
+            let to = path.ancestors().find_map(|a| Some((moves.get(a)?, path.strip_prefix(a).ok()?)));
+            let to = to.map(|(to, rest)| if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) });
+            self.tails.insert(to.unwrap_or(path), tail);
+        }
     }
 
     fn rest(&self, store: &mut Store) {
@@ -392,7 +444,7 @@ impl Watcher {
         }
         self.wanted.insert(id.into());
         let path = match &self.loader {
-            Some(_) => Some(self.known(id).unwrap_or_else(|| self.home.join(format!("{id}.jsonl")))),
+            Some(_) => Some(self.known(id).unwrap_or_else(|| self.somewhere(id))),
             None => self.transcript(id),
         };
         if let Some(path) = path {
@@ -424,22 +476,27 @@ impl Watcher {
     fn merge(&mut self, store: &mut Store, (agents, tails): Loaded) {
         let Some(id) = agents.first().map(|a| a.id.clone()) else { return };
         let wanted = self.wanted.remove(&id);
+        let live = self.running.iter().any(|s| s["sessionId"] == id.as_str()) && !self.skip.contains(&id);
+        self.missing.remove(&id);
         if !wanted && !agents[0].lean && store.get(&id).is_some_and(|a| a.lean) {
             return self.restore(store, (agents, tails));
         }
         let quiet = agents[0].last_said().is_some_and(|t| t.elapsed().unwrap_or_default() >= fade_time());
-        if quiet && !wanted {
+        if quiet && !wanted && !live {
             for path in tails.keys().filter(|p| p.file_stem().is_some_and(|s| s == id.as_str())) {
                 self.quiet.insert(path.clone(), fs::metadata(path).map_or(0, |m| m.len()));
             }
             return;
         }
-        let room =wanted || self.limit == 0 || store.agents.len() < self.limit;
+        let room = wanted || live || self.limit == 0 || store.agents.len() < self.limit;
         if room && store.get(&id).is_none() {
             store.agents.extend(agents);
             self.tails.extend(tails);
         }
-        if wanted {
+        if let Some(a) = store.agents.iter_mut().find(|a| live && a.id == id && a.title.is_empty()) {
+            a.title = first_ask(a);
+        }
+        if wanted && !live {
             for a in store.agents.iter_mut().filter(|a| (a.id == id && a.ended.is_none()) || (a.parent.as_deref() == Some(&id) && a.busy())) {
                 a.set_status(Status::Done);
                 a.ended.get_or_insert_with(SystemTime::now);
@@ -452,19 +509,8 @@ impl Watcher {
 
     fn recent(&mut self, store: &mut Store, live: &[String], scanned: bool) {
         let _step = crate::stall::step("the chat list");
-        let finished: Vec<_> = self.loader.iter().flat_map(|l| l.1.try_iter()).collect();
-        if !scanned && finished.is_empty() {
+        if !scanned {
             return;
-        }
-        for (path, found) in finished {
-            self.loading.remove(&path);
-            match found {
-                Some(found) => self.merge(store, found),
-                None => {
-                    let len = fs::metadata(&path).map_or(0, |m| m.len());
-                    self.quiet.insert(path, len);
-                }
-            }
         }
         let (now, started) = (SystemTime::now(), Instant::now());
         let known: HashMap<&str, &Agent> = store.agents.iter().map(|a| (a.id.as_str(), a)).collect();
@@ -480,9 +526,13 @@ impl Watcher {
             }
             match known.get(id) {
                 Some(a) if a.source == Source::Spawned => {}
-                Some(_) if followed.get(id).is_some_and(|f| *f != path) => {}
+                Some(a) if followed.get(id).is_some_and(|f| *f != path) => {
+                    if a.ended.is_none() {
+                        grown.push((i, followed.get(id).map(|f| f.to_path_buf())));
+                    }
+                }
                 Some(a) if a.ended.is_some() && self.tails.get(path).is_some_and(|t| *len <= t.1) => {}
-                Some(_) => grown.push(i),
+                Some(_) => grown.push((i, None)),
                 None if self.quiet.get(path).is_some_and(|seen| len <= seen) => {}
                 None if self.loading.contains(path) || unseen.len() + self.loading.len() >= IN_FLIGHT => {}
                 None if self.limit > 0 && have >= self.limit => self.waiting += 1,
@@ -506,13 +556,17 @@ impl Watcher {
                 None => {
                     if let Some(found) = load(&path, true) {
                         self.merge(store, found);
-                        grown.push(i);
+                        grown.push((i, None));
                     }
                 }
             }
         }
-        for i in grown {
-            let (path, written, len) = self.recent[i].clone();
+        for (i, copy) in grown {
+            let (mut path, mut written, mut len) = self.recent[i].clone();
+            if let Some(copy) = copy {
+                let Ok(meta) = fs::metadata(&copy) else { continue };
+                (path, written, len) = (copy, meta.modified().unwrap_or(written), meta.len());
+            }
             let Some(id) = path.file_stem().and_then(|n| n.to_str()) else { continue };
             let age = now.duration_since(written).unwrap_or_default();
             if age < STALL || self.tails.get(&path).is_none_or(|t| len > t.1) {
@@ -540,7 +594,7 @@ impl Watcher {
 
     fn transcript(&mut self, id: &str) -> Option<PathBuf> {
         let scanned = self.known(id);
-        if scanned.is_none() && !self.missing.insert(id.into()) {
+        if scanned.is_none() && (self.loader.is_some() || !self.missing.insert(id.into())) {
             return None;
         }
         let path = scanned.or_else(|| find(&self.home, id))?;
@@ -782,6 +836,108 @@ mod tests {
         }
         assert!(watcher.tails.contains_key(&old) && !watcher.tails.contains_key(&new), "the other copy is not read from its start");
         assert!(said > 0 && store.get(SESSION).unwrap().messages.len() == said && !watcher.unsettled);
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    fn half_a_chat(name: &str) -> (PathBuf, PathBuf, &'static str) {
+        let home = std::env::temp_dir().join(format!("nova-watch-{name}-{}", std::process::id()));
+        let project = home.join("projects").join("z-real");
+        let subagents = project.join(SESSION).join("subagents");
+        fs::create_dir_all(&subagents).unwrap();
+        fs::write(subagents.join("agent-a1.jsonl"), include_str!("fixtures/subagent.jsonl")).unwrap();
+        fs::write(subagents.join("agent-a1.meta.json"), include_str!("fixtures/subagent.meta.json")).unwrap();
+        let text = include_str!("fixtures/transcript.jsonl");
+        let (first, rest) = text.split_at(text.rfind("{\"type\":\"user\"").unwrap());
+        fs::write(project.join(format!("{SESSION}.jsonl")), first).unwrap();
+        (home, project, rest)
+    }
+
+    fn all_said(store: &Store) -> Vec<(Option<String>, Vec<String>)> {
+        store.agents.iter().map(|a| (a.parent.clone(), a.messages.iter().map(|m| m.text.clone()).collect())).collect()
+    }
+
+    fn goes_on(home: &Path, listed: &Path, rest: &str, store: &mut Store, watcher: &mut Watcher) {
+        let file = listed.join(format!("{SESSION}.jsonl"));
+        std::io::Write::write_all(&mut fs::File::options().append(true).open(&file).unwrap(), rest.as_bytes()).unwrap();
+        (0..3).for_each(|_| watcher.poll(store));
+        let (mut once, mut fresh) = (Store::default(), Watcher::new(home.to_path_buf()));
+        fresh.poll(&mut once);
+        assert_eq!(all_said(store), all_said(&once), "every line shows, and shows once");
+        assert!(watcher.tails.keys().all(|p| p.starts_with(listed)), "all of it is followed under the listed name");
+        store.apply(SESSION, AgentEvent::Status(Status::Working));
+        fs::File::options().write(true).open(&file).unwrap().set_modified(SystemTime::now() - STALL - Duration::from_secs(60)).unwrap();
+        watcher.poll(store);
+        assert!(store.get(SESSION).unwrap().ended.is_some(), "it does not work for ever");
+    }
+
+    #[test]
+    fn a_chat_goes_on_when_its_folder_gets_a_second_name() {
+        let (home, project, rest) = half_a_chat("linked");
+        let (mut store, mut watcher) = (Store::default(), Watcher::new(home.clone()));
+        watcher.poll(&mut store);
+        let link = home.join("projects").join("a-link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&project, &link).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&project).stdout(std::process::Stdio::null()).status().unwrap().success());
+        goes_on(&home, &link, rest, &mut store, &mut watcher);
+        #[cfg(unix)]
+        fs::remove_file(&link).unwrap();
+        #[cfg(windows)]
+        fs::remove_dir(&link).unwrap();
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_chat_goes_on_when_its_folder_is_renamed() {
+        let (home, project, rest) = half_a_chat("renamed");
+        let (mut store, mut watcher) = (Store::default(), Watcher::new(home.clone()));
+        watcher.poll(&mut store);
+        let new = home.join("projects").join("new-name");
+        fs::rename(&project, &new).unwrap();
+        goes_on(&home, &new, rest, &mut store, &mut watcher);
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_working_chat_ends_when_a_newer_copy_of_it_is_listed() {
+        let (home, project, rest) = half_a_chat("copied");
+        let (mut store, mut watcher) = (Store::default(), Watcher::new(home.clone()));
+        watcher.poll(&mut store);
+        let said = all_said(&store);
+        store.apply(SESSION, AgentEvent::Status(Status::Working));
+        let name = format!("{SESSION}.jsonl");
+        let copy = home.join("projects").join("copy");
+        fs::create_dir_all(&copy).unwrap();
+        fs::write(copy.join(&name), fs::read_to_string(project.join(&name)).unwrap() + rest).unwrap();
+        fs::File::options().write(true).open(project.join(&name)).unwrap().set_modified(SystemTime::now() - STALL * 2).unwrap();
+        watcher.poll(&mut store);
+        assert!(store.get(SESSION).unwrap().ended.is_some() && all_said(&store) == said);
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_running_chat_is_looked_for_by_the_loader_and_never_seems_to_end() {
+        let (home, project, _) = half_a_chat("running");
+        fs::create_dir_all(home.join("sessions")).unwrap();
+        let entry = |n: u32, id: &str| fs::write(home.join("sessions").join(format!("{n}.json")), json!({"pid": std::process::id(), "sessionId": id, "cwd": "/work", "status": "busy"}).to_string()).unwrap();
+        entry(1, SESSION);
+        entry(2, "new");
+        let ((want, wanted), (done, loaded), (scans, news)) = (channel(), channel(), sync_channel(4));
+        let (mut store, mut watcher) = (Store::default(), Watcher { loader: Some((want, loaded)), scans: Some(news), ..Watcher::new(home.clone()) });
+        watcher.want(&mut store, SESSION);
+        scans.send((None, running(&home))).unwrap();
+        (0..3).for_each(|_| watcher.poll(&mut store));
+        let asked: Vec<PathBuf> = wanted.try_iter().map(|w| w.0).collect();
+        assert_eq!(asked, [SESSION, "new"].map(|id| watcher.somewhere(id)), "each is looked for once, off the caller's thread");
+        assert!(store.agents.is_empty(), "nothing shows before the search ends");
+        done.send((asked[0].clone(), load(&project.join(format!("{SESSION}.jsonl")), true))).unwrap();
+        done.send((asked[1].clone(), None)).unwrap();
+        for _ in 0..3 {
+            watcher.poll(&mut store);
+            assert!([SESSION, "new"].iter().all(|id| store.get(id).unwrap().status == Status::Working), "a chat that runs never shows as done");
+        }
+        assert!(!store.get(SESSION).unwrap().messages.is_empty() && wanted.try_iter().next().is_none());
         fs::remove_dir_all(&home).unwrap();
     }
 
