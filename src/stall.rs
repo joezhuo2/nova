@@ -10,17 +10,29 @@ struct Seen {
     depth: usize,
     parts: Vec<(usize, &'static str, Duration)>,
     told: usize,
+    aside: Duration,
 }
 
 thread_local! {
     static SEEN: RefCell<Seen> = RefCell::default();
 }
 
-pub struct Step(&'static str, Instant);
+pub struct Step(&'static str, Instant, Duration);
 
 pub fn step(name: &'static str) -> Step {
-    SEEN.with_borrow_mut(|s| s.depth += 1);
-    Step(name, Instant::now())
+    let aside = SEEN.with_borrow_mut(|s| {
+        s.depth += 1;
+        s.aside
+    });
+    Step(name, Instant::now(), aside)
+}
+
+/// Runs what waits for the user, such as a file dialog: its time is not a stall.
+pub fn aside<T>(f: impl FnOnce() -> T) -> T {
+    let (at, before) = (Instant::now(), SEEN.with_borrow(|s| s.aside));
+    let done = f();
+    SEEN.with_borrow_mut(|s| s.aside = before + at.elapsed());
+    done
 }
 
 fn told(parts: &[(usize, &'static str, Duration)]) -> String {
@@ -47,9 +59,15 @@ fn ended(name: &'static str, took: Duration) -> Option<String> {
     })
 }
 
+impl Step {
+    fn took(&self) -> Duration {
+        self.1.elapsed().saturating_sub(SEEN.with_borrow(|s| s.aside) - self.2)
+    }
+}
+
 impl Drop for Step {
     fn drop(&mut self) {
-        if let Some(said) = ended(self.0, self.1.elapsed()) {
+        if let Some(said) = ended(self.0, self.took()) {
             std::thread::spawn(move || crate::crash::log(&said));
         }
     }
@@ -58,6 +76,15 @@ impl Drop for Step {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dialog_the_user_looks_at_is_no_stall() {
+        let open = step("an action");
+        aside(|| std::thread::sleep(PART * 2));
+        assert!(open.took() < PART);
+        std::thread::sleep(PART);
+        assert!(open.took() >= PART);
+    }
 
     #[test]
     fn a_long_stall_names_its_slow_steps_and_a_short_one_says_nothing() {

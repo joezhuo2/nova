@@ -897,7 +897,7 @@ impl State {
     /// Hands back an action whose chat is ready, or keeps it until then: a message waits in the chat's queue, where a restart does not lose it.
     fn when_read(&mut self, action: Action) -> Option<Action> {
         let id = match &action {
-            Action::Send(id, _) | Action::Rewind(id, ..) => id.clone(),
+            Action::Send(id, _) | Action::Rewind(id, ..) | Action::Handoff(id, _) => id.clone(),
             _ => return Some(action),
         };
         let again = self.shell.reading.contains(&id);
@@ -4371,7 +4371,7 @@ impl State {
             Some(Action::Hidden) => self.hide_archived(),
             Some(Action::ChooseFolder) => self.choose_folder(),
             Some(Action::AddDir) => {
-                if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
+                if let Some(dir) = stall::aside(|| rfd::FileDialog::new().set_parent(&*self.window).pick_folder()) {
                     let c = &mut self.shell.config;
                     if !c.add_dirs.contains(&dir) {
                         c.add_dirs.push(dir);
@@ -4381,7 +4381,7 @@ impl State {
                 (self.ui.input.down, self.dragging) = (false, false);
             }
             Some(Action::AddRemoteFolder) => {
-                if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
+                if let Some(dir) = stall::aside(|| rfd::FileDialog::new().set_parent(&*self.window).pick_folder()) {
                     let c = &mut self.shell.config;
                     if !c.remote_folders.contains(&dir) {
                         c.remote_folders.push(dir);
@@ -4391,26 +4391,26 @@ impl State {
                 (self.ui.input.down, self.dragging) = (false, false);
             }
             Some(Action::AddProject) => {
-                if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
+                if let Some(dir) = stall::aside(|| rfd::FileDialog::new().set_parent(&*self.window).pick_folder()) {
                     self.shell.add_project(dir);
                 }
                 (self.ui.input.down, self.dragging) = (false, false);
             }
             Some(Action::ProjectFolder(folder)) => {
-                if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
+                if let Some(dir) = stall::aside(|| rfd::FileDialog::new().set_parent(&*self.window).pick_folder()) {
                     self.shell.add_project_folder(&folder, dir);
                 }
                 (self.ui.input.down, self.dragging) = (false, false);
             }
             Some(Action::NotesFolder(project)) => {
-                if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
+                if let Some(dir) = stall::aside(|| rfd::FileDialog::new().set_parent(&*self.window).pick_folder()) {
                     self.shell.choose_notes(project.as_deref(), dir);
                 }
                 (self.ui.input.down, self.dragging) = (false, false);
             }
             Some(Action::NotesNever) => {
                 let from = self.shell.config.notes_places().into_iter().next().map(|p| p.root).unwrap_or_default();
-                if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).set_directory(from).pick_folder() {
+                if let Some(dir) = stall::aside(|| rfd::FileDialog::new().set_parent(&*self.window).set_directory(from).pick_folder()) {
                     self.shell.never_notes(dir);
                 }
                 (self.ui.input.down, self.dragging) = (false, false);
@@ -4421,7 +4421,7 @@ impl State {
             Some(Action::Pause(folder)) => self.pause(&folder),
             Some(Action::Resolve(id, on)) => self.resolve(&id, on),
             Some(Action::ProjectParent) => {
-                if let Some(dir) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
+                if let Some(dir) = stall::aside(|| rfd::FileDialog::new().set_parent(&*self.window).pick_folder()) {
                     (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("New projects are made in {}", privacy::place(&dir))));
                     self.shell.config.projects_parent = Some(dir);
                     self.shell.config.save();
@@ -4429,7 +4429,7 @@ impl State {
                 (self.ui.input.down, self.dragging) = (false, false);
             }
             Some(Action::PinFile(folder)) => {
-                if let Some(file) = rfd::FileDialog::new().set_parent(&*self.window).set_directory(&folder).pick_file() {
+                if let Some(file) = stall::aside(|| rfd::FileDialog::new().set_parent(&*self.window).set_directory(&folder).pick_file()) {
                     self.shell.pin_file(&folder, file);
                 }
                 (self.ui.input.down, self.dragging) = (false, false);
@@ -5013,7 +5013,7 @@ impl State {
                     return self.find_dir(Some(id), folder, args);
                 }
                 let picked = match args {
-                    "" => rfd::FileDialog::new().set_parent(&*self.window).set_directory(&folder).pick_folder().ok_or_else(String::new),
+                    "" => stall::aside(|| rfd::FileDialog::new().set_parent(&*self.window).set_directory(&folder).pick_folder()).ok_or_else(String::new),
                     _ => agents::dirs::resolve(args, &folder, &std::env::home_dir().unwrap_or_default()),
                 };
                 (self.ui.input.down, self.dragging) = (false, false);
@@ -5151,7 +5151,7 @@ impl State {
     }
 
     fn choose_folder(&mut self) {
-        if let Some(folder) = rfd::FileDialog::new().set_parent(&*self.window).pick_folder() {
+        if let Some(folder) = stall::aside(|| rfd::FileDialog::new().set_parent(&*self.window).pick_folder()) {
             self.shell.config.set_folder(Some(folder));
             self.shell.config.save();
         }
