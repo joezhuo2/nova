@@ -1037,7 +1037,7 @@ impl Ui {
                         self.link = Some(target);
                     }
                 }
-                Piece::Image { alt, src } => match self.picture(src) {
+                Piece::Image { alt, src } => match self.named(src) {
                     (target, media::Look::Ready(tex)) => {
                         let (w, h) = (tex.meta[0] * self.scale, tex.meta[1] * self.scale);
                         let fit = (wrap / w).min(self.px(IMAGE_HEIGHT) / h).min(1.0);

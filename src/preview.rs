@@ -1437,7 +1437,7 @@ pub mod win {
                 if let (Some(w), Some(a)) = (&sender, &args) {
                     if let Some(path) = crate::artifacts::linked(&take(|p| a.Uri(p))) {
                         a.SetCancel(true)?;
-                        if path.is_file() && !take(|p| w.Source(p)).starts_with("http") {
+                        if !take(|p| w.Source(p)).starts_with("http") && path.is_file() {
                             st.borrow_mut().open = Some(path);
                             up();
                         }
