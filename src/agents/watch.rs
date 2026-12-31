@@ -221,6 +221,7 @@ impl Watcher {
     }
 
     pub fn poll(&mut self, store: &mut Store) {
+        let _step = crate::stall::step("chat files");
         let mut live = Vec::new();
         let news = match &self.scans {
             Some(scans) => scans.try_iter().reduce(|old, new| (new.0.or(old.0), new.1)),
@@ -270,6 +271,7 @@ impl Watcher {
     }
 
     pub fn check(&mut self, store: &mut Store, id: &str) -> bool {
+        let _step = crate::stall::step("checking a chat");
         let held = processes(&self.home).iter().any(|p| p.0 == id);
         let Some(over) = store.get(id).filter(|a| a.source == Source::External).map(|a| a.ended.is_some()) else { return held };
         self.tail_session(store, id);
@@ -303,6 +305,7 @@ impl Watcher {
     }
 
     pub fn whole(&mut self, store: &mut Store, id: &str, now: bool) {
+        let _step = crate::stall::step("reading a chat");
         let id = crate::root_of(store, id).to_string();
         if store.get(&id).is_none_or(|a| a.source == Source::Spawned) {
             return;
@@ -383,6 +386,7 @@ impl Watcher {
 
     // a session asked for by id (a notification click) is read even when it is older than the fade time or past the strand limit
     pub fn want(&mut self, store: &mut Store, id: &str) {
+        let _step = crate::stall::step("finding a chat");
         if self.wanted.contains(id) || store.get(id).is_some() {
             return;
         }
@@ -447,6 +451,7 @@ impl Watcher {
     }
 
     fn recent(&mut self, store: &mut Store, live: &[String], scanned: bool) {
+        let _step = crate::stall::step("the chat list");
         let finished: Vec<_> = self.loader.iter().flat_map(|l| l.1.try_iter()).collect();
         if !scanned && finished.is_empty() {
             return;

@@ -156,6 +156,9 @@
   records of what Nova shared or wrote for other CLIs (`shared.json`,
   `instructions.json`) are in `%APPDATA%/nova`; the two records hold
   fingerprints, not the contents of a server's settings.
+- When the window stands still for 0.4 seconds or longer, the log in
+  `%APPDATA%/nova/logs` says for how long and in which step of Nova, with
+  nothing from your chats.
 - Long-term notes are off until you choose a folder. Nova then reads the `.md`
   files in it on this PC, only when you or an agent search or read them or you
   open the Vault layout, and

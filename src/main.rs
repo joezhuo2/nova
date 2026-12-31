@@ -32,6 +32,7 @@ mod schedule;
 mod scene;
 mod setup;
 mod simulator;
+mod stall;
 mod sites;
 mod meaning;
 mod memory;
@@ -641,6 +642,7 @@ impl State {
     }
 
     fn apply_settings(&mut self) {
+        let _step = stall::step("settings");
         use std::sync::atomic::Ordering::Relaxed;
         let c = &self.shell.config;
         let reduced = c.reduced_motion.unwrap_or_else(platform::reduced_motion);
@@ -765,6 +767,7 @@ impl State {
     }
 
     fn deliver_text(&mut self, id: &str, text: &str) -> bool {
+        let _step = stall::step("a message");
         let told = if self.unmoded.remove(id) { format!("{}\n\n{text}", modes::ULTRA_OFF) } else { text.to_string() };
         let note = self.shell.role_due(id, text).filter(|_| !self.store.get(id).is_some_and(|a| make::is(&a.model)));
         let lessons = self.store.get(id).and_then(|a| self.lessons_for(id, (&a.home, &a.model), text));
@@ -949,6 +952,7 @@ impl State {
     }
 
     fn resume(&mut self, from: &str, text: &str) -> bool {
+        let _step = stall::step("starting a chat again");
         self.whole(from);
         let kept: Vec<String> = self.store.get(from).and_then(|a| a.unsent.as_ref()).into_iter().flatten().map(|k| k.1.clone()).collect();
         let text = if kept.iter().any(|k| k == text || agents::relay::shown(k).is_some_and(|k| k == text)) { "" } else { text };
@@ -1467,6 +1471,7 @@ impl State {
     }
 
     fn take_calls(&mut self) {
+        let _step = stall::step("tool calls");
         if !self.hidden && self.last_frame <= self.called_at && self.called_at.elapsed() < CALLS_WAIT {
             return;
         }
@@ -1487,6 +1492,7 @@ impl State {
     }
 
     fn poll(&mut self) {
+        let _step = stall::step("the poll");
         self.polled = Some(Instant::now());
         for (reply, said) in self.starts.values_mut().filter(|s| s.at.elapsed() >= START_REPLY).filter_map(|s| s.reply.take()) {
             _ = reply.send(Ok(said));
@@ -1639,6 +1645,7 @@ impl State {
     }
 
     fn pilot(&mut self) {
+        let _step = stall::step("pull requests");
         let store = &self.store;
         let live: Vec<(String, PathBuf, bool, String)> = self.drivers.iter().filter_map(|d| store.get(&d.id)).filter(|a| a.parent.is_none() && agents::acp::provider(&a.model).is_none()).map(|a| (a.id.clone(), a.folder.clone(), !a.busy() && a.pending_permission.is_none() && !self.shell.config.paused(&a.id), a.model.clone())).collect();
         let gates = self.gates();
@@ -1661,6 +1668,7 @@ impl State {
     }
 
     fn alert(&mut self) {
+        let _step = stall::step("alerts");
         let (mut fired, mut answered) = (Vec::new(), Vec::new());
         for a in &self.store.agents {
             let was = match self.seen.get_mut(&a.id) {
@@ -1761,6 +1769,7 @@ impl State {
     }
 
     fn deliver(&mut self) {
+        let _step = stall::step("reports");
         let mut due: Vec<(String, Vec<(String, String)>, Vec<String>)> = Vec::new();
         for r in std::mem::take(&mut self.reports) {
             let Some(a) = self.store.get(&r.chat).filter(|_| self.store.get(&r.caller).is_some()) else { continue };
@@ -2003,6 +2012,7 @@ impl State {
     }
 
     fn advance_team(&mut self) {
+        let _step = stall::step("builder and checker");
         let held: Vec<String> = self.shell.team.held.keys().cloned().collect();
         for id in held {
             if self.store.get(&id).is_none_or(|a| a.busy()) {
@@ -2441,6 +2451,7 @@ impl State {
     }
 
     fn open_strand(&mut self, id: String) {
+        let _step = stall::step("opening a chat");
         self.store.touch(&id);
         self.scene.sync(&self.store);
         self.shell.open_aimed(&mut self.ui, id);
@@ -2794,6 +2805,7 @@ impl State {
     }
 
     fn share(&mut self) {
+        let _step = stall::step("sharing");
         let on = self.shell.config.status_channel && self.may_share;
         if on != self.channel.is_some() {
             self.channel = None;
@@ -3019,6 +3031,7 @@ impl State {
 
     /// Starts every schedule that is due as a new agent with the settings it was made with; `fire` false only moves them on.
     fn run_schedules(&mut self, fire: bool) {
+        let _step = stall::step("schedules");
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         if self.shell.config.schedules.iter().any(|s| matches!(s.when, schedule::When::Daily(_))) {
             schedule::align(&mut self.shell.config.schedules, platform::utc_offset());
@@ -3668,6 +3681,7 @@ impl State {
     }
 
     fn pump(&mut self) {
+        let _step = stall::step("agent messages");
         self.shell.lessons_fresh();
         self.take_restored();
         self.store.claude_login.clone_from(&self.shell.config.account);
@@ -4110,6 +4124,7 @@ impl State {
     }
 
     fn note_running(&mut self) {
+        let _step = stall::step("running chats");
         if !self.tracked {
             return;
         }
@@ -4153,6 +4168,7 @@ impl State {
     }
 
     fn take_restored(&mut self) {
+        let _step = stall::step("other chats");
         while let Some(got) = self.restoring.as_ref().map(|rx| rx.try_recv()) {
             match got {
                 Ok((c, events)) if self.store.get(&c.id).is_none() => agents::chats::put(&mut self.store, &c, events),
@@ -4164,6 +4180,7 @@ impl State {
     }
 
     fn resume_interrupted(&mut self) {
+        let _step = stall::step("Resume");
         let Some((chats, since, [mut resumed, mut failed])) = self.resuming.take() else { return };
         let (mut left, begun) = (Vec::new(), Instant::now());
         for c in chats {
@@ -4243,6 +4260,7 @@ impl State {
     }
 
     fn act(&mut self, action: Option<Action>) {
+        let _step = stall::step("an action");
         let action = match action {
             Some(a) => match self.asleep(&a) {
                 Some(distro) => return self.wake_for(distro, a),
@@ -4530,6 +4548,7 @@ impl State {
     }
 
     fn settle_logins(&mut self) {
+        let _step = stall::step("logins");
         if let Some(said) = self.shell.settle_logins() {
             _ = self.notify(toast::note(toast::Kind::Asked, "Login not found", &said));
         }
@@ -4757,6 +4776,7 @@ impl State {
     }
 
     fn advance(&mut self) {
+        let _step = stall::step("goals");
         let due: Vec<String> = self.shell.goals.iter().filter(|(id, g)| g.is_due() && !unread_report(&self.calling, id)).map(|(id, _)| id.clone()).collect();
         for id in due {
             if !self.drivers.iter().any(|d| d.id == id) && !self.ready(&id) {
@@ -5481,6 +5501,7 @@ impl State {
     }
 
     fn frame(&mut self, report: bool) {
+        let _step = stall::step("a frame");
         if self.renderer.lost() {
             self.renew_renderer();
         }
@@ -5602,7 +5623,10 @@ impl State {
             nucleus: self.scene.strands.is_empty().then(|| self.nucleus()),
         };
         self.shell.system.pids = drivers.iter().filter_map(|d| Some((d.id.clone(), d.pid()?))).collect();
-        let action = self.shell.build(&mut self.ui, view);
+        let action = {
+            let _step = stall::step("laying out");
+            self.shell.build(&mut self.ui, view)
+        };
         self.draw_ring();
         if self.ui.lit() != self.framed {
             self.framed = self.ui.lit();
@@ -5657,7 +5681,9 @@ impl State {
         self.ime_at = caret;
         let built = Instant::now();
         (self.scene.blink, self.scene.shown_stars) = (self.shell.config.blinking_stars, self.shell.config.stars());
+        let drawing = stall::step("drawing");
         let waited = self.renderer.render(&self.scene, &self.shell.sky.galaxy, &mut self.ui, scale, (self.lens, if self.shell.config.bend_space { self.lens_on } else { 0.0 }), !self.shell.zoomed(), self.shell.flat());
+        drop(drawing);
         self.ui.end();
         if !report {
             return;
@@ -5703,6 +5729,7 @@ impl State {
 
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
+        let _step = stall::step("start");
         if self.state.is_some() {
             return;
         }
@@ -5739,16 +5766,24 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some([x, y, w, h]) = saved.or(centred) {
             attrs = attrs.with_position(PhysicalPosition::new(x, y)).with_inner_size(PhysicalSize::new(w as u32, h as u32));
         }
-        let window = Arc::new(el.create_window(attrs).expect("create window"));
+        let window = {
+            let _step = stall::step("the window");
+            Arc::new(el.create_window(attrs).expect("create window"))
+        };
         let access = accesskit_winit::Adapter::with_event_loop_proxy(el, &window, self.proxy.clone());
         platform::round_corners(platform::hwnd(&window));
         platform::ignore_new_taskbars(platform::hwnd(&window));
         let scene = Scene::new(self.args.strands, self.args.working);
-        let renderer = std::mem::ManuallyDrop::new(pollster::block_on(Renderer::new(window.clone(), &scene)).unwrap_or_else(|e| no_gpu(&e)));
+        let renderer = {
+            let _step = stall::step("the graphics driver");
+            std::mem::ManuallyDrop::new(pollster::block_on(Renderer::new(window.clone(), &scene)).unwrap_or_else(|e| no_gpu(&e)))
+        };
+        let reading = stall::step("fonts and saved cards");
         let mut ui = Ui::new();
         let normal = saved;
         let mut shell = Shell::new(&mut ui, config);
         shell.rules = rules::load();
+        drop(reading);
         shell.adapter = renderer.adapter.clone();
         shell.system_light = window.theme() == Some(Theme::Light);
         shell.lit = shell.config.light(shell.system_light);
@@ -5973,6 +6008,7 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, e: UserEvent) {
+        let _step = stall::step("an event");
         let Some(s) = &mut self.state else { return };
         s.stale = true;
         match e {
@@ -5999,6 +6035,7 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let _step = stall::step("a window event");
         let Some(s) = &mut self.state else { return };
         if s.quick_event(id, &event) {
             return;
@@ -6102,6 +6139,7 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let _step = stall::step("the wait");
         let Some(s) = &mut self.state else { return };
         if s.lines_in {
             s.take_lines();
