@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+- Fixed: Nova could stand still for many seconds after it started when Claude keeps the same chats in two project folders, for example after you renamed or linked one. It read those chats a second time from their start, which could also show their messages twice. With 222 such chats the window stood still for 5.5 seconds and now for 0.04. An idle window with such chats also uses less than half the processor time.
+- Looking for an old chat's file no longer holds up the window.
+- When the window stands still for 0.4 seconds or longer, Nova's log says for how long and in which step. It holds nothing from your chats.
+
 ## [0.8.5] - 2026-12-29
 
 - **Open Chrome when a chat needs it.** A new switch in **Settings > New agents**, off by default: when a chat uses Claude in Chrome and no browser is connected, Nova opens Chrome. Several calls or chats at once open it once. The Claude extension must be on in the Chrome profile that opens.
