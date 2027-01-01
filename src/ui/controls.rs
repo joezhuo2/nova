@@ -59,17 +59,14 @@ pub(super) fn strayed(ui: &Ui, menu: &Menu, anchor: Rect) -> bool {
     ui.input.pressed && !ui.input.cursor.is_some_and(|p| menu.rect.contains(p) || anchor.contains(p))
 }
 
-/// Takes the space key if it was pressed.
 pub(super) fn take_space(ui: &mut Ui) -> bool {
     ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some()
 }
 
-/// How far the up and down arrows move a pick this frame, if this list has the keys.
 pub(super) fn arrow_step(ui: &mut Ui, keyed: bool) -> i32 {
     if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 }
 }
 
-/// Moves the picked row among the given rows with the arrow keys.
 pub(super) fn walk_rows(ui: &mut Ui, p: &mut Panel, keyed: bool, usable: &[usize]) {
     let step = arrow_step(ui, keyed);
     if step != 0 && !usable.is_empty() {
@@ -79,7 +76,6 @@ pub(super) fn walk_rows(ui: &mut Ui, p: &mut Panel, keyed: bool, usable: &[usize
     }
 }
 
-/// Moves the picked line with the arrow keys, over the lines that cannot be picked, and scrolls it into view.
 pub(super) fn walk_lines<L>(ui: &mut Ui, p: &mut Panel, keyed: bool, lines: &[L], usable: impl Fn(&L) -> bool, row: f32, tall: f32) {
     let step = arrow_step(ui, keyed);
     if step == 0 {
@@ -341,7 +337,6 @@ pub(super) fn split_lines(ui: &mut Ui, card: Rect, top: f32, content: f32) {
     ui.fill(Rect::new((content - ui.px(S24)).round(), y, one, (card.y + card.h - y).max(0.0)), 0.0, super::super::HAIR);
 }
 
-/// The up and down buttons of a row in an ordered list, left of `right`: the one under the cursor with its tip, and whether Shift sends the row to the end.
 pub(super) fn move_arrows(ui: &mut Ui, (list, key, name): (&str, &str, &str), right: f32, (side, small): (f32, f32), r: Rect, view: Rect) -> (Option<(bool, &'static str)>, bool) {
     let (far, mut over) = (ui.input.mods.shift_key(), None);
     for (n, up) in [(2.0, true), (1.0, false)] {

@@ -484,7 +484,6 @@ pub fn dir() -> Option<PathBuf> {
     base.map(|d| d.join("nova"))
 }
 
-/// A file of Nova's own beside its settings; none in tests, which must not touch the real ones.
 pub fn own_file(name: impl AsRef<Path>) -> Option<PathBuf> {
     dir().filter(|_| !cfg!(test)).map(|d| d.join(name))
 }

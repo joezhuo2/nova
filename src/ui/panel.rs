@@ -51,6 +51,23 @@ pub(super) fn current_step(a: &Agent, kind: &str) -> Option<String> {
     Some(text.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty())
 }
 
+struct Typing<'a> {
+    agent: Option<&'a Agent>,
+    sub: Option<&'a Agent>,
+    blocked: Option<&'a str>,
+    text: &'a str,
+    ghost: Option<&'a str>,
+    here: &'a str,
+    waits: bool,
+    asking: bool,
+    zoomed: bool,
+    docked: bool,
+    shared_box: bool,
+    rect: Rect,
+    outer: Rect,
+    crown: f32,
+}
+
 impl Shell {
     pub(super) fn group_rail(&mut self, ui: &mut Ui, p: &mut Panel, (g, at): (usize, usize), area: Rect, tasks: usize, focused: bool) -> Rect {
         let tabs = GROUPS[g].tabs;
@@ -814,40 +831,7 @@ impl Shell {
                     false => (tabs * bezier(EASE, ui.transition(&format!("card-back:{}", a.id), p.tab != 0 || solo, BASE))).round(),
                 };
                 if self.console() {
-                    let mut spans = vec![Rect::default(); order.len()];
-                    let mut tx = x;
-                    let widths: Vec<f32> = order.iter().map(|&i| ui.measure(names[i], small, Font::Text)).collect();
-                    let (count, words) = (order.len() as f32, widths.iter().sum::<f32>());
-                    let room = inner_w - ui.px(2.0) * (count - 1.0);
-                    let pad = ((room - words) / count).clamp(ui.px(S8), ui.px(S24));
-                    let fit = (room / (words + pad * count)).min(1.0);
-                    for (span, w) in spans.iter_mut().zip(&widths) {
-                        *span = Rect::new(tx, y, ((w + pad) * fit).floor(), tabs - ui.px(S8));
-                        tx += span.w + ui.px(2.0);
-                    }
-                    let track = Rect::new(x, y, tx - x - ui.px(2.0), tabs - ui.px(S8));
-                    ui.fill(track.intersect(&area), ui.px(ROUND), HOVER);
-                    if !solo {
-                        tab_mark(ui, stretched(&spans, p.tab_pos), area);
-                    }
-                    for (at, (span, &i)) in spans.into_iter().zip(&order).enumerate() {
-                        let name = names[i];
-                        let r = span.intersect(&area);
-                        let hit = Rect { h: span.h.max(ui.px(ROW_LIST)), ..span }.intersect(&area);
-                        let near = if solo { 0.0 } else { covered(p.tab_pos, at) };
-                        if ui.clicked(hit) && (solo || i != p.tab) {
-                            (p.tab, p.scroll, p.turned) = (i, Scroll::default(), true);
-                        }
-                        let node = ui.access.len();
-                        let said = TAB_KEYS.get(i).filter(|_| i < keyed).map_or(name.to_string(), |k| format!("{name}, {}", self.config.key(k)));
-                        ui.describe(format!("tab:{i}"), Role::Tab, said, hit);
-                        ui.access[node].value = (i == p.tab && !solo).then(|| "selected".into());
-                        let shown = if fit < 1.0 { ui.fit(name, small, Font::Text, span.w - pad * fit) } else { name.to_string() };
-                        ui.text_in(&shown, Rect { x: span.x + (pad * fit * 0.5).round(), ..r }, small, blend(DIM, TEXT, near), Font::Text, Some(area));
-                        if shown != name {
-                            ui.hint(hit, name);
-                        }
-                    }
+                    self.tab_strip(ui, p, (&names, &order, keyed), area, tabs, solo);
                 } else if nav > 0.0 {
                     let side = self.previews.pages.get(&a.id).filter(|_| solo).map(|page| chrome_view::shown(page, a.web.is_some(), &self.previews.phones));
                     let name = match side {
@@ -869,22 +853,7 @@ impl Shell {
                     ui.alpha = shown;
                 }
                 if p.tab == 3 && !solo {
-                    if let Some(notes) = self.notes.get(&a.id).filter(|n| !n.is_empty()) {
-                        let (label, room) = ui.counted_in(&format!("comments:{}", a.id), [notes.len() as f64], |[n]| format!("Send {}", inspect::plural(n as usize, "comment")));
-                        let sw = ui.measure(&room, small, Font::Text) + ui.px(S24);
-                        let send = Rect::new(x + inner_w - sw, y, sw, tabs - ui.px(S8)).intersect(&area);
-                        ui.fill(send, ui.px(ROUND), ACTION_FILL);
-                        ui.text_in(&label, Rect { x: send.x + ui.px(S12), ..send }, small, TEXT, Font::Text, Some(area));
-                        ui.hint(send, "Send the comments to the agent as feedback");
-                        ui.describe("send-comments", Role::Button, label.clone(), send);
-                        if ui.clicked(send) {
-                            let rel = |path: &str| Path::new(path).strip_prefix(&a.folder).map_or(path.to_string(), |r| r.display().to_string());
-                            let lines: Vec<String> = notes.iter().map(|n| format!("- `{}` {}line {}: {}", rel(&n.path), if n.sign == '-' { "removed " } else { "" }, n.line, n.text)).collect();
-                            action = Some(Action::Send(a.id.clone(), format!("Review comments on your changes:\n{}\n\nPlease address each one.", lines.join("\n"))));
-                            self.notes.remove(&a.id);
-                            inspect::save_notes(&self.notes);
-                        }
-                    }
+                    action = self.send_comments(ui, a, area, tabs).or(action);
                 }
                 let view = Rect::new(x, y + nav, inner_w, (history - nav - ui.px(S8)).max(0.0));
                 p.tab_glide.toward(place(p.tab) as f32, 0.0);
@@ -894,97 +863,7 @@ impl Shell {
                 if solo {
                     action = self.aside(ui, v, p, a, &touched, view, focused).or(action);
                 } else if p.tab == 3 {
-                    let reviewing = self.review.as_ref().is_some_and(|r| a.pending_permission.as_ref().is_some_and(|q| q.request_id == r.request));
-                    let source = p.diff_source.clone();
-                    let (mut view, mut git) = (view, None);
-                    if !reviewing {
-                        let chips = Rect { x: view.x + slide * ui.px(28.0), h: ui.px(ROW_LIST), ..view };
-                        self.diff_chips(ui, p, a, chips);
-                        view = Rect { y: view.y + chips.h + ui.px(S8), h: (view.h - chips.h - ui.px(S8)).max(0.0), ..view };
-                        if source != DiffSource::Session {
-                            let (dir, s) = (a.folder.clone(), source.clone());
-                            let every = Duration::from_secs(if matches!(source, DiffSource::Branches { head: None, .. }) { 5 } else { 60 });
-                            git = self.git_diffs.get(&(a.folder.clone(), source.clone()), every, move || Arc::new(git::diff(&dir, &s)));
-                        }
-                    }
-                    let mut empty = match (&source, git.as_deref()) {
-                        (DiffSource::Session, _) => "No edits yet",
-                        (_, None) => "Loading the diff…",
-                        (_, Some(Err(e))) => e.as_str(),
-                        (_, Some(Ok(_))) => "No changes",
-                    };
-                    let find_input = self.find_input;
-                    let pending = self.review.as_ref().filter(|_| reviewing);
-                    let (files, accepted, area): (Vec<(&str, &[Hunk])>, _, _) = match pending {
-                        Some(r) => (vec![(r.path.as_str(), r.hunks.as_slice())], Some(r.accepted.as_slice()), view),
-                        None => {
-                            let all: Vec<(&str, &[Hunk])> = match git.as_deref() {
-                                Some(Ok(files)) => files.iter().map(|f| (f.0.as_str(), f.1.as_slice())).collect(),
-                                _ if source == DiffSource::Session => {
-                                    let mut all: Vec<(&str, &[Hunk])> = touched.diffs.iter().map(|d| (d.path.as_str(), d.hunks.as_slice())).collect();
-                                    all.sort_by_key(|d| d.0);
-                                    all
-                                }
-                                _ => Vec::new(),
-                            };
-                            if p.diff_file.as_deref().is_some_and(|f| !all.iter().any(|d| d.0 == f)) {
-                                p.diff_file = None;
-                            }
-                            let tree_w = (view.w * 0.28).clamp(ui.px(150.0), ui.px(240.0));
-                            if all.is_empty() || view.w < ui.px(480.0) {
-                                (all, None, view)
-                            } else {
-                                let tree = Rect { x: view.x + slide * ui.px(28.0), w: tree_w, ..view };
-                                p.finding &= focused;
-                                if let Some(file) = find_files(ui, p, find_input, &a.folder, &all, &|f| touched.whose(a, f), tree).filter(|f| *f != p.diff_file) {
-                                    (p.diff_file, p.scroll, p.file_t) = (file, Scroll::default(), 0.0);
-                                }
-                                let query = ui.inputs[find_input].text().to_lowercase();
-                                let searching = p.finding && !query.trim().is_empty();
-                                let shown: Vec<_> = all.into_iter().filter(|d| if searching { finds(&a.folder, d.0, &query) } else { p.diff_file.as_deref().is_none_or(|f| f == d.0) }).collect();
-                                if shown.is_empty() {
-                                    empty = "No files match";
-                                }
-                                (shown, None, Rect { x: view.x + tree_w + ui.px(S8 + S32), w: view.w - tree_w - ui.px(S8 + S32), ..view })
-                            }
-                        }
-                    };
-                    // only a session file's newest edit matches the file on disk that fills its folds
-                    let one = |f: &str| touched.by.get(f).is_none_or(|by| by.len() == 1 && !a.files.contains_key(f));
-                    let foldable: Vec<bool> = files.iter().enumerate().map(|(i, f)| source != DiffSource::Session || (one(f.0) && (i == 0 || files[i - 1].0 != f.0))).collect();
-                    let notes = self.notes.get(&a.id).map_or(&[][..], Vec::as_slice);
-                    if accepted.is_none() {
-                        let unread: Vec<&str> = files.iter().zip(&foldable).filter(|(f, ok)| **ok && f.0.ends_with(".ipynb") && !p.texts.contains_key(f.0)).map(|(f, _)| f.0).collect();
-                        for path in unread {
-                            let lines = git::text(&a.folder, &source, path).map_or_else(Vec::new, |t| t.lines().map(String::from).collect());
-                            p.texts.insert(path.to_string(), lines);
-                        }
-                    }
-                    ease(&mut p.file_t, 1.0, 10.0, ui.motion_dt());
-                    let d = inspect::Diffs { files: &files, folder: &a.folder, accepted, split: self.config.diff_split, notes, commenting: p.comment_on.as_ref().map(|c| (c.0.as_str(), c.1, c.2)), unfolded: &p.unfolded, texts: &p.texts, foldable: &foldable, whose: &|f| touched.whose(a, f), empty, slots: None };
-                    let alpha = ui.alpha;
-                    ui.alpha *= p.file_t.clamp(0.0, 1.0);
-                    let picked = inspect::diffs(ui, &d, &mut p.scroll, area, slide * ui.px(28.0) + (1.0 - p.file_t) * ui.px(24.0));
-                    ui.alpha = alpha;
-                    match picked {
-                        Some(inspect::DiffPick::Hunk(k, on)) => {
-                            if let Some(r) = &mut self.review {
-                                r.accepted[k] = on;
-                            }
-                        }
-                        Some(inspect::DiffPick::Line(path, line, sign)) => p.comment_on = Some((path, line, sign)),
-                        Some(inspect::DiffPick::Unfold(path, start)) => match git::text(&a.folder, &source, &path) {
-                            Some(text) => {
-                                p.texts.insert(path.clone(), text.lines().map(String::from).collect());
-                                p.unfolded.insert((path, start));
-                            }
-                            None => self.notice = Some("Could not read the file to show those lines".into()),
-                        },
-                        Some(inspect::DiffPick::Refold(path, start)) => {
-                            p.unfolded.remove(&(path, start));
-                        }
-                        Some(inspect::DiffPick::Reach(..)) | None => {}
-                    }
+                    self.diff_tab(ui, p, a, &touched, view, focused, slide);
                 } else if p.tab == TERMINAL_TAB {
                     self.terminal(ui, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, focused, &mut p.scroll);
                 } else if let Some(dir) = task.as_deref().filter(|_| on_task) {
@@ -1263,149 +1142,9 @@ impl Shell {
                 ui.describe("statusline", Role::Label, line.clone(), at);
             }
         } else if p.card() && !p.settings {
-            let group = p.group();
-            let (icon, name, body, key) = match (group, p.kind()) {
-                (Some((g, _)), _) => (GROUPS[g].icon, GROUPS[g].name, GROUPS[g].name, "group-title"),
-                (_, "remotes") => (FOLDER_ICON, "Remotes", "remotes", "remotes-title"),
-                (_, "dashboard") => (VIEW, "Dashboard", "dashboard", "dashboard-title"),
-                (_, "doctor") => (help::HEALTH, "Doctor", "doctor", "doctor-title"),
-                (_, "report") => (MAX_WARNING, "Report a bug", "report", "report-title"),
-                (_, "issue") => (FEEDBACK, "New issue", "new issue", "issue-head"),
-                (_, "pull") => (HANDOFF, "Pull request", "pull request", "pull-title"),
-                (_, "about") => (help::ABOUT, "About Nova", "about", "about-title"),
-                _ => (help::NOTES, "Release notes", "release notes", "notes-title"),
-            };
-            let place = match p.folder.as_deref().filter(|_| p.setup).and_then(crate::remote::name) {
-                Some(n) => Some(format!("{name} · {n}")),
-                None if p.pull => Some(self.code.review.title()),
-                None => p.folder.as_deref().filter(|_| p.claude || p.connectors || p.memory || p.skills || p.plugins || p.projects).and_then(crate::config::folder_shown).map(|n| format!("{name} · {n}")),
-            };
-            let name = place.as_deref().unwrap_or(name);
-            let row = Rect::new(x, rect.y, inner_w, head);
-            let pin = self.header_buttons(ui, p, row, focused, "panel", body);
-            let pin = if p.dashboard { self.arrange_chip(ui, p, row, pin) } else if p.pull { self.pull_chips(ui, row, pin) } else if p.source { self.issue_chip(ui, row, pin) } else if p.worktrees { self.tidy_chips(ui, v, row, pin) } else { pin };
-            ui.text_in(icon, row, small, DIM, Font::Icon, None);
-            let title = Rect { x: x + ui.px(S24), w: pin.x - x - ui.px(S32), ..row };
-            ui.text_in(name, title, ui.px(14.0), TEXT, Font::Title, Some(title));
-            ui.describe(key, Role::Label, name, title);
-            p.handle = Rect { w: pin.x - x, ..row };
-            let mut area = Rect::new(x, row.y + head, inner_w, history - ui.px(S8));
-            let shelf = group.filter(|g| g.0 == library_card::LIBRARY && history > 1.0).map(|g| g.1);
-            let looking = shelf.is_some() && !self.library_query(ui).is_empty();
-            if let Some(at) = group.filter(|_| history > 1.0) {
-                let alpha = ui.alpha;
-                ui.alpha *= if looking && !self.library.here { 0.5 } else { 1.0 };
-                area = self.group_rail(ui, p, at, below_line(ui, area), v.store.agents.iter().map(|a| a.tasks.len()).sum(), focused);
-                ui.alpha = alpha;
-                split_lines(ui, rect, row.y + head, area.x);
-            }
-            let field = shelf.map(|at| {
-                let (field, rest) = self.library_bar(ui, p, at, area, focused);
-                area = rest;
-                field
-            });
-            let sought = shelf.filter(|_| !self.library_query(ui).is_empty());
-            let free = focused && p.adding.is_none() && p.file.as_ref().is_none_or(|f| !f.focus);
-            let (whole, focused) = (focused, focused && (sought.is_some() || shelf.is_none() || !self.library.typing));
-            if let Some(at) = sought {
-                self.library_results(ui, v, p, at, area, focused);
-            } else if history > 1.0 && p.artifacts {
-                self.artifacts_card(ui, v.store, p, area);
-            } else if history > 1.0 && p.cloud {
-                action = self.cloud_card(ui, p, area, focused);
-            } else if history > 1.0 && p.claude {
-                self.claude_card(ui, p, area, focused, None);
-            } else if history > 1.0 && p.tasks {
-                action = self.tasks_card(ui, v, p, area);
-            } else if history > 1.0 && (p.skills || p.plugins) {
-                self.skills_card(ui, p, area, focused);
-            } else if history > 1.0 && p.connectors {
-                self.connectors_card(ui, p, area, focused);
-            } else if history > 1.0 && p.setup {
-                action = self.setup_card(ui, p, area, focused);
-            } else if history > 1.0 && p.remotes {
-                self.remotes_card(ui, p, area, focused);
-            } else if history > 1.0 && p.memory {
-                self.memory_card(ui, p, area, focused);
-            } else if history > 1.0 && p.projects {
-                action = self.projects_card(ui, v, p, area, focused);
-            } else if history > 1.0 && p.history {
-                match self.history.draw(ui, &mut p.scroll, area, focused) {
-                    Some(super::super::history::Event::Insights) => self.insights(None),
-                    Some(super::super::history::Event::Open(path)) => _ = crate::platform::open(path),
-                    None => {}
-                }
-            } else if history > 1.0 && p.system {
-                self.system_card(ui, v.store, p, area, focused);
-            } else if history > 1.0 && p.doctor {
-                self.doctor_card(ui, p, area, focused);
-            } else if history > 1.0 && p.dashboard {
-                self.dashboard_card(ui, v, p, area, focused);
-            } else if history > 1.0 && p.about {
-                self.about_card(ui, p, area);
-            } else if history > 1.0 && p.report.is_some() {
-                self.report_card(ui, p, area, focused);
-            } else if history > 1.0 && p.notes {
-                self.notes_card(ui, p, area, focused);
-            } else if history > 1.0 && p.imports {
-                action = self.imports_card(ui, v.store, p, area, focused).or(action);
-            } else if history > 1.0 && p.devices {
-                self.devices_card(ui, p, area, focused);
-            } else if history > 1.0 && p.workflows {
-                self.workflows_card(ui, p, area, focused);
-            } else if history > 1.0 && p.issue {
-                self.issue_card(ui, p, below_line(ui, area), focused);
-            } else if history > 1.0 && p.pull {
-                action = self.pull_card(ui, below_line(ui, area), focused);
-            } else if history > 1.0 && p.source {
-                action = self.source_card(ui, v, p, area, focused);
-            } else if history > 1.0 && p.worktrees {
-                self.worktrees_card(ui, v, p, area, focused);
-            } else if history > 1.0 && p.vault {
-                action = self.vault_card(ui, p, area, focused).or(action);
-            } else if history > 1.0 && p.lessons {
-                self.lessons_card(ui, p, area, focused);
-            } else if history > 1.0 && p.rules {
-                self.rules_card(ui, p, area, focused);
-            } else if history > 1.0 {
-                action = self.schedules_card(ui, v, p, area, focused);
-            }
-            if let Some((g, at)) = group.filter(|_| free) {
-                let tabs = GROUPS[g].tabs;
-                self.turn_to = self.tab_step(ui).map(|s| tabs[cycle(at, s, tabs.len())].0).or(self.turn_to);
-            }
-            if whole && ui.key(NamedKey::Escape) {
-                (p.closing, self.open) = (true, false);
-            }
-            if let Some((field, at)) = field.zip(shelf) {
-                let name = GROUPS[library_card::LIBRARY].tabs[at].2;
-                let (ghost, tip) = match self.library.here {
-                    _ if at >= library_card::SEARCHED => ("Search the library".to_string(), "Searches Artifacts, Skills, Plugins and Connectors (Ctrl+F)".into()),
-                    true => (format!("Search {name}"), format!("Searches only {name} (Ctrl+F). Press Ctrl+F again for the whole library")),
-                    false => ("Search the library".to_string(), format!("Searches Artifacts, Skills, Plugins and Connectors (Ctrl+F). Press Ctrl+F again for only {name}")),
-                };
-                search_bar(ui, self.library.input, field, whole && self.library.typing, &ghost, &tip, "library");
-            }
-            ui.alpha = 1.0;
-            return action;
+            return self.card_panel(ui, v, p, focused, rect, [x, inner_w, history]);
         } else if p.settings {
-            let row = Rect::new(x, rect.y, inner_w, head);
-            let pin = self.header_buttons(ui, p, row, focused, "settings", "settings");
-            ui.text_in(GEAR, row, small, DIM, Font::Icon, None);
-            let title = Rect { x: x + ui.px(S24), w: pin.x - x - ui.px(S32), ..row };
-            ui.text_in("Settings", title, ui.px(14.0), TEXT, Font::Title, Some(title));
-            ui.describe("settings-title", Role::Label, "Settings", title);
-            p.handle = Rect { w: pin.x - x, ..row };
-            if history > 1.0 {
-                let body = below_line(ui, Rect::new(x, row.y + head, inner_w, history));
-                split_lines(ui, rect, row.y + head, x + ui.px(RAIL_W + S32));
-                action = self.settings(ui, p, body, focused);
-            }
-            if focused && ui.key(NamedKey::Escape) {
-                (p.closing, self.open) = (true, false);
-            }
-            ui.alpha = 1.0;
-            return action;
+            return self.settings_panel(ui, p, focused, rect, [x, inner_w, history]);
         } else {
             let row = Rect::new(x, rect.y, inner_w, head);
             let end = if p.slotted && p.dock_t >= 1.0 { self.header_buttons(ui, p, row, focused, "chat", "new-chat-close").x - ui.px(S8) } else { x + inner_w };
@@ -1533,270 +1272,8 @@ impl Shell {
         let text = ui.inputs[p.input].text();
         let ghost = agent.and_then(|a| a.suggestion.clone()).filter(|_| text.is_empty() && blocked.is_none() && !waits && p.editing.is_none());
         if focused {
-            let listening = self.dictation.as_ref().is_some_and(|d| d.0 == p.input);
-            if blocked.is_none() && (shortcut(ui, self.config.key("dictate")) || (listening && ui.key(NamedKey::Escape))) {
-                self.dictate(p.input, hint(agent, &text));
-            }
-            if blocked.is_none() && sub.is_none() && shortcut(ui, self.config.key("talk")) {
-                self.talk(p.input, agent, &text);
-            }
-            if blocked.is_none() && shortcut(ui, self.config.key("stash")) {
-                let now = Draft { text: text.clone(), pastes: std::mem::take(&mut p.pastes), images: std::mem::take(&mut p.images), quotes: std::mem::take(&mut p.quotes), marks: std::mem::take(&mut p.marks) };
-                let back = self.stashes.remove(&here).unwrap_or_default();
-                if !now.is_empty() {
-                    self.stashes.insert(here.clone(), now);
-                }
-                // the words an undo brings back would name pastes that are stashed away
-                ui.set_input(p.input, &back.text);
-                (p.pastes, p.images, p.quotes, p.marks) = (back.pastes, back.images, back.quotes, back.marks);
-            }
-            if blocked.is_none() && p.outside.is_none() && shortcut(ui, self.config.key("editor")) {
-                match Outside::open(&text, p.input, self.repos.demo.is_some(), ui.time) {
-                    Ok(o) => p.outside = Some(o),
-                    Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
-                }
-            }
-            let folder = agent.map(|a| a.folder.clone()).or(self.config.folder.clone()).unwrap_or_default();
-            if !self.commands.contains_key(&folder) {
-                self.want = Some(folder.clone());
-            }
-            let commands = self.commands.get(&folder).filter(|l| !l.is_empty()).unwrap_or(&self.latest_commands);
-            let mut found = if blocked.is_some() || sub.is_some() { Vec::new() } else { matches(commands, &text) };
-            let known = |q: &str| crate::agents::slash::NATIVE.iter().map(|n| n.0).chain(commands.iter().map(|c| c.0.as_str())).any(|n| n == q);
-            let unknown = blocked.is_none() && sub.is_none() && found.is_empty() && text.strip_prefix('/').is_some_and(|q| !q.is_empty() && !q.contains(char::is_whitespace) && !known(q));
-            let token = text.rfind(char::is_whitespace).map_or(0, |i| i + 1);
-            let at = text[token..].strip_prefix('@').filter(|_| blocked.is_none() && found.is_empty());
-            let pings = sub.is_none() && text[..token].split_whitespace().all(|w| w.starts_with('@'));
-            if let Some(q) = at {
-                let asks = if pings { crate::ping::menu(q, &self.config) } else { Vec::new() };
-                let files = self.files.entry(folder.clone()).or_insert_with(|| if folder.as_os_str().is_empty() { Vec::new() } else { walk(&folder) });
-                found = agent.filter(|_| token == 0).map_or(Vec::new(), |a| crate::agents::relay::menu(v.store, a, q));
-                found.extend(asks);
-                found.extend(fuzzy(files, q).into_iter().filter(|f| f[1..] != *q));
-            }
-            if let Some(g) = ghost.as_ref().filter(|_| found.is_empty() && (ui.key(NamedKey::Tab) || ui.key(NamedKey::ArrowRight))) {
-                ui.edit_input(p.input, g);
-            }
-            let tab = !found.is_empty() && ui.key(NamedKey::Tab);
-            let recalled = p.recall.filter(|&i| self.prompts.get(i) == Some(&text));
-            if found.is_empty() && blocked.is_none() && (text.is_empty() || recalled.is_some()) && ui.key(NamedKey::ArrowUp) {
-                if let Some(a) = agent.filter(|_| recalled.is_none()) {
-                    let mut said: Vec<String> = a.messages.iter().filter(|m| m.typed() && !self.prompts.contains(&m.text)).map(|m| m.text.clone()).collect();
-                    said.dedup();
-                    self.prompts.splice(0..0, said);
-                    let over = self.prompts.len().saturating_sub(PROMPTS);
-                    self.prompts.drain(..over);
-                }
-                let at = recalled.unwrap_or(self.prompts.len());
-                if at > 0 {
-                    p.recall = Some(at - 1);
-                    ui.set_input(p.input, &self.prompts[at - 1]);
-                }
-            } else if blocked.is_none() && !ui.vim_normal(p.input) && shortcut(ui, "Ctrl+R") {
-                if recalled.is_none() {
-                    p.search = text.trim().to_lowercase();
-                }
-                let before = recalled.unwrap_or(self.prompts.len());
-                match self.prompts[..before].iter().rposition(|old| old.to_lowercase().contains(&p.search)) {
-                    Some(i) => {
-                        p.recall = Some(i);
-                        ui.set_input(p.input, &self.prompts[i]);
-                    }
-                    None => self.notice = Some(format!("No earlier prompt contains \"{}\"", p.search)),
-                }
-            } else if let Some(i) = recalled.filter(|_| ui.key(NamedKey::ArrowDown)) {
-                p.recall = (i + 1 < self.prompts.len()).then_some(i + 1);
-                ui.set_input(p.input, p.recall.map_or("", |i| self.prompts[i].as_str()));
-            }
-            let below = ui.menu_rows(outer).1 >= super::super::MENU_FLOOR;
-            let tall = Rect { y: outer.y, h: outer.h, ..rect };
-            let anchor = if below { tall } else { Rect { y: crown, h: outer.y + outer.h - crown, ..rect } };
-            if !found.is_empty() {
-                self.complete.closing = false;
-                let picked = ui.menu(&mut self.complete, anchor, !below, rect.w, &found);
-                if let Some(i) = picked.or(tab.then_some(self.complete.sel)) {
-                    let keep = if at.is_some() { &text[..token] } else { "" };
-                    ui.set_input(p.input, &format!("{keep}{} ", found[i].split('\t').next().unwrap_or_default()));
-                }
-                self.shown = found;
-            } else {
-                if unknown {
-                    (self.complete, self.shown) = (Menu::default(), Vec::new());
-                    let h = ui.px(ROW_HEAD);
-                    let r = Rect::new(rect.x, outer.y - ui.px(8.0) - h, rect.w, h);
-                    ui.popup(r, ui.px(ROUND_CARD), 1.0);
-                    ui.occlude(r);
-                    ui.text_in("No commands match", Rect { x: r.x + ui.px(16.0), ..r }, size, DIM, Font::Text, None);
-                    ui.describe("no-commands", Role::Label, "No commands match", r);
-                }
-                if !self.shown.is_empty() {
-                    self.complete.closing = true;
-                    ui.menu(&mut self.complete, anchor, !below, rect.w, &self.shown);
-                    if self.complete.done() {
-                        (self.complete, self.shown) = (Menu::default(), Vec::new());
-                    }
-                }
-            }
-            let comment = p.comment_on.clone().filter(|_| !text.trim().is_empty() && !ui.input.mods.shift_key());
-            let resend = p.editing.as_ref().filter(|_| blocked.is_none() && sub.is_none() && !ui.input.mods.shift_key() && !(text.trim().is_empty() && p.bare())).map(|e| (e.0.clone(), e.2));
-            let (mut sent, noted) = (false, !p.marks.is_empty());
-            if asking {
-            } else if ui.vim_escape(p.input, self.config.vim && blocked.is_none()) {
-            } else if p.editing.is_some() && ui.key(NamedKey::Escape) {
-                let draft = p.editing.take().map(|e| e.1).unwrap_or_default();
-                p.put(ui, draft);
-            } else if let Some(((at, anchor), a)) = resend.zip(agent).filter(|_| ui.key(NamedKey::Enter)) {
-                self.rewind_menu = Some((a.id.clone(), at, anchor, Menu { right: true, ..Menu::default() }, Some(crate::marks::join(&quote::lead(&p.quotes, &crate::agents::relay::real(&attach(draft::unfold(text.trim(), &p.pastes).trim(), &p.images, &folder))), &p.marks, &folder)), None));
-            } else if p.comment_on.is_some() && ui.key(NamedKey::Escape) {
-                p.comment_on = None;
-            } else if let Some((path, line, sign)) = comment.filter(|_| ui.key(NamedKey::Enter)) {
-                let id = agent.map_or(String::new(), |a| a.id.clone());
-                self.notes.entry(id).or_default().push(inspect::Note { path, line, sign, text: crate::agents::relay::real(text.trim()) });
-                inspect::save_notes(&self.notes);
-                ui.set_input(p.input, "");
-                p.comment_on = None;
-            } else if zoom > 0.0 && self.zoom.as_ref().is_some_and(|z| !z.leaving) && ui.key(NamedKey::Escape) {
-                self.toggle_zoom();
-            } else if field.is_some() && self.compose && !(p.slotted && text.is_empty() && p.bare()) && ui.key(NamedKey::Escape) {
-                self.compose = false;
-            } else if (dock < 1.0 || p.slotted) && ui.key(NamedKey::Escape) {
-                (p.closing, self.open) = (true, false);
-            } else if blocked.is_none() && !ui.input.mods.shift_key() && p.images.iter().any(|f| crate::remote::seen(&folder, f).is_none()) && ui.key(NamedKey::Enter) {
-                (self.notice_ok, self.notice) = (false, Some("Images on this PC cannot reach an SSH machine: remove them, or copy them there and give the path".into()));
-            } else if blocked.is_none() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter) && !(text.trim().is_empty() && p.bare()) {
-                let said = attach(draft::unfold(text.trim(), &p.pastes).trim(), &p.images, &folder);
-                let reaches = sub.is_none() && agent.is_some_and(|a| crate::agents::relay::to(v.store, a, &said).is_some());
-                let said = if reaches { said } else { crate::agents::relay::real(&said) };
-                let memory = said.strip_prefix('#').filter(|m| !m.contains('\n') && !m.starts_with('#')).map(str::trim).filter(|m| !m.is_empty());
-                let run = said.strip_prefix('!').map(str::trim).filter(|c| !c.is_empty());
-                let command = sub.is_none() && (memory.is_some() || run.is_some() || crate::agents::slash::named(&said));
-                let quotes: &[String] = if command { &[] } else { &p.quotes };
-                let to = said.split_once(char::is_whitespace).filter(|_| !quotes.is_empty() && agent.is_some_and(|a| crate::agents::relay::to(v.store, a, &said).is_some()));
-                let prompt = to.map_or_else(|| quote::lead(quotes, &said), |(name, said)| format!("{name} {}", quote::lead(quotes, said.trim())));
-                let whole = if command { prompt.clone() } else { crate::marks::join(&prompt, &p.marks, &folder) };
-                sent = match sub {
-                    Some(s) => crate::agents::relay::send(v.store, &s.id, &whole).is_ok(),
-                    None => !agent.and_then(|a| crate::agents::relay::to(v.store, a, &whole)).is_some_and(|r| r.is_err()),
-                };
-                if sent {
-                    (p.outside, p.pastes, p.images) = (None, Vec::new(), Vec::new());
-                    if !command {
-                        p.quotes.clear();
-                    }
-                }
-                let kept = crate::agents::relay::real(&prompt);
-                self.prompts.retain(|old| *old != kept);
-                if !kept.is_empty() {
-                    self.prompts.push(kept);
-                }
-                if self.prompts.len() > PROMPTS {
-                    self.prompts.remove(0);
-                }
-                if let Some(file) = crate::config::prompts_path().filter(|_| self.repos.demo.is_none()) {
-                    _ = file.parent().map(std::fs::create_dir_all);
-                    _ = std::fs::write(file, serde_json::to_string(&self.prompts).unwrap_or_default());
-                }
-                p.recall = None;
-                if let Some(s) = sub {
-                    match crate::agents::relay::send(v.store, &s.id, &whole) {
-                        Ok((root, said)) => {
-                            p.marks.clear();
-                            ui.set_input(p.input, "");
-                            action = Some(Action::Send(root, said));
-                        }
-                        Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
-                    }
-                } else if memory.is_some_and(|line| self.nova_line(&folder, line)) {
-                    ui.set_input(p.input, "");
-                } else if let Some(line) = memory {
-                    ui.set_input(p.input, "");
-                    let file = crate::remote::local(&folder).unwrap_or_default().join("CLAUDE.md");
-                    let far = crate::remote::local(&folder).is_none().then(|| std::io::Error::other("it is on an SSH machine, so ask the agent to add the line there"));
-                    let added = far.map_or_else(|| std::fs::OpenOptions::new().create(true).append(true).open(&file).and_then(|mut f| std::io::Write::write_all(&mut f, format!("\n- {line}\n").as_bytes())), Err);
-                    self.notice_ok = added.is_ok();
-                    self.notice = Some(match added {
-                        Ok(()) => format!("Added to {}", privacy::place(&file)),
-                        Err(e) => format!("Could not add to CLAUDE.md: {e}"),
-                    });
-                } else if let Some(id) = agent.map(|a| &a.id).filter(|id| prompt == "/goal" && self.goals.contains_key(*id)) {
-                    self.edit_goal(ui, p, id);
-                } else if agent.is_none() && prompt == "/goal" {
-                    (self.notice_ok, self.notice) = (false, Some(crate::goal::HOW.into()));
-                } else if let Some((name, args)) = crate::agents::slash::native(&prompt).filter(|_| agent.is_some() || crate::goal::asked(&prompt).is_none()) {
-                    ui.set_input(p.input, "");
-                    if agent.is_none() {
-                        (p.closing, self.open) = (true, false);
-                    }
-                    action = Some(Action::Slash(agent.map(|a| a.id.clone()), name.into(), args.into()));
-                } else if let Some(command) = run {
-                    ui.set_input(p.input, "");
-                    let (done, target, command, dir) = (self.shelled.clone(), agent.map(|a| a.id.clone()), command.to_string(), folder.clone());
-                    std::thread::spawn(move || {
-                        let mut cmd = crate::agents::statusline::shell();
-                        cmd.arg(&command).current_dir(&dir);
-                        #[cfg(windows)]
-                        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
-                        let far = crate::remote::split(&dir).is_some();
-                        let out = if far { crate::remote::output(&dir, &["sh", "-c", &command], None) } else { cmd.output() }.map_or_else(|e| e.to_string(), |o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)));
-                        let mut out: String = out.trim_end().chars().take(SHELL_CHARS).collect();
-                        if out.is_empty() {
-                            out = "(no output)".into();
-                        }
-                        done.lock().unwrap().push((target, format!("I ran `{command}` in the shell:\n```\n{out}\n```")));
-                    });
-                    if agent.is_none() {
-                        (p.closing, self.open) = (true, false);
-                    }
-                } else if let Some((picks, rest)) = crate::ping::leading(&text, &self.config).filter(|_| !reaches && p.lead.is_none()) {
-                    let words = text.trim();
-                    let asked = whole.replacen(words[..words.len() - rest.len()].trim_end(), "", 1).trim().to_string();
-                    if rest.is_empty() && p.bare() {
-                        (self.notice_ok, self.notice) = (false, Some(format!("Write what to ask {} after its name", picks[0].name)));
-                    } else {
-                        ui.set_input(p.input, "");
-                        if agent.is_none() {
-                            (p.closing, p.sent, self.open) = (true, true, false);
-                        }
-                        action = Some(Action::Ping(agent.map(|a| a.id.clone()), picks, asked));
-                    }
-                } else if let Some(Err(e)) = agent.and_then(|a| crate::agents::relay::to(v.store, a, &whole)) {
-                    (self.notice_ok, self.notice) = (false, Some(e));
-                } else {
-                    let prompt = agent.and_then(|a| crate::agents::relay::to(v.store, a, &whole)).and_then(Result::ok).map_or(whole, |r| r.1);
-                    self.noted.append(&mut p.marks);
-                    self.noted.drain(..self.noted.len().saturating_sub(NOTED));
-                    match agent {
-                        Some(a) if waits || (a.busy() && !ui.input.mods.control_key()) => {
-                            ui.set_input(p.input, "");
-                            crate::agents::relay::enqueue(self.queued.entry(a.id.clone()).or_default(), &prompt);
-                        }
-                        Some(a) => {
-                            ui.set_input(p.input, "");
-                            action = Some(Action::Send(a.id.clone(), prompt));
-                        }
-                        None => {
-                            (p.closing, p.sent, self.open) = (true, true, false);
-                            self.unrouted = self.skip_rule.take().is_some_and(|s| crate::workflows::routed(&self.config, crate::workflows::Act::NewChat, &prompt).is_some_and(|r| r.name == s));
-                            action = Some(match p.lead.take() {
-                                Some(folder) => Action::Lead(folder, prompt),
-                                None => Action::Launch(prompt),
-                            });
-                        }
-                    }
-                }
-            } else if text.is_empty() && agent.is_some_and(|a| self.queued.contains_key(&a.id)) && ui.key(NamedKey::Backspace) {
-                if let Some(q) = agent.and_then(|a| self.queued.remove(&a.id)) {
-                    self.unhold(ui, p, &q);
-                }
-            }
-            if let Some(id) = p.aim.as_ref().filter(|_| sent && noted && p.marks.is_empty()) {
-                self.previews.page(id).unmark();
-            }
-            if let Some(back) = (sent && !p.closing && ui.inputs[p.input].text().is_empty()).then(|| self.stashes.remove(&here)).flatten() {
-                let quotes = std::mem::take(&mut p.quotes).into_iter().chain(back.quotes).collect();
-                let marks = std::mem::take(&mut p.marks).into_iter().chain(back.marks).collect();
-                p.put(ui, Draft { quotes, marks, ..back });
-            }
+            let typing = Typing { agent, sub, blocked, text: &text, ghost: ghost.as_deref(), here: &here, waits, asking, zoomed: zoom > 0.0, docked: dock >= 1.0, shared_box: field.is_some(), rect, outer, crown };
+            action = self.type_prompt(ui, v, p, typing).or(action);
         }
         let text = ui.inputs[p.input].text();
         let mic = if blocked.is_none() { ui.px(S32) } else { 0.0 };
@@ -2067,6 +1544,582 @@ impl Shell {
         let back = crate::agents::relay::queued(queue, crate::agents::relay::typed, "\n\n");
         let draft = quote::before(&back, p.draft(ui), &self.noted);
         p.put(ui, draft);
+    }
+
+    fn card_panel(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, focused: bool, rect: Rect, [x, inner_w, history]: [f32; 3]) -> Option<Action> {
+        let (small, head, mut action) = (ui.px(13.0), ui.px(ROW_HEAD), None);
+        let group = p.group();
+        let (icon, name, body, key) = match (group, p.kind()) {
+            (Some((g, _)), _) => (GROUPS[g].icon, GROUPS[g].name, GROUPS[g].name, "group-title"),
+            (_, "remotes") => (FOLDER_ICON, "Remotes", "remotes", "remotes-title"),
+            (_, "dashboard") => (VIEW, "Dashboard", "dashboard", "dashboard-title"),
+            (_, "doctor") => (help::HEALTH, "Doctor", "doctor", "doctor-title"),
+            (_, "report") => (MAX_WARNING, "Report a bug", "report", "report-title"),
+            (_, "issue") => (FEEDBACK, "New issue", "new issue", "issue-head"),
+            (_, "pull") => (HANDOFF, "Pull request", "pull request", "pull-title"),
+            (_, "about") => (help::ABOUT, "About Nova", "about", "about-title"),
+            _ => (help::NOTES, "Release notes", "release notes", "notes-title"),
+        };
+        let place = match p.folder.as_deref().filter(|_| p.setup).and_then(crate::remote::name) {
+            Some(n) => Some(format!("{name} · {n}")),
+            None if p.pull => Some(self.code.review.title()),
+            None => p.folder.as_deref().filter(|_| p.claude || p.connectors || p.memory || p.skills || p.plugins || p.projects).and_then(crate::config::folder_shown).map(|n| format!("{name} · {n}")),
+        };
+        let name = place.as_deref().unwrap_or(name);
+        let row = Rect::new(x, rect.y, inner_w, head);
+        let pin = self.header_buttons(ui, p, row, focused, "panel", body);
+        let pin = if p.dashboard { self.arrange_chip(ui, p, row, pin) } else if p.pull { self.pull_chips(ui, row, pin) } else if p.source { self.issue_chip(ui, row, pin) } else if p.worktrees { self.tidy_chips(ui, v, row, pin) } else { pin };
+        ui.text_in(icon, row, small, DIM, Font::Icon, None);
+        let title = Rect { x: x + ui.px(S24), w: pin.x - x - ui.px(S32), ..row };
+        ui.text_in(name, title, ui.px(14.0), TEXT, Font::Title, Some(title));
+        ui.describe(key, Role::Label, name, title);
+        p.handle = Rect { w: pin.x - x, ..row };
+        let mut area = Rect::new(x, row.y + head, inner_w, history - ui.px(S8));
+        let shelf = group.filter(|g| g.0 == library_card::LIBRARY && history > 1.0).map(|g| g.1);
+        let looking = shelf.is_some() && !self.library_query(ui).is_empty();
+        if let Some(at) = group.filter(|_| history > 1.0) {
+            let alpha = ui.alpha;
+            ui.alpha *= if looking && !self.library.here { 0.5 } else { 1.0 };
+            area = self.group_rail(ui, p, at, below_line(ui, area), v.store.agents.iter().map(|a| a.tasks.len()).sum(), focused);
+            ui.alpha = alpha;
+            split_lines(ui, rect, row.y + head, area.x);
+        }
+        let field = shelf.map(|at| {
+            let (field, rest) = self.library_bar(ui, p, at, area, focused);
+            area = rest;
+            field
+        });
+        let sought = shelf.filter(|_| !self.library_query(ui).is_empty());
+        let free = focused && p.adding.is_none() && p.file.as_ref().is_none_or(|f| !f.focus);
+        let (whole, focused) = (focused, focused && (sought.is_some() || shelf.is_none() || !self.library.typing));
+        if let Some(at) = sought {
+            self.library_results(ui, v, p, at, area, focused);
+        } else if history > 1.0 && p.artifacts {
+            self.artifacts_card(ui, v.store, p, area);
+        } else if history > 1.0 && p.cloud {
+            action = self.cloud_card(ui, p, area, focused);
+        } else if history > 1.0 && p.claude {
+            self.claude_card(ui, p, area, focused, None);
+        } else if history > 1.0 && p.tasks {
+            action = self.tasks_card(ui, v, p, area);
+        } else if history > 1.0 && (p.skills || p.plugins) {
+            self.skills_card(ui, p, area, focused);
+        } else if history > 1.0 && p.connectors {
+            self.connectors_card(ui, p, area, focused);
+        } else if history > 1.0 && p.setup {
+            action = self.setup_card(ui, p, area, focused);
+        } else if history > 1.0 && p.remotes {
+            self.remotes_card(ui, p, area, focused);
+        } else if history > 1.0 && p.memory {
+            self.memory_card(ui, p, area, focused);
+        } else if history > 1.0 && p.projects {
+            action = self.projects_card(ui, v, p, area, focused);
+        } else if history > 1.0 && p.history {
+            match self.history.draw(ui, &mut p.scroll, area, focused) {
+                Some(super::super::history::Event::Insights) => self.insights(None),
+                Some(super::super::history::Event::Open(path)) => _ = crate::platform::open(path),
+                None => {}
+            }
+        } else if history > 1.0 && p.system {
+            self.system_card(ui, v.store, p, area, focused);
+        } else if history > 1.0 && p.doctor {
+            self.doctor_card(ui, p, area, focused);
+        } else if history > 1.0 && p.dashboard {
+            self.dashboard_card(ui, v, p, area, focused);
+        } else if history > 1.0 && p.about {
+            self.about_card(ui, p, area);
+        } else if history > 1.0 && p.report.is_some() {
+            self.report_card(ui, p, area, focused);
+        } else if history > 1.0 && p.notes {
+            self.notes_card(ui, p, area, focused);
+        } else if history > 1.0 && p.imports {
+            action = self.imports_card(ui, v.store, p, area, focused).or(action);
+        } else if history > 1.0 && p.devices {
+            self.devices_card(ui, p, area, focused);
+        } else if history > 1.0 && p.workflows {
+            self.workflows_card(ui, p, area, focused);
+        } else if history > 1.0 && p.issue {
+            self.issue_card(ui, p, below_line(ui, area), focused);
+        } else if history > 1.0 && p.pull {
+            action = self.pull_card(ui, below_line(ui, area), focused);
+        } else if history > 1.0 && p.source {
+            action = self.source_card(ui, v, p, area, focused);
+        } else if history > 1.0 && p.worktrees {
+            self.worktrees_card(ui, v, p, area, focused);
+        } else if history > 1.0 && p.vault {
+            action = self.vault_card(ui, p, area, focused).or(action);
+        } else if history > 1.0 && p.lessons {
+            self.lessons_card(ui, p, area, focused);
+        } else if history > 1.0 && p.rules {
+            self.rules_card(ui, p, area, focused);
+        } else if history > 1.0 {
+            action = self.schedules_card(ui, v, p, area, focused);
+        }
+        if let Some((g, at)) = group.filter(|_| free) {
+            let tabs = GROUPS[g].tabs;
+            self.turn_to = self.tab_step(ui).map(|s| tabs[cycle(at, s, tabs.len())].0).or(self.turn_to);
+        }
+        if whole && ui.key(NamedKey::Escape) {
+            (p.closing, self.open) = (true, false);
+        }
+        if let Some((field, at)) = field.zip(shelf) {
+            let name = GROUPS[library_card::LIBRARY].tabs[at].2;
+            let (ghost, tip) = match self.library.here {
+                _ if at >= library_card::SEARCHED => ("Search the library".to_string(), "Searches Artifacts, Skills, Plugins and Connectors (Ctrl+F)".into()),
+                true => (format!("Search {name}"), format!("Searches only {name} (Ctrl+F). Press Ctrl+F again for the whole library")),
+                false => ("Search the library".to_string(), format!("Searches Artifacts, Skills, Plugins and Connectors (Ctrl+F). Press Ctrl+F again for only {name}")),
+            };
+            search_bar(ui, self.library.input, field, whole && self.library.typing, &ghost, &tip, "library");
+        }
+        ui.alpha = 1.0;
+        action
+    }
+
+    fn settings_panel(&mut self, ui: &mut Ui, p: &mut Panel, focused: bool, rect: Rect, [x, inner_w, history]: [f32; 3]) -> Option<Action> {
+        let (small, head, mut action) = (ui.px(13.0), ui.px(ROW_HEAD), None);
+        let row = Rect::new(x, rect.y, inner_w, head);
+        let pin = self.header_buttons(ui, p, row, focused, "settings", "settings");
+        ui.text_in(GEAR, row, small, DIM, Font::Icon, None);
+        let title = Rect { x: x + ui.px(S24), w: pin.x - x - ui.px(S32), ..row };
+        ui.text_in("Settings", title, ui.px(14.0), TEXT, Font::Title, Some(title));
+        ui.describe("settings-title", Role::Label, "Settings", title);
+        p.handle = Rect { w: pin.x - x, ..row };
+        if history > 1.0 {
+            let body = below_line(ui, Rect::new(x, row.y + head, inner_w, history));
+            split_lines(ui, rect, row.y + head, x + ui.px(RAIL_W + S32));
+            action = self.settings(ui, p, body, focused);
+        }
+        if focused && ui.key(NamedKey::Escape) {
+            (p.closing, self.open) = (true, false);
+        }
+        ui.alpha = 1.0;
+        action
+    }
+
+    fn type_prompt(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, typing: Typing) -> Option<Action> {
+        let Typing { agent, sub, blocked, text, ghost, here, waits, asking, zoomed, docked, shared_box, rect, outer, crown } = typing;
+        let mut action = None;
+        let listening = self.dictation.as_ref().is_some_and(|d| d.0 == p.input);
+        if blocked.is_none() && (shortcut(ui, self.config.key("dictate")) || (listening && ui.key(NamedKey::Escape))) {
+            self.dictate(p.input, hint(agent, text));
+        }
+        if blocked.is_none() && sub.is_none() && shortcut(ui, self.config.key("talk")) {
+            self.talk(p.input, agent, text);
+        }
+        if blocked.is_none() && shortcut(ui, self.config.key("stash")) {
+            let now = Draft { text: text.into(), pastes: std::mem::take(&mut p.pastes), images: std::mem::take(&mut p.images), quotes: std::mem::take(&mut p.quotes), marks: std::mem::take(&mut p.marks) };
+            let back = self.stashes.remove(here).unwrap_or_default();
+            if !now.is_empty() {
+                self.stashes.insert(here.into(), now);
+            }
+            // the words an undo brings back would name pastes that are stashed away
+            ui.set_input(p.input, &back.text);
+            (p.pastes, p.images, p.quotes, p.marks) = (back.pastes, back.images, back.quotes, back.marks);
+        }
+        if blocked.is_none() && p.outside.is_none() && shortcut(ui, self.config.key("editor")) {
+            match Outside::open(text, p.input, self.repos.demo.is_some(), ui.time) {
+                Ok(o) => p.outside = Some(o),
+                Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
+            }
+        }
+        let folder = agent.map(|a| a.folder.clone()).or(self.config.folder.clone()).unwrap_or_default();
+        if !self.commands.contains_key(&folder) {
+            self.want = Some(folder.clone());
+        }
+        let commands = self.commands.get(&folder).filter(|l| !l.is_empty()).unwrap_or(&self.latest_commands);
+        let mut found = if blocked.is_some() || sub.is_some() { Vec::new() } else { matches(commands, text) };
+        let known = |q: &str| crate::agents::slash::NATIVE.iter().map(|n| n.0).chain(commands.iter().map(|c| c.0.as_str())).any(|n| n == q);
+        let unknown = blocked.is_none() && sub.is_none() && found.is_empty() && text.strip_prefix('/').is_some_and(|q| !q.is_empty() && !q.contains(char::is_whitespace) && !known(q));
+        let token = text.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+        let at = text[token..].strip_prefix('@').filter(|_| blocked.is_none() && found.is_empty());
+        let pings = sub.is_none() && text[..token].split_whitespace().all(|w| w.starts_with('@'));
+        if let Some(q) = at {
+            let asks = if pings { crate::ping::menu(q, &self.config) } else { Vec::new() };
+            let files = self.files.entry(folder.clone()).or_insert_with(|| if folder.as_os_str().is_empty() { Vec::new() } else { walk(&folder) });
+            found = agent.filter(|_| token == 0).map_or(Vec::new(), |a| crate::agents::relay::menu(v.store, a, q));
+            found.extend(asks);
+            found.extend(fuzzy(files, q).into_iter().filter(|f| f[1..] != *q));
+        }
+        if let Some(g) = ghost.filter(|_| found.is_empty() && (ui.key(NamedKey::Tab) || ui.key(NamedKey::ArrowRight))) {
+            ui.edit_input(p.input, g);
+        }
+        let tab = !found.is_empty() && ui.key(NamedKey::Tab);
+        let recalled = p.recall.filter(|&i| self.prompts.get(i).is_some_and(|old| old == text));
+        if found.is_empty() && blocked.is_none() && (text.is_empty() || recalled.is_some()) && ui.key(NamedKey::ArrowUp) {
+            if let Some(a) = agent.filter(|_| recalled.is_none()) {
+                let mut said: Vec<String> = a.messages.iter().filter(|m| m.typed() && !self.prompts.contains(&m.text)).map(|m| m.text.clone()).collect();
+                said.dedup();
+                self.prompts.splice(0..0, said);
+                let over = self.prompts.len().saturating_sub(PROMPTS);
+                self.prompts.drain(..over);
+            }
+            let at = recalled.unwrap_or(self.prompts.len());
+            if at > 0 {
+                p.recall = Some(at - 1);
+                ui.set_input(p.input, &self.prompts[at - 1]);
+            }
+        } else if blocked.is_none() && !ui.vim_normal(p.input) && shortcut(ui, "Ctrl+R") {
+            if recalled.is_none() {
+                p.search = text.trim().to_lowercase();
+            }
+            let before = recalled.unwrap_or(self.prompts.len());
+            match self.prompts[..before].iter().rposition(|old| old.to_lowercase().contains(&p.search)) {
+                Some(i) => {
+                    p.recall = Some(i);
+                    ui.set_input(p.input, &self.prompts[i]);
+                }
+                None => self.notice = Some(format!("No earlier prompt contains \"{}\"", p.search)),
+            }
+        } else if let Some(i) = recalled.filter(|_| ui.key(NamedKey::ArrowDown)) {
+            p.recall = (i + 1 < self.prompts.len()).then_some(i + 1);
+            ui.set_input(p.input, p.recall.map_or("", |i| self.prompts[i].as_str()));
+        }
+        let below = ui.menu_rows(outer).1 >= super::super::MENU_FLOOR;
+        let tall = Rect { y: outer.y, h: outer.h, ..rect };
+        let anchor = if below { tall } else { Rect { y: crown, h: outer.y + outer.h - crown, ..rect } };
+        if !found.is_empty() {
+            self.complete.closing = false;
+            let picked = ui.menu(&mut self.complete, anchor, !below, rect.w, &found);
+            if let Some(i) = picked.or(tab.then_some(self.complete.sel)) {
+                let keep = if at.is_some() { &text[..token] } else { "" };
+                ui.set_input(p.input, &format!("{keep}{} ", found[i].split('\t').next().unwrap_or_default()));
+            }
+            self.shown = found;
+        } else {
+            if unknown {
+                (self.complete, self.shown) = (Menu::default(), Vec::new());
+                let h = ui.px(ROW_HEAD);
+                let r = Rect::new(rect.x, outer.y - ui.px(8.0) - h, rect.w, h);
+                ui.popup(r, ui.px(ROUND_CARD), 1.0);
+                ui.occlude(r);
+                ui.text_in("No commands match", Rect { x: r.x + ui.px(16.0), ..r }, ui.px(13.0), DIM, Font::Text, None);
+                ui.describe("no-commands", Role::Label, "No commands match", r);
+            }
+            if !self.shown.is_empty() {
+                self.complete.closing = true;
+                ui.menu(&mut self.complete, anchor, !below, rect.w, &self.shown);
+                if self.complete.done() {
+                    (self.complete, self.shown) = (Menu::default(), Vec::new());
+                }
+            }
+        }
+        let comment = p.comment_on.clone().filter(|_| !text.trim().is_empty() && !ui.input.mods.shift_key());
+        let resend = p.editing.as_ref().filter(|_| blocked.is_none() && sub.is_none() && !ui.input.mods.shift_key() && !(text.trim().is_empty() && p.bare())).map(|e| (e.0.clone(), e.2));
+        let (mut sent, noted) = (false, !p.marks.is_empty());
+        if asking {
+        } else if ui.vim_escape(p.input, self.config.vim && blocked.is_none()) {
+        } else if p.editing.is_some() && ui.key(NamedKey::Escape) {
+            let draft = p.editing.take().map(|e| e.1).unwrap_or_default();
+            p.put(ui, draft);
+        } else if let Some(((at, anchor), a)) = resend.zip(agent).filter(|_| ui.key(NamedKey::Enter)) {
+            self.rewind_menu = Some((a.id.clone(), at, anchor, Menu { right: true, ..Menu::default() }, Some(crate::marks::join(&quote::lead(&p.quotes, &crate::agents::relay::real(&attach(draft::unfold(text.trim(), &p.pastes).trim(), &p.images, &folder))), &p.marks, &folder)), None));
+        } else if p.comment_on.is_some() && ui.key(NamedKey::Escape) {
+            p.comment_on = None;
+        } else if let Some((path, line, sign)) = comment.filter(|_| ui.key(NamedKey::Enter)) {
+            let id = agent.map_or(String::new(), |a| a.id.clone());
+            self.notes.entry(id).or_default().push(inspect::Note { path, line, sign, text: crate::agents::relay::real(text.trim()) });
+            inspect::save_notes(&self.notes);
+            ui.set_input(p.input, "");
+            p.comment_on = None;
+        } else if zoomed && self.zoom.as_ref().is_some_and(|z| !z.leaving) && ui.key(NamedKey::Escape) {
+            self.toggle_zoom();
+        } else if shared_box && self.compose && !(p.slotted && text.is_empty() && p.bare()) && ui.key(NamedKey::Escape) {
+            self.compose = false;
+        } else if (!docked || p.slotted) && ui.key(NamedKey::Escape) {
+            (p.closing, self.open) = (true, false);
+        } else if blocked.is_none() && !ui.input.mods.shift_key() && p.images.iter().any(|f| crate::remote::seen(&folder, f).is_none()) && ui.key(NamedKey::Enter) {
+            (self.notice_ok, self.notice) = (false, Some("Images on this PC cannot reach an SSH machine: remove them, or copy them there and give the path".into()));
+        } else if blocked.is_none() && !ui.input.mods.shift_key() && ui.key(NamedKey::Enter) && !(text.trim().is_empty() && p.bare()) {
+            let said = attach(draft::unfold(text.trim(), &p.pastes).trim(), &p.images, &folder);
+            let reaches = sub.is_none() && agent.is_some_and(|a| crate::agents::relay::to(v.store, a, &said).is_some());
+            let said = if reaches { said } else { crate::agents::relay::real(&said) };
+            let memory = said.strip_prefix('#').filter(|m| !m.contains('\n') && !m.starts_with('#')).map(str::trim).filter(|m| !m.is_empty());
+            let run = said.strip_prefix('!').map(str::trim).filter(|c| !c.is_empty());
+            let command = sub.is_none() && (memory.is_some() || run.is_some() || crate::agents::slash::named(&said));
+            let quotes: &[String] = if command { &[] } else { &p.quotes };
+            let to = said.split_once(char::is_whitespace).filter(|_| !quotes.is_empty() && agent.is_some_and(|a| crate::agents::relay::to(v.store, a, &said).is_some()));
+            let prompt = to.map_or_else(|| quote::lead(quotes, &said), |(name, said)| format!("{name} {}", quote::lead(quotes, said.trim())));
+            let whole = if command { prompt.clone() } else { crate::marks::join(&prompt, &p.marks, &folder) };
+            sent = match sub {
+                Some(s) => crate::agents::relay::send(v.store, &s.id, &whole).is_ok(),
+                None => !agent.and_then(|a| crate::agents::relay::to(v.store, a, &whole)).is_some_and(|r| r.is_err()),
+            };
+            if sent {
+                (p.outside, p.pastes, p.images) = (None, Vec::new(), Vec::new());
+                if !command {
+                    p.quotes.clear();
+                }
+            }
+            let kept = crate::agents::relay::real(&prompt);
+            self.prompts.retain(|old| *old != kept);
+            if !kept.is_empty() {
+                self.prompts.push(kept);
+            }
+            if self.prompts.len() > PROMPTS {
+                self.prompts.remove(0);
+            }
+            if let Some(file) = crate::config::prompts_path().filter(|_| self.repos.demo.is_none()) {
+                _ = file.parent().map(std::fs::create_dir_all);
+                _ = std::fs::write(file, serde_json::to_string(&self.prompts).unwrap_or_default());
+            }
+            p.recall = None;
+            if let Some(s) = sub {
+                match crate::agents::relay::send(v.store, &s.id, &whole) {
+                    Ok((root, said)) => {
+                        p.marks.clear();
+                        ui.set_input(p.input, "");
+                        action = Some(Action::Send(root, said));
+                    }
+                    Err(e) => (self.notice_ok, self.notice) = (false, Some(e)),
+                }
+            } else if memory.is_some_and(|line| self.nova_line(&folder, line)) {
+                ui.set_input(p.input, "");
+            } else if let Some(line) = memory {
+                ui.set_input(p.input, "");
+                let file = crate::remote::local(&folder).unwrap_or_default().join("CLAUDE.md");
+                let far = crate::remote::local(&folder).is_none().then(|| std::io::Error::other("it is on an SSH machine, so ask the agent to add the line there"));
+                let added = far.map_or_else(|| std::fs::OpenOptions::new().create(true).append(true).open(&file).and_then(|mut f| std::io::Write::write_all(&mut f, format!("\n- {line}\n").as_bytes())), Err);
+                self.notice_ok = added.is_ok();
+                self.notice = Some(match added {
+                    Ok(()) => format!("Added to {}", privacy::place(&file)),
+                    Err(e) => format!("Could not add to CLAUDE.md: {e}"),
+                });
+            } else if let Some(id) = agent.map(|a| &a.id).filter(|id| prompt == "/goal" && self.goals.contains_key(*id)) {
+                self.edit_goal(ui, p, id);
+            } else if agent.is_none() && prompt == "/goal" {
+                (self.notice_ok, self.notice) = (false, Some(crate::goal::HOW.into()));
+            } else if let Some((name, args)) = crate::agents::slash::native(&prompt).filter(|_| agent.is_some() || crate::goal::asked(&prompt).is_none()) {
+                ui.set_input(p.input, "");
+                if agent.is_none() {
+                    (p.closing, self.open) = (true, false);
+                }
+                action = Some(Action::Slash(agent.map(|a| a.id.clone()), name.into(), args.into()));
+            } else if let Some(command) = run {
+                ui.set_input(p.input, "");
+                self.run_shell(agent, command, &folder);
+            if agent.is_none() {
+                    (p.closing, self.open) = (true, false);
+                }
+            } else if let Some((picks, rest)) = crate::ping::leading(text, &self.config).filter(|_| !reaches && p.lead.is_none()) {
+                let words = text.trim();
+                let asked = whole.replacen(words[..words.len() - rest.len()].trim_end(), "", 1).trim().to_string();
+                if rest.is_empty() && p.bare() {
+                    (self.notice_ok, self.notice) = (false, Some(format!("Write what to ask {} after its name", picks[0].name)));
+                } else {
+                    ui.set_input(p.input, "");
+                    if agent.is_none() {
+                        (p.closing, p.sent, self.open) = (true, true, false);
+                    }
+                    action = Some(Action::Ping(agent.map(|a| a.id.clone()), picks, asked));
+                }
+            } else if let Some(Err(e)) = agent.and_then(|a| crate::agents::relay::to(v.store, a, &whole)) {
+                (self.notice_ok, self.notice) = (false, Some(e));
+            } else {
+                let prompt = agent.and_then(|a| crate::agents::relay::to(v.store, a, &whole)).and_then(Result::ok).map_or(whole, |r| r.1);
+                self.noted.append(&mut p.marks);
+                self.noted.drain(..self.noted.len().saturating_sub(NOTED));
+                match agent {
+                    Some(a) if waits || (a.busy() && !ui.input.mods.control_key()) => {
+                        ui.set_input(p.input, "");
+                        crate::agents::relay::enqueue(self.queued.entry(a.id.clone()).or_default(), &prompt);
+                    }
+                    Some(a) => {
+                        ui.set_input(p.input, "");
+                        action = Some(Action::Send(a.id.clone(), prompt));
+                    }
+                    None => {
+                        (p.closing, p.sent, self.open) = (true, true, false);
+                        self.unrouted = self.skip_rule.take().is_some_and(|s| crate::workflows::routed(&self.config, crate::workflows::Act::NewChat, &prompt).is_some_and(|r| r.name == s));
+                        action = Some(match p.lead.take() {
+                            Some(folder) => Action::Lead(folder, prompt),
+                            None => Action::Launch(prompt),
+                        });
+                    }
+                }
+            }
+        } else if text.is_empty() && agent.is_some_and(|a| self.queued.contains_key(&a.id)) && ui.key(NamedKey::Backspace) {
+            if let Some(q) = agent.and_then(|a| self.queued.remove(&a.id)) {
+                self.unhold(ui, p, &q);
+            }
+        }
+        if let Some(id) = p.aim.as_ref().filter(|_| sent && noted && p.marks.is_empty()) {
+            self.previews.page(id).unmark();
+        }
+        if let Some(back) = (sent && !p.closing && ui.inputs[p.input].text().is_empty()).then(|| self.stashes.remove(here)).flatten() {
+            let quotes = std::mem::take(&mut p.quotes).into_iter().chain(back.quotes).collect();
+            let marks = std::mem::take(&mut p.marks).into_iter().chain(back.marks).collect();
+            p.put(ui, Draft { quotes, marks, ..back });
+        }
+        action
+    }
+
+    fn run_shell(&self, agent: Option<&Agent>, command: &str, folder: &Path) {
+        let (done, target, command, dir) = (self.shelled.clone(), agent.map(|a| a.id.clone()), command.to_string(), folder.to_path_buf());
+            std::thread::spawn(move || {
+                let mut cmd = crate::agents::statusline::shell();
+                cmd.arg(&command).current_dir(&dir);
+                #[cfg(windows)]
+                std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+                let far = crate::remote::split(&dir).is_some();
+                let out = if far { crate::remote::output(&dir, &["sh", "-c", &command], None) } else { cmd.output() }.map_or_else(|e| e.to_string(), |o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)));
+                let mut out: String = out.trim_end().chars().take(SHELL_CHARS).collect();
+                if out.is_empty() {
+                    out = "(no output)".into();
+                }
+                done.lock().unwrap().push((target, format!("I ran `{command}` in the shell:\n```\n{out}\n```")));
+            });
+    }
+
+    fn diff_tab(&mut self, ui: &mut Ui, p: &mut Panel, a: &Agent, touched: &Touched, view: Rect, focused: bool, slide: f32) {
+        let reviewing = self.review.as_ref().is_some_and(|r| a.pending_permission.as_ref().is_some_and(|q| q.request_id == r.request));
+        let source = p.diff_source.clone();
+        let (mut view, mut git) = (view, None);
+        if !reviewing {
+            let chips = Rect { x: view.x + slide * ui.px(28.0), h: ui.px(ROW_LIST), ..view };
+            self.diff_chips(ui, p, a, chips);
+            view = Rect { y: view.y + chips.h + ui.px(S8), h: (view.h - chips.h - ui.px(S8)).max(0.0), ..view };
+            if source != DiffSource::Session {
+                let (dir, s) = (a.folder.clone(), source.clone());
+                let every = Duration::from_secs(if matches!(source, DiffSource::Branches { head: None, .. }) { 5 } else { 60 });
+                git = self.git_diffs.get(&(a.folder.clone(), source.clone()), every, move || Arc::new(git::diff(&dir, &s)));
+            }
+        }
+        let mut empty = match (&source, git.as_deref()) {
+            (DiffSource::Session, _) => "No edits yet",
+            (_, None) => "Loading the diff…",
+            (_, Some(Err(e))) => e.as_str(),
+            (_, Some(Ok(_))) => "No changes",
+        };
+        let find_input = self.find_input;
+        let pending = self.review.as_ref().filter(|_| reviewing);
+        let (files, accepted, area): (Vec<(&str, &[Hunk])>, _, _) = match pending {
+            Some(r) => (vec![(r.path.as_str(), r.hunks.as_slice())], Some(r.accepted.as_slice()), view),
+            None => {
+                let all: Vec<(&str, &[Hunk])> = match git.as_deref() {
+                    Some(Ok(files)) => files.iter().map(|f| (f.0.as_str(), f.1.as_slice())).collect(),
+                    _ if source == DiffSource::Session => {
+                        let mut all: Vec<(&str, &[Hunk])> = touched.diffs.iter().map(|d| (d.path.as_str(), d.hunks.as_slice())).collect();
+                        all.sort_by_key(|d| d.0);
+                        all
+                    }
+                    _ => Vec::new(),
+                };
+                if p.diff_file.as_deref().is_some_and(|f| !all.iter().any(|d| d.0 == f)) {
+                    p.diff_file = None;
+                }
+                let tree_w = (view.w * 0.28).clamp(ui.px(150.0), ui.px(240.0));
+                if all.is_empty() || view.w < ui.px(480.0) {
+                    (all, None, view)
+                } else {
+                    let tree = Rect { x: view.x + slide * ui.px(28.0), w: tree_w, ..view };
+                    p.finding &= focused;
+                    if let Some(file) = find_files(ui, p, find_input, &a.folder, &all, &|f| touched.whose(a, f), tree).filter(|f| *f != p.diff_file) {
+                        (p.diff_file, p.scroll, p.file_t) = (file, Scroll::default(), 0.0);
+                    }
+                    let query = ui.inputs[find_input].text().to_lowercase();
+                    let searching = p.finding && !query.trim().is_empty();
+                    let shown: Vec<_> = all.into_iter().filter(|d| if searching { finds(&a.folder, d.0, &query) } else { p.diff_file.as_deref().is_none_or(|f| f == d.0) }).collect();
+                    if shown.is_empty() {
+                        empty = "No files match";
+                    }
+                    (shown, None, Rect { x: view.x + tree_w + ui.px(S8 + S32), w: view.w - tree_w - ui.px(S8 + S32), ..view })
+                }
+            }
+        };
+        // only a session file's newest edit matches the file on disk that fills its folds
+        let one = |f: &str| touched.by.get(f).is_none_or(|by| by.len() == 1 && !a.files.contains_key(f));
+        let foldable: Vec<bool> = files.iter().enumerate().map(|(i, f)| source != DiffSource::Session || (one(f.0) && (i == 0 || files[i - 1].0 != f.0))).collect();
+        let notes = self.notes.get(&a.id).map_or(&[][..], Vec::as_slice);
+        if accepted.is_none() {
+            let unread: Vec<&str> = files.iter().zip(&foldable).filter(|(f, ok)| **ok && f.0.ends_with(".ipynb") && !p.texts.contains_key(f.0)).map(|(f, _)| f.0).collect();
+            for path in unread {
+                let lines = git::text(&a.folder, &source, path).map_or_else(Vec::new, |t| t.lines().map(String::from).collect());
+                p.texts.insert(path.to_string(), lines);
+            }
+        }
+        ease(&mut p.file_t, 1.0, 10.0, ui.motion_dt());
+        let d = inspect::Diffs { files: &files, folder: &a.folder, accepted, split: self.config.diff_split, notes, commenting: p.comment_on.as_ref().map(|c| (c.0.as_str(), c.1, c.2)), unfolded: &p.unfolded, texts: &p.texts, foldable: &foldable, whose: &|f| touched.whose(a, f), empty, slots: None };
+        let alpha = ui.alpha;
+        ui.alpha *= p.file_t.clamp(0.0, 1.0);
+        let picked = inspect::diffs(ui, &d, &mut p.scroll, area, slide * ui.px(28.0) + (1.0 - p.file_t) * ui.px(24.0));
+        ui.alpha = alpha;
+        match picked {
+            Some(inspect::DiffPick::Hunk(k, on)) => {
+                if let Some(r) = &mut self.review {
+                    r.accepted[k] = on;
+                }
+            }
+            Some(inspect::DiffPick::Line(path, line, sign)) => p.comment_on = Some((path, line, sign)),
+            Some(inspect::DiffPick::Unfold(path, start)) => match git::text(&a.folder, &source, &path) {
+                Some(text) => {
+                    p.texts.insert(path.clone(), text.lines().map(String::from).collect());
+                    p.unfolded.insert((path, start));
+                }
+                None => self.notice = Some("Could not read the file to show those lines".into()),
+            },
+            Some(inspect::DiffPick::Refold(path, start)) => {
+                p.unfolded.remove(&(path, start));
+            }
+            Some(inspect::DiffPick::Reach(..)) | None => {}
+        }
+    }
+
+    fn send_comments(&mut self, ui: &mut Ui, a: &Agent, area: Rect, tabs: f32) -> Option<Action> {
+        let small = ui.px(13.0);
+        let notes = self.notes.get(&a.id).filter(|n| !n.is_empty())?;
+        let (label, room) = ui.counted_in(&format!("comments:{}", a.id), [notes.len() as f64], |[n]| format!("Send {}", inspect::plural(n as usize, "comment")));
+        let sw = ui.measure(&room, small, Font::Text) + ui.px(S24);
+        let send = Rect::new(area.x + area.w - sw, area.y, sw, tabs - ui.px(S8)).intersect(&area);
+        ui.fill(send, ui.px(ROUND), ACTION_FILL);
+        ui.text_in(&label, Rect { x: send.x + ui.px(S12), ..send }, small, TEXT, Font::Text, Some(area));
+        ui.hint(send, "Send the comments to the agent as feedback");
+        ui.describe("send-comments", Role::Button, label.clone(), send);
+        if !ui.clicked(send) {
+            return None;
+        }
+        let rel = |path: &str| Path::new(path).strip_prefix(&a.folder).map_or(path.to_string(), |r| r.display().to_string());
+        let lines: Vec<String> = notes.iter().map(|n| format!("- `{}` {}line {}: {}", rel(&n.path), if n.sign == '-' { "removed " } else { "" }, n.line, n.text)).collect();
+        self.notes.remove(&a.id);
+        inspect::save_notes(&self.notes);
+        Some(Action::Send(a.id.clone(), format!("Review comments on your changes:\n{}\n\nPlease address each one.", lines.join("\n"))))
+    }
+
+    fn tab_strip(&mut self, ui: &mut Ui, p: &mut Panel, (names, order, keyed): (&[&str], &[usize], usize), area: Rect, tabs: f32, solo: bool) {
+        let (Rect { x, y, w: inner_w, .. }, small) = (area, ui.px(13.0));
+        let mut spans = vec![Rect::default(); order.len()];
+        let mut tx = x;
+        let widths: Vec<f32> = order.iter().map(|&i| ui.measure(names[i], small, Font::Text)).collect();
+        let (count, words) = (order.len() as f32, widths.iter().sum::<f32>());
+        let room = inner_w - ui.px(2.0) * (count - 1.0);
+        let pad = ((room - words) / count).clamp(ui.px(S8), ui.px(S24));
+        let fit = (room / (words + pad * count)).min(1.0);
+        for (span, w) in spans.iter_mut().zip(&widths) {
+            *span = Rect::new(tx, y, ((w + pad) * fit).floor(), tabs - ui.px(S8));
+            tx += span.w + ui.px(2.0);
+        }
+        let track = Rect::new(x, y, tx - x - ui.px(2.0), tabs - ui.px(S8));
+        ui.fill(track.intersect(&area), ui.px(ROUND), HOVER);
+        if !solo {
+            tab_mark(ui, stretched(&spans, p.tab_pos), area);
+        }
+        for (at, (span, &i)) in spans.into_iter().zip(order).enumerate() {
+            let name = names[i];
+            let r = span.intersect(&area);
+            let hit = Rect { h: span.h.max(ui.px(ROW_LIST)), ..span }.intersect(&area);
+            let near = if solo { 0.0 } else { covered(p.tab_pos, at) };
+            if ui.clicked(hit) && (solo || i != p.tab) {
+                (p.tab, p.scroll, p.turned) = (i, Scroll::default(), true);
+            }
+            let node = ui.access.len();
+            let said = TAB_KEYS.get(i).filter(|_| i < keyed).map_or(name.to_string(), |k| format!("{name}, {}", self.config.key(k)));
+            ui.describe(format!("tab:{i}"), Role::Tab, said, hit);
+            ui.access[node].value = (i == p.tab && !solo).then(|| "selected".into());
+            let shown = if fit < 1.0 { ui.fit(name, small, Font::Text, span.w - pad * fit) } else { name.to_string() };
+            ui.text_in(&shown, Rect { x: span.x + (pad * fit * 0.5).round(), ..r }, small, blend(DIM, TEXT, near), Font::Text, Some(area));
+            if shown != name {
+                ui.hint(hit, name);
+            }
+        }
     }
 
     pub(super) fn strip(&mut self, ui: &mut Ui, p: &mut Panel, row: Rect, chips: &[(usize, usize, usize)], here: &str) -> Option<Action> {
