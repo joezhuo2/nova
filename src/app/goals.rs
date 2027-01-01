@@ -33,7 +33,7 @@ impl State {
             return;
         }
         let Some(a) = self.store.get(id) else { return };
-        let held = a.limited_until.is_some_and(|u| u > context::now()) || self.shell.config.paused(id) || self.shell.has_queued(id);
+        let held = a.limited_until.is_some_and(|u| u > util::now()) || self.shell.config.paused(id) || self.shell.has_queued(id);
         let Some(w) = self.persisting.get_mut(id) else { return };
         match w.turn_end(result, !a.tasks.is_empty()) {
             modes::Next::Send(text) if !held => _ = self.deliver_text(id, text),
@@ -105,7 +105,7 @@ impl State {
                 continue;
             }
             let Some(a) = self.store.get(&id) else { continue };
-            let limit = goal::Limit::of(a.limited_until, a.status == Status::Error, self.resets.iter().any(|r| r.0 == id), context::now());
+            let limit = goal::Limit::of(a.limited_until, a.status == Status::Error, self.resets.iter().any(|r| r.0 == id), util::now());
             let mine = |x: &&Agent| x.id == id || root_of(&self.store, &x.id) == id;
             let helps = |t: &agents::Task| t.kind.contains("agent") || t.kind.contains("workflow");
             let seen = goal::Seen {

@@ -6,7 +6,7 @@ impl State {
         let a = self.store.get(id).filter(|_| !text.is_empty())?;
         let said: Vec<(bool, &str)> = a.messages.iter().filter(|m| !m.thinking && m.text != skip && !m.text.starts_with(agents::handoff::MOVED)).map(|m| (m.user, m.text.as_str())).collect();
         let name = agents::acp::provider(&a.model).map_or("Claude", |p| p.0.name);
-        let why = match a.limited_until.filter(|u| *u > context::now()) {
+        let why = match a.limited_until.filter(|u| *u > util::now()) {
             Some(until) => format!("stopped because {}", agents::handoff::stopped(&self.shell.own_key(&self.store, a), until)),
             None => format!("{name} could not resume"),
         };
@@ -33,7 +33,7 @@ impl State {
             let said = if self.demo { "The demo hands off nothing" } else { "This project is paused: resume it on its Projects card first" };
             return (self.shell.notice_ok, self.shell.notice) = (self.demo, Some(said.into()));
         }
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let now = util::now();
         if !self.store.get(id).is_some_and(|a| self.shell.can_answer(&self.store, a, now)) {
             self.shell.handoff = None;
             if let Some(new) = self.carry(id, agents::handoff::CARRY_ON, to.clone(), "") {
@@ -52,14 +52,14 @@ impl State {
     }
 
     pub(crate) fn await_reset(&mut self, id: &str) {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let now = util::now();
         self.resets.retain(|r| r.0 != id);
         let until = self.store.get(id).filter(|a| a.parent.is_none()).and_then(|a| a.limited_until).filter(|u| *u > now && *u != u64::MAX);
         self.resets.extend(until.map(|u| (id.to_string(), u)));
     }
 
     pub(crate) fn continue_reset(&mut self) {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let now = util::now();
         let Some(k) = self.resets.iter().position(|r| agents::handoff::reset(r.1, now) && !self.shell.config.paused(&r.0)) else { return };
         let (id, until) = self.resets.remove(k);
         let waits = self.store.get(&id).is_some_and(|a| a.limited_until == Some(until) && !a.busy() && a.pending_permission.is_none());
@@ -72,7 +72,7 @@ impl State {
     fn took_over(&mut self, from: &str, new: &str) {
         self.resets.retain(|r| r.0 != from);
         self.limit_seen(from);
-        let now = context::now();
+        let now = util::now();
         let Some(a) = self.store.get(from) else { return };
         let own = self.shell.own_key(&self.store, a);
         let tried = self.shell.handoffs.tried(from, a.limited_until.filter(|u| *u > now).map(|u| (own.as_str(), u)), now);
@@ -84,7 +84,7 @@ impl State {
     }
 
     pub(crate) fn on_limit(&mut self, id: &str) {
-        let limited = self.store.get(id).is_some_and(|a| a.parent.is_none() && a.limited_until.is_some_and(|u| u > context::now()));
+        let limited = self.store.get(id).is_some_and(|a| a.parent.is_none() && a.limited_until.is_some_and(|u| u > util::now()));
         if self.demo {
             self.move_on(id);
         } else if limited && (self.shell.config.switch_login || self.shell.config.switch_on_limit) {
@@ -97,7 +97,7 @@ impl State {
     }
 
     pub(crate) fn move_on(&mut self, id: &str) {
-        let now = context::now();
+        let now = util::now();
         let Some(a) = self.store.get(id).filter(|a| a.parent.is_none() && !a.busy() && a.pending_permission.is_none()).cloned() else { return };
         let Some(until) = a.limited_until.filter(|u| *u > now) else { return };
         let (logins, providers) = (self.shell.config.switch_login, self.shell.config.switch_on_limit);

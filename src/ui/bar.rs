@@ -2,6 +2,7 @@ use super::anim::{bezier, covered, stretched, Glide, Rubber, BASE, EASE, FAST, S
 use super::ask::{self, Asked, Step};
 use super::chrome_view;
 use super::draft::{self, Draft, Outside};
+use super::icons::*;
 use super::quote;
 use super::editor::{self, FileView};
 use super::inspect::{self, Tip};
@@ -13,6 +14,7 @@ use crate::agents::git::{self, Cache, Ci, DiffSource, Files, Refs};
 use crate::agents::{Agent, Permission, Source, Status, Store, Touched, Usage, Window};
 use crate::config::{Config, HOTKEYS, WORK_MODES};
 use crate::platform::TrayEvent;
+use crate::util::lock;
 use crate::privacy;
 use crate::agents::acp::PROVIDERS;
 use crate::agents::compact;
@@ -158,22 +160,6 @@ use settings::*;
 type Choices = [(&'static str, &'static str)];
 
 const TYPED_PER_SECOND: f32 = 45.0;
-const FOLDER_ICON: &str = "\u{E8B7}";
-const GEAR: &str = "\u{E713}";
-const EXPORT: &str = "\u{E896}";
-pub(super) const IMAGE: &str = "\u{EB9F}";
-const MIC: &str = "\u{E720}";
-const COMPOSE: &str = "\u{E70F}";
-const ACTIVITY: &str = "\u{E9D9}";
-pub(crate) const CLOCK: &str = "\u{E823}";
-pub const CLOUD: &str = "\u{E753}";
-const LOGIN: &str = "\u{E77B}";
-const MORE: &str = "\u{E712}";
-const MENU: &str = "\u{E700}";
-const PLUG: &str = "\u{E71B}";
-const RING: &str = "\u{EA3A}";
-const CHART: &str = "\u{E9D2}";
-const DOT: &str = "\u{EA3B}";
 const CLAUDE_CONNECTORS: &str = "https://claude.ai/customize/connectors";
 const FIX_CI: &str = "CI is failing on this branch's pull request. Run `gh pr checks`, read the failing logs with `gh run view --log-failed`, fix the cause, check it locally where you can, then commit and push the fix.";
 const COMMIT: &str = "Commit all current changes with a short, clear commit message. Do not push.";
@@ -183,12 +169,6 @@ const ULTRA_TIP: &str = "For very large or complex tasks. Uses many agents and f
 pub const ULTRA_WARN: &str = "Ultracode uses many agents and many more tokens";
 pub const AUTO_ULTRA: &str = "This task looks large, so it runs in ultracode: many agents and many more tokens";
 
-const PERSIST: &str = "\u{E895}";
-const LEAF: &str = "\u{E8BE}";
-const NEEDS: &str = "\u{EA8F}";
-const FEEDBACK: &str = "\u{ED15}";
-pub(super) const CROSS: &str = "\u{E711}";
-pub(super) const STOP_ICON: &str = "\u{E71A}";
 const RECHECK_SECS: f32 = 3.0;
 const NOTED: usize = 200;
 const PROMPTS: usize = 100;
@@ -197,9 +177,7 @@ const TURNED: usize = 16;
 const FILES: usize = 20_000;
 const MENU_FILES: usize = 40;
 const SHELL_CHARS: usize = 8_000;
-const FIND: &str = "\u{E721}";
 const REFS_EVERY: Duration = Duration::from_secs(30);
-const MAX_WARNING: &str = "\u{E7BA}";
 const MAX_TIP: &str = "Max effort can take longer and use up to 3.5x the tokens of Medium";
 const EDITING: [&str; 5] = ["Ctrl+A", "Ctrl+C", "Ctrl+R", "Ctrl+V", "Ctrl+X"];
 #[cfg(windows)]
@@ -359,31 +337,15 @@ const RINGS_ROW: [&str; 2] = ["Usage rings on the bar", "Claude's rings are alwa
 const RINGS: &Choices = &[("Side by side", "side"), ("One set, click for the next", "cycle")];
 const FILE_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"];
 const ENV_FILE_HEAD: &str = "# One KEY=value per line, set for every agent Nova starts\n";
-pub(super) const CHEVRON_UP: &str = "\u{E70E}";
-pub(super) const CHEVRON_DOWN: &str = "\u{E70D}";
-const CHEVRON_RIGHT: &str = "\u{E76C}";
-const CHEVRON_LEFT: &str = "\u{E76B}";
-const REOPEN: &str = "\u{E7A7}";
 const TRAIL: usize = 50;
 const SHUT: usize = 20;
-const LOCK: &str = "\u{E72E}";
-const LOG: &str = "\u{E8A5}";
-const TO_TOP: &str = "\u{E898}";
-const TO_BOTTOM: &str = "\u{E896}";
 const PROMPT_LINES: usize = 6;
 const PRESS_SECONDS: f32 = 0.22;
-const MINIMIZE: &str = "\u{E921}";
-const MAXIMIZE: &str = "\u{E922}";
-const RESTORE: &str = "\u{E923}";
-const CLOSE: &str = "\u{E8BB}";
-pub(super) const PIN: &str = "\u{E718}";
 const PINS_SHOWN: usize = 3;
-pub(super) const PINNED: &str = "\u{E842}";
 const FOLDER: usize = 10;
 const SECRET: usize = 11;
 const PICKS: [Pick; 4] = [Pick::Folder, Pick::Model, Pick::Effort, Pick::Mode];
 const TAB_KEYS: [&str; 7] = ["messages", "tools", "files", "diff", "terminal", "preview", "context"];
-const TERMINAL: &str = "\u{E756}";
 const TERMINAL_TAB: usize = 4;
 const PREVIEW_TAB: usize = 5;
 const NOT_IN_CARD_MENU: [&str; 4] = ["preview", "review", "security", "coordinator"];
@@ -392,7 +354,7 @@ const SIDE_GAP: f32 = 40.0;
 const SIDE_ROOM: [f32; 2] = [560.0, 160.0];
 const SETTINGS_TABS: &[&str] = if voice_rows::ROWS.is_empty() { ALL_SETTINGS.split_at(ALL_SETTINGS.len() - 1).0 } else { &ALL_SETTINGS };
 const ALL_SETTINGS: [&str; 9] = ["General", "Visual", "New agents", "Behaviour", "Hotkeys", "Accounts", "Providers", "Notifications", "Voice"];
-const SETTINGS_ICONS: [&str; 9] = [GEAR, VIEW, rules_card::ADD, REPAIR, TERMINAL, LOGIN, CLOUD, NEEDS, MIC];
+const SETTINGS_ICONS: [&str; 9] = [GEAR, VIEW, ADD, REPAIR, TERMINAL, LOGIN, CLOUD, NEEDS, MIC];
 const LIBRARY: usize = 0;
 const MANAGE: usize = 1;
 const CODING: usize = 2;
@@ -444,7 +406,6 @@ const ACCOUNT_ADDS: [(&str, &str); 5] = [
     ("Add a Vertex profile…", "Opens its file to set the region and project"),
     (CHANGE_PLAN, "Opens your plan and billing page on claude.ai in your browser"),
 ];
-const CHECK: &str = "\u{E73E}";
 pub(super) const CONFIRM_SECS: f32 = 4.0;
 
 /// The open colour picker of one strand colour row in Settings.
@@ -499,7 +460,6 @@ struct SettingRows {
     sections: [Vec<usize>; 9],
 }
 
-const CODE: &str = "\u{E943}";
 const JSON_MODES: &Choices = &[("Auto", "auto"), ("Manual", "default"), ("Accept edits", "acceptEdits"), ("Plan", "plan")];
 const SECRET_WORDS: [&str; 4] = ["KEY", "TOKEN", "SECRET", "PASSWORD"];
 
@@ -1212,19 +1172,6 @@ pub(crate) fn elicit(p: &Permission, a: &Asked) -> Result<Value, String> {
     Ok(answer)
 }
 
-const REFRESH: &str = "\u{E72C}";
-const BRANCH: &str = "\u{F003}";
-const BOLT: &str = "\u{E945}";
-const CHATS: &str = "\u{E8F2}";
-pub(crate) const REPAIR: &str = "\u{E90F}";
-const PHONE: &str = "\u{E8EA}";
-const GLOBE: &str = "\u{E774}";
-const NEW_FOLDER: &str = "\u{E8F4}";
-const REMOVE: &str = "\u{E738}";
-const COMMENTS: &str = "\u{E90A}";
-const VIEW: &str = "\u{E890}";
-const SHIELD: &str = "\u{EA18}";
-const HANDOFF: &str = "\u{E8AB}";
 
 /// Menu rows `/name\tdescription` for the commands whose name, or the part after a plugin's `:`, starts with what was typed.
 fn matches(commands: &[(String, String)], text: &str) -> Vec<String> {
@@ -1321,7 +1268,7 @@ impl Shell {
             bar_total: 0.0,
             veil: 0.0,
             compose: false,
-            greeted: crate::context::now() as usize,
+            greeted: crate::util::now() as usize,
             field: None,
             field_h: 0.0,
             bar_mark: 0,
@@ -2033,7 +1980,7 @@ impl Shell {
         self.tend_pull(ui);
         self.tend_issue(ui);
         let news = self.dispatch.iter().find_map(|d| {
-            let mut d = crate::dispatch::lock(d);
+            let mut d = lock(d);
             d.news.take().map(|n| (n, d.url.clone().filter(|_| d.up())))
         });
         if let Some(((ok, text), url)) = news {
@@ -2294,7 +2241,7 @@ impl Shell {
         }
         let watched = self.remote_watch.clone().and_then(|f| Some((self.remote_hubs.get(crate::remote::host(&f)?.remote.target())?.clone(), f)));
         if let Some((hub, folder)) = watched {
-            let s = crate::setup::lock(&hub).clone();
+            let s = lock(&hub).clone();
             if s.checked && !s.checking {
                 self.remote_watch = None;
                 if s.step() < 2 || s.failed.is_some() {
@@ -2303,7 +2250,7 @@ impl Shell {
             }
         }
         if self.setup_auto && self.panels.iter().all(|p| p.closing) {
-            let s = crate::setup::lock(&self.setup);
+            let s = lock(&self.setup);
             let (checked, step) = (s.checked, s.step());
             drop(s);
             match (checked, step) {
@@ -2520,14 +2467,14 @@ impl Shell {
                 p.2.closing = true;
             }
         }
-        if let Some(done) = self.ran.lock().unwrap_or_else(|e| e.into_inner()).pop() {
+        if let Some(done) = lock(&self.ran).pop() {
             self.ran_at = ui.time;
             (self.notice_ok, self.notice) = match done {
                 Ok(said) => (true, Some(said)),
                 Err(e) => (false, Some(e)),
             };
         }
-        if let Some(gone) = self.connectors.lock().unwrap_or_else(|e| e.into_inner()).removed.take() {
+        if let Some(gone) = lock(&self.connectors).removed.take() {
             self.undo = Some(gone);
         }
         for (target, said) in std::mem::take(&mut *self.shelled.lock().unwrap()) {

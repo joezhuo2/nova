@@ -25,7 +25,7 @@ impl Shell {
     pub(super) fn imports_card(&mut self, ui: &mut Ui, store: &Store, p: &mut Panel, area: Rect, focused: bool) -> Option<Action> {
         let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(ROW));
         let view = ui.well(area);
-        let list: Option<Vec<Old>> = self.import.as_ref().and_then(|f| f.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|l| l.iter().filter(|o| store.get(&o.id).is_none()).cloned().collect()));
+        let list: Option<Vec<Old>> = self.import.as_ref().and_then(|f| lock(&f).as_ref().map(|l| l.iter().filter(|o| store.get(&o.id).is_none()).cloned().collect()));
         let top = Rect { h: row, ..view };
         let (queued, total) = (self.importing.0.len(), self.importing.1);
         let said = match &list {
@@ -60,7 +60,7 @@ impl Shell {
         let Some(l) = list.filter(|_| queued == 0) else { return None };
         let body = Rect { y: view.y + row, h: (view.h - row).max(0.0), ..view };
         let keyed = focused && !l.is_empty();
-        let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
+        let step = arrow_step(ui, keyed);
         if step != 0 {
             let at = p.row.map_or(if step > 0 { -1 } else { l.len() as i32 }, |r| r as i32);
             let next = (at + step).clamp(0, l.len() as i32 - 1) as usize;

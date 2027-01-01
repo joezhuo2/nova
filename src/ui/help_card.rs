@@ -37,7 +37,7 @@ impl Shell {
 
     fn run_doctor(&mut self, folder: Option<PathBuf>) {
         if self.repos.demo.is_some() {
-            return *doctor::lock(&self.doctor) = doctor::demo();
+            return *lock(&self.doctor) = doctor::demo();
         }
         doctor::run(&self.doctor, &self.setup, self.config.agent_env(), folder);
     }
@@ -58,7 +58,7 @@ impl Shell {
         if self.repos.demo.is_none() {
             return;
         }
-        *notes::lock(&self.release) = Notes { text: (name != "offline").then(|| notes::DEMO.into()), failed: name == "offline", loading: false };
+        *lock(&self.release) = Notes { text: (name != "offline").then(|| notes::DEMO.into()), failed: name == "offline", loading: false };
         self.open_notes(ui);
         let tab = (name != "nova") as usize;
         if let Some(p) = self.panels.last_mut() {
@@ -67,7 +67,7 @@ impl Shell {
     }
 
     pub fn sign_out(&mut self, ui: &mut Ui) {
-        let s = crate::setup::lock(&self.setup).clone();
+        let s = lock(&self.setup).clone();
         self.open_setup(ui);
         if s.checked && !s.signed_in {
             return (self.notice_ok, self.notice) = (false, Some("You are not signed in to Claude".into()));
@@ -78,7 +78,7 @@ impl Shell {
     }
 
     pub fn feedback(&mut self, ui: &mut Ui, title: &str) {
-        let cli = crate::setup::lock(&self.setup).version.clone();
+        let cli = lock(&self.setup).version.clone();
         ui.link = Some(notes::feedback_url(title, env!("CARGO_PKG_VERSION"), &crate::platform::os_version(), cli.as_deref()));
         let said = if self.repos.demo.is_some() { "The demo opens no browser" } else { "Opened a new Nova issue in your browser: say what happened, then submit it" };
         (self.notice_ok, self.notice) = (true, Some(said.into()));
@@ -98,7 +98,7 @@ impl Shell {
             format!("OS: {}", crate::platform::os_version()),
             format!("GPU: {}", report::scrub(&self.adapter, &names)),
             format!("Window: {:.0} x {:.0} at {:.0}%, {}", ui.size.x, ui.size.y, ui.scale * 100.0, crate::config::LAYOUTS.iter().find(|l| l.1 == c.layout).map_or("Orbit", |l| l.0)),
-            format!("Claude CLI: {}", crate::setup::lock(&self.setup).version.as_deref().unwrap_or("not found")),
+            format!("Claude CLI: {}", lock(&self.setup).version.as_deref().unwrap_or("not found")),
             format!("Other CLIs: {}", if clis.is_empty() { "not checked" } else { &clis }),
         ];
         let settings = [
@@ -236,7 +236,7 @@ impl Shell {
         let row = |key: String, name: &str, said: &str, tone: [u8; 4]| Row { key, icon: None, name: name.into(), said: said.into(), tone, thin: false, mono: false, chip: false };
         let (size, small, tall, lh) = (ui.px(13.0), ui.px(12.0), ui.px(32.0), ui.px(18.0));
         let view = ui.well(area);
-        let d = doctor::lock(&self.doctor).clone();
+        let d = lock(&self.doctor).clone();
         let count = |m: Mark| d.checks.iter().filter(|c| c.mark == m).count();
         let status = match () {
             _ if d.checks.is_empty() && d.running => "Checking the CLI, sign-in, settings and MCP servers…".to_string(),
@@ -340,23 +340,23 @@ impl Shell {
         let view = Rect { x: body.x, w: body.w, ..ui.well(body) };
         let demo = self.repos.demo.is_some();
         if p.tab == 1 && demo {
-            let mut n = notes::lock(&self.release);
+            let mut n = lock(&self.release);
             if n.text.is_none() && !n.failed {
                 n.text = Some(notes::DEMO.into());
             }
         } else if p.tab == 1 {
             notes::load(&self.release, false);
         }
-        let cli = crate::setup::lock(&self.setup).version.clone().or_else(|| demo.then(|| "2.1.337".into()));
+        let cli = lock(&self.setup).version.clone().or_else(|| demo.then(|| "2.1.337".into()));
         let (loading, failed, len) = {
-            let n = notes::lock(&self.release);
+            let n = lock(&self.release);
             (n.loading, n.failed, n.text.as_ref().map(String::len))
         };
         let key = if p.tab == 0 { format!("notes:0:{}", env!("CARGO_PKG_VERSION")) } else { format!("notes:1:{}:{}", cli.as_deref().unwrap_or_default(), len.unwrap_or(0)) };
         if !p.texts.contains_key(&key) {
             let found = match p.tab {
                 0 => notes::sections(notes::NOVA, Some(env!("CARGO_PKG_VERSION")), "running"),
-                _ => notes::lock(&self.release).text.as_deref().map_or(Vec::new(), |t| notes::sections(t, cli.as_deref(), "installed")),
+                _ => lock(&self.release).text.as_deref().map_or(Vec::new(), |t| notes::sections(t, cli.as_deref(), "installed")),
             };
             let tab = format!("notes:{}:", p.tab);
             p.texts.retain(|k, _| !k.starts_with(&tab));

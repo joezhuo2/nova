@@ -1,4 +1,4 @@
-use super::bar::{PIN, PINNED};
+use super::icons::{CHECK, PIN, PINNED};
 use super::{DIM, FAINT, Font, MOTE, OFF_EDGE, ON, ON_MARK, Rect, TEXT, Ui, veil, blend};
 use glam::Vec2;
 
@@ -6,7 +6,6 @@ pub const EASE: [f32; 4] = [0.2, 0.8, 0.2, 1.0];
 pub const FAST: f32 = 0.12;
 pub const BASE: f32 = 0.2;
 pub const SLOW: f32 = 0.32;
-const CHECK: &str = "\u{E73E}";
 const MOTES: usize = 60;
 const MOTE_LIFE: f32 = 1.0;
 

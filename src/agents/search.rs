@@ -1,3 +1,4 @@
+use crate::util::lock;
 use super::{AgentEvent, Store, parse::parse};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -230,7 +231,7 @@ fn decode(b: &[u8]) -> Option<Index> {
 }
 
 fn index_file() -> Option<PathBuf> {
-    crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join("search-index.bin"))
+    crate::config::own_file("search-index.bin")
 }
 
 fn load(file: Option<&Path>) -> Index {
@@ -259,7 +260,7 @@ fn transcripts(roots: &[PathBuf]) -> Vec<(u64, u64, PathBuf)> {
 
 fn publish(found: Option<&Weak<Mutex<Found>>>, ranked: &[(usize, Hit)], done: bool) {
     if let Some(out) = found.and_then(Weak::upgrade) {
-        let mut f = out.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = lock(&out);
         f.hits = ranked.iter().take(MOST).map(|r| r.1.clone()).collect();
         f.done = done;
     }
@@ -289,7 +290,7 @@ fn search(roots: &[PathBuf], query: &str, found: Option<&Weak<Mutex<Found>>>, wa
     let _asking = (!warm).then(Asking::new);
     let files = transcripts(roots);
     let (mut ranked, stale) = {
-        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = lock(&KEPT);
         let index = kept.index.get_or_insert_with(|| load(index_file().as_deref()));
         let (mut ranked, mut stale) = (Vec::new(), Vec::new());
         for (rank, (mtime, size, path)) in files.iter().enumerate() {
@@ -314,7 +315,7 @@ fn search(roots: &[PathBuf], query: &str, found: Option<&Weak<Mutex<Found>>>, wa
         whole = turn.is_some() && alive();
         if turn.is_some() {
             let work: Vec<Mutex<(usize, Entry)>> = {
-                let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+                let mut kept = lock(&KEPT);
                 let index = kept.index.get_or_insert_with(Index::new);
                 stale.iter().map(|&r| Mutex::new((r, index.remove(&files[r].2).unwrap_or_default()))).collect()
             };
@@ -327,13 +328,13 @@ fn search(roots: &[PathBuf], query: &str, found: Option<&Weak<Mutex<Found>>>, wa
                 while !stop.load(Ordering::SeqCst) && alive() {
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some(slot) = work.get(i) else { break };
-                    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut slot = lock(&slot);
                     let rank = slot.0;
                     let (mtime, size, path) = &files[rank];
                     changed.fetch_or(refresh(path, &mut slot.1, *size, *mtime, &alive), Ordering::SeqCst);
                     let new = (!warm && alive()).then(|| hit(&slot.1, query)).flatten();
                     let fresh = new.is_some();
-                    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut st = lock(&state);
                     st.0.remove(&rank);
                     if let Some(h) = new {
                         st.1.push((rank, h));
@@ -358,7 +359,7 @@ fn search(roots: &[PathBuf], query: &str, found: Option<&Weak<Mutex<Found>>>, wa
                 worker();
             });
             whole = alive();
-            let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+            let mut kept = lock(&KEPT);
             kept.dirty |= changed.load(Ordering::SeqCst);
             let index = kept.index.get_or_insert_with(Index::new);
             for (slot, &r) in work.into_iter().zip(&stale) {
@@ -370,7 +371,7 @@ fn search(roots: &[PathBuf], query: &str, found: Option<&Weak<Mutex<Found>>>, wa
             ranked = state.into_inner().unwrap_or_else(|e| e.into_inner()).1;
         }
     }
-    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut kept = lock(&KEPT);
     if whole {
         let listed: HashSet<&PathBuf> = files.iter().map(|f| &f.2).collect();
         let index = kept.index.get_or_insert_with(Index::new);

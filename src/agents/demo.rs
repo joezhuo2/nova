@@ -1,5 +1,5 @@
+use crate::util::now;
 use super::{AgentEvent as E, Mail, Message, Permission, Run, RunAgent, Source, Status, Step, Store, Todo, Usage, Window};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, PartialEq)]
 enum State {
@@ -149,10 +149,6 @@ const RUN: [(&str, &str, &str, &str); 5] = [
 ];
 
 const ROOT: &str = if cfg!(windows) { "C:\\dev" } else { "/home/you/dev" };
-
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
 
 pub fn store() -> Store {
     let mut store = Store::default();
@@ -412,7 +408,7 @@ $$T_{\text{retry}} = \left\lceil \frac{1 - t}{r} \right\rceil$$
 "#;
 
 fn demo_dir() -> Option<std::path::PathBuf> {
-    Some(crate::config::dir().filter(|_| !cfg!(test))?.join("demo"))
+    crate::config::own_file("demo")
 }
 
 pub fn claude_home() -> Option<std::path::PathBuf> {

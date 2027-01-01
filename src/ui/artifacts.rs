@@ -1,3 +1,4 @@
+use super::icons::{CHART, CODE, EXPLORE, GLOBE, LOG, OPEN, PICTURE, VIEW};
 use super::{AMBER, DIM, Font, HOVER, LINE, Rect, TEXT, Ui, ROUND, S12, S24, S8};
 use crate::agents::Agent;
 use crate::artifacts::{Card, ONLINE};
@@ -5,14 +6,6 @@ use accesskit::Role;
 use std::path::PathBuf;
 use std::sync::mpsc::{TryRecvError, channel};
 
-const LOG: &str = "\u{E8A5}";
-const CHART: &str = "\u{E9D2}";
-const PICTURE: &str = "\u{E91B}";
-const CODE: &str = "\u{E943}";
-const VIEW: &str = "\u{E890}";
-const OPEN: &str = "\u{E8A7}";
-const EXPLORE: &str = "\u{E838}";
-const GLOBE: &str = "\u{E774}";
 
 const FEW: usize = 16;
 const FRESH: f32 = 2.0;

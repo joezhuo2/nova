@@ -2,6 +2,7 @@ pub mod overlap;
 pub mod queue;
 pub mod tree;
 
+use crate::util::lock;
 use crate::agents::relay::clean;
 use crate::agents::{Agent, Source, Store};
 use crate::config::{Config, Project};
@@ -10,7 +11,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tree::{Ask, Item};
 
@@ -169,12 +170,8 @@ pub struct Shared {
     found: Mutex<Vec<Hits>>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 fn dir() -> Option<PathBuf> {
-    crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join("joint"))
+    crate::config::own_file("joint")
 }
 
 impl Shared {
@@ -184,7 +181,7 @@ impl Shared {
             *q = Some(Queue::open(&dir().ok_or("Nova has no settings folder for its queue")?)?);
         }
         let q = q.as_ref().ok_or("Nova has no queue")?;
-        let (out, list) = act(q, self.places.load(Ordering::Relaxed), crate::context::now())?;
+        let (out, list) = act(q, self.places.load(Ordering::Relaxed), crate::util::now())?;
         *lock(&self.list) = (list.clone(), Some(Instant::now()));
         Ok((out, list))
     }
@@ -557,7 +554,7 @@ impl crate::State {
     fn announce(&mut self, caller: &str, args: &Value) -> Result<String, String> {
         let a = self.store.get(caller).cloned().ok_or("Your chat is gone from Nova")?;
         let top = worktree_chat(&a).ok_or("Your folder is not in a git repository on this PC")?;
-        let (root, now) = (crate::config::home_of(&top), crate::context::now());
+        let (root, now) = (crate::config::home_of(&top), crate::util::now());
         let files: Vec<String> = listed(args, "files").iter().take(100).filter_map(|f| overlap::inside(&a.folder, f)).collect();
         if files.is_empty() {
             return Err("Give the paths of files inside your repository".into());
@@ -643,7 +640,7 @@ impl crate::State {
         looks.iter().for_each(|id| self.look_for_overlaps(id));
         for id in edits {
             let Some(root) = self.store.get(&id).and_then(worktree_chat).map(|t| crate::config::home_of(&t)) else { continue };
-            let (files, now) = (self.touched(&id), crate::context::now());
+            let (files, now) = (self.touched(&id), crate::util::now());
             let hits: Vec<(String, String)> = self.shell.joint.plans.iter().filter(|p| p.chat != id && p.root == root && now < p.at + PLAN_SECS && files.contains(&p.file)).map(|p| (p.chat.clone(), p.file.clone())).collect();
             hits.iter().for_each(|(by, f)| self.warn_editor(&id, by, f));
         }
@@ -737,7 +734,7 @@ impl crate::State {
     }
 
     pub fn suggested(&self, c: &Config, want: u8) -> Option<String> {
-        let now = crate::context::now();
+        let now = crate::util::now();
         suggest(want, &c.model_choices(), &|m| left(&self.store, c, m, now))
     }
 }

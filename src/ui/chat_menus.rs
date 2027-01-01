@@ -71,7 +71,7 @@ impl Shell {
             let (icon, about) = match (i, key) {
                 (1, _) => (REPAIR, "Every tool call of this chat"),
                 (2, _) => (FOLDER_ICON, "The files this chat changed, to read and edit"),
-                (3, _) => (inspect::EDIT, "What changed: this session's edits, branches or a commit"),
+                (3, _) => (EDIT, "What changed: this session's edits, branches or a commit"),
                 (TERMINAL_TAB, _) => (TERMINAL, "A shell in the chat's folder"),
                 (PREVIEW_TAB, _) => (GLOBE, "A live page beside the messages"),
                 (_, Some(_)) => (memory_card::NOTES, "The task's shared memory files"),

@@ -8,8 +8,6 @@ pub(super) const SIZE: [f32; 2] = [1500.0, 1100.0];
 const STORE: &str = "reviews.json";
 const SAVE_SECS: f32 = 1.0;
 const CHECKS: usize = 8;
-const COMMENT: &str = "\u{E90A}";
-const DELETE: &str = "\u{E74D}";
 
 enum Node {
     Over,
@@ -196,7 +194,7 @@ impl Card {
     fn change(&mut self, time: f32, f: impl FnOnce(&mut Kept)) {
         let k = self.mine();
         f(k);
-        k.at = crate::context::now();
+        k.at = crate::util::now();
         self.dirty.get_or_insert(time);
     }
 
@@ -333,7 +331,7 @@ impl Shell {
         }
         c.read_inputs(ui);
         let (pull, ended) = {
-            let mut l = review::lock(&c.hub);
+            let mut l = lock(&c.hub);
             (l.pull.clone(), std::mem::take(&mut l.ended))
         };
         if let Some(p) = pull.filter(|p| p.whole && c.mine().commit != p.commit) {
@@ -373,7 +371,7 @@ impl Shell {
             }
             if let Some(k) = c.kept.as_mut().and_then(|k| k.get_mut(&id)) {
                 k.end(sent);
-                k.at = crate::context::now();
+                k.at = crate::util::now();
             }
             c.dirty = Some(f32::MIN);
             if done && here {
@@ -401,7 +399,7 @@ impl Shell {
     }
 
     pub(super) fn pull_chips(&mut self, ui: &mut Ui, row: Rect, pin: Rect) -> Rect {
-        let (title, busy) = (self.code.review.title(), review::lock(&self.code.review.hub).busy);
+        let (title, busy) = (self.code.review.title(), lock(&self.code.review.hub).busy);
         let small = ui.px(13.0);
         let mut at = pin;
         for (key, icon, tip) in [("review-web", GLOBE, "Open on GitHub"), ("review-again", REFRESH, "Load it again")] {
@@ -421,7 +419,7 @@ impl Shell {
 
     pub(super) fn pull_card(&mut self, ui: &mut Ui, area: Rect, focused: bool) -> Option<Action> {
         let (pull, busy, error) = {
-            let l = review::lock(&self.code.review.hub);
+            let l = lock(&self.code.review.hub);
             (l.pull.clone(), l.busy, l.error.clone())
         };
         let sent = self.code.review.mine().sent.clone();
@@ -487,7 +485,7 @@ impl Shell {
             Node::Dir(_) => false,
             Node::File(i) => pick.as_deref() == Some(p.files[*i].path.as_str()),
         };
-        let step = if keyed && !ui.input.mods.alt_key() { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
+        let step = arrow_step(ui, keyed && !ui.input.mods.alt_key());
         let mut go = None;
         if step != 0 {
             let mut at = c.tree.nodes.iter().position(|n| picked(n, &c.pick)).unwrap_or(0) as i32 + step;
@@ -773,7 +771,7 @@ impl Shell {
         ui.fill(shown, ui.px(ROUND), if matches!(bed, Bed::Talk(_)) { super::super::KEY } else { super::super::NOTE });
         let inner = Rect { x: back.x + ui.px(S12), y: back.y + ui.px(S4), w: r.w - ui.px(S32), h: back.h - pad };
         let clip = inner.intersect(&view);
-        let now = crate::context::now();
+        let now = crate::util::now();
         let mut act = None;
         match bed {
             Bed::Talk(t) => {
@@ -842,7 +840,7 @@ impl Shell {
                         at
                     }
                 } else {
-                    let at = icon_chip(ui, &format!("review-edit:{i}"), inspect::EDIT, bin.x - pad, row, view);
+                    let at = icon_chip(ui, &format!("review-edit:{i}"), EDIT, bin.x - pad, row, view);
                     ui.hint(at.intersect(&view), "Edit this comment");
                     ui.describe(format!("review-edit:{i}"), Role::Button, format!("Edit the comment on {}", heading(d)), at.intersect(&view));
                     act = if ui.clicked(at.intersect(&view)) { Some(Do::Edit(*i)) } else { act };
@@ -1001,7 +999,7 @@ impl Shell {
         ui.link = web.or(ui.link.take());
         ui.describe("review-body", Role::Label, body, Rect { y, h, ..view }.intersect(&view));
         y += h + ui.px(S24);
-        let now = crate::context::now();
+        let now = crate::util::now();
         for (i, (did, s)) in p.reviews.iter().enumerate() {
             let from = y;
             y += say(ui, &crate::privacy::account(&s.author), &format!("{did} {}", source_card::since(now, s.at)), &s.text, Rect { y, ..view }, view);
@@ -1213,7 +1211,7 @@ mod tests {
     fn a_comment_is_written_widened_kept_edited_and_deleted_before_it_is_sent() {
         let (mut ui, mut shell) = open();
         shell.tend_pull(&mut ui);
-        let p = review::lock(&shell.code.review.hub).pull.clone().unwrap();
+        let p = lock(&shell.code.review.hub).pull.clone().unwrap();
         let f = p.files.iter().find(|f| f.path == "src/limits.rs").unwrap();
         let start = |line| {
             let mut d = Draft::default();
@@ -1259,7 +1257,7 @@ mod tests {
     #[test]
     fn a_selection_shrinks_and_turns_around_its_first_line() {
         let (mut ui, mut shell) = open();
-        let p = review::lock(&shell.code.review.hub).pull.clone().unwrap();
+        let p = lock(&shell.code.review.hub).pull.clone().unwrap();
         let f = review::file(&p, "src/limits.rs").unwrap();
         let c = &mut shell.code.review;
         let mut d = Draft::default();
@@ -1282,7 +1280,7 @@ mod tests {
     #[test]
     fn a_comment_that_lost_its_line_is_placed_with_a_new_one() {
         let (mut ui, mut shell) = open();
-        let p = review::lock(&shell.code.review.hub).pull.clone().unwrap();
+        let p = lock(&shell.code.review.hub).pull.clone().unwrap();
         let f = review::file(&p, "src/limits.rs").unwrap();
         let c = &mut shell.code.review;
         c.mine().drafts.push(Draft { path: f.path.clone(), line: 700, body: "Why?".into(), lost: true, ..Draft::default() });
@@ -1297,7 +1295,7 @@ mod tests {
     #[test]
     fn a_second_file_takes_the_keys_and_the_first_comment_stays_in_its_own() {
         let (mut ui, mut shell) = open();
-        let p = review::lock(&shell.code.review.hub).pull.clone().unwrap();
+        let p = lock(&shell.code.review.hub).pull.clone().unwrap();
         let c = &mut shell.code.review;
         c.pick = Some("src/limits.rs".into());
         let mut d = Draft::default();
@@ -1319,7 +1317,7 @@ mod tests {
         assert!(shell.code.review.typing.is_none());
         let other = review::File { path: "src/two.rs".into(), hunks: review::file(&p, "src/limits.rs").unwrap().hunks.clone(), ..Default::default() };
         let two = review::Pull { files: p.files.iter().cloned().chain([other]).collect(), ..(*p).clone() };
-        review::lock(&shell.code.review.hub).pull = Some(Arc::new(two));
+        lock(&shell.code.review.hub).pull = Some(Arc::new(two));
         shell.code.review.pick = Some("src/two.rs".into());
         assert_eq!(draw(&mut shell, vec![Key::Text("c".into())]), "");
         assert_eq!(draw(&mut shell, vec![Key::Text("Second".into())]), "Second");
@@ -1333,7 +1331,7 @@ mod tests {
         let (mut ui, mut shell) = open();
         ui.begin(Vec2::new(1400.0, 900.0), 1.0, 0.016);
         shell.code.review.mine().open = Some((Draft { path: "src/gone.rs".into(), line: 3, body: "Half".into(), ..Draft::default() }, None));
-        let p = review::lock(&shell.code.review.hub).pull.clone().unwrap();
+        let p = lock(&shell.code.review.hub).pull.clone().unwrap();
         shell.code.review.fill(&mut ui);
         shell.pull_over(&mut ui, &p, Rect::new(0.0, 0.0, 900.0, 3000.0), true, true);
         assert!(ui.access.iter().any(|a| a.key == "review-comment" && a.value.as_deref() == Some("Half")) && ui.access.iter().any(|a| a.key == "review-cancel"));
@@ -1345,11 +1343,11 @@ mod tests {
         let message = shell.code.review.inputs.unwrap()[1];
         ui.set_input(message, "Nice");
         shell.tend_pull(&mut ui);
-        let (hub, p) = (shell.code.review.hub.clone(), review::lock(&shell.code.review.hub).pull.clone().unwrap());
+        let (hub, p) = (shell.code.review.hub.clone(), lock(&shell.code.review.hub).pull.clone().unwrap());
         assert!(review::submit(&hub, "joe/nova#42", &p, shell.code.review.mine(), false));
         ui.set_input(message, "Nice\nand more");
         let end = |shell: &mut Shell, ui: &mut Ui, sent| {
-            review::lock(&hub).ended.push(("joe/nova#42".into(), sent));
+            lock(&hub).ended.push(("joe/nova#42".into(), sent));
             shell.notice = None;
             shell.tend_pull(ui);
             shell.notice.take()

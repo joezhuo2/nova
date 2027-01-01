@@ -1,5 +1,6 @@
+use crate::util::lock;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 pub const NOVA: &str = include_str!("../CHANGELOG.md");
@@ -19,10 +20,6 @@ pub struct Notes {
 }
 
 pub type Hub = Arc<Mutex<Notes>>;
-
-pub fn lock(hub: &Hub) -> MutexGuard<'_, Notes> {
-    hub.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 pub fn trim(text: &str) -> String {
     let (mut out, mut seen) = (String::new(), 0);
@@ -60,7 +57,7 @@ pub fn sections(text: &str, current: Option<&str>, tag: &str) -> Vec<String> {
 }
 
 fn cache() -> Option<PathBuf> {
-    crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join("claude-changelog.md"))
+    crate::config::own_file("claude-changelog.md")
 }
 
 fn fresh(path: &Path, now: SystemTime) -> bool {

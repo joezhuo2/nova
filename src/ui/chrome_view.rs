@@ -1,5 +1,6 @@
+use super::icons::STOP_ICON;
 use super::anim::Rubber;
-use super::bar::{Action, STOP_ICON, Shell, View, pills, stoppable};
+use super::bar::{Action, Shell, View, pills, stoppable};
 use super::media::Look;
 use super::{DIM, Font, LINE, LINK_LINE, ROUND, ROW_LIST, Rect, S4, S8, TEXT, Ui, inspect, preview_tab};
 use crate::agents::Agent;

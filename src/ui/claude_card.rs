@@ -29,7 +29,7 @@ impl Shell {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         std::thread::spawn(move || {
             let result = crate::agents::slash::cli(&args, folder.as_deref(), &env).map(|_| done);
-            out.lock().unwrap_or_else(|e| e.into_inner()).push(result);
+            lock(&out).push(result);
         });
     }
 
@@ -48,9 +48,9 @@ impl Shell {
             let listed = crate::agents::slash::cli(&args, None, &env).and_then(|s| serde_json::from_str::<Value>(&s).map_err(|e| format!("Could not read the plugin list: {e}")));
             let row = |p: &Value| p["pluginId"].as_str().map(|id| (id.to_string(), p["description"].as_str().unwrap_or_default().to_string(), id.to_lowercase()));
             let all = listed.as_ref().ok().and_then(|v| v["available"].as_array()).map_or(Vec::new(), |a| a.iter().filter_map(row).collect());
-            *catalog.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(all));
+            *lock(&catalog) = Some(Arc::new(all));
             if let Err(e) = listed {
-                out.lock().unwrap_or_else(|e| e.into_inner()).push(Err(e));
+                lock(&out).push(Err(e));
             }
         });
     }
@@ -154,7 +154,7 @@ impl Shell {
             lists.push(ex.plugins.clone());
             lists.push(ex.agents.iter().map(|a| format!("{}: {}", a.name, a.description)).collect());
         }
-        let catalog = self.catalog.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let catalog = lock(&self.catalog).clone();
         let query = if p.adding == Some(5) { ui.inputs[p.input].text().trim().to_lowercase() } else { String::new() };
         let found: Vec<(String, String)> = match &catalog {
             Some(all) if !query.is_empty() => all.iter().filter(|c| c.2.contains(&query) && !ex.plugins.contains(&c.0)).take(FOUND).map(|c| (c.0.clone(), c.1.clone())).collect(),
@@ -220,20 +220,8 @@ impl Shell {
         let usable = |l: &Line| !matches!(l, Line::Error | Line::Note | Line::Head(_) | Line::Found(LOADING));
         let busy = p.menu.as_ref().filter(|m| !m.2.closing).map(|m| m.0);
         let keyed = focused && p.adding.is_none() && busy.is_none();
-        let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
-        if step != 0 {
-            let mut i = p.row.filter(|r| *r < lines.len()).map_or(if step > 0 { -1 } else { lines.len() as i32 }, |r| r as i32);
-            while (0..lines.len() as i32).contains(&(i + step)) {
-                i += step;
-                if usable(&lines[i as usize]) {
-                    p.row = Some(i as usize);
-                    let top = i as f32 * row;
-                    p.scroll.target = p.scroll.target.clamp((top + row - view.h).min(top), top);
-                    break;
-                }
-            }
-        }
-        let space = keyed && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
+        walk_lines(ui, p, keyed, &lines, &usable, row, view.h);
+        let space = keyed && take_space(ui);
         let activate = keyed && (space || ui.key(NamedKey::Enter));
         let mut changed = false;
         let edited = ex.agents.iter().find(|a| p.sub.as_deref() == Some(a.name.as_str()));

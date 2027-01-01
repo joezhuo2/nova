@@ -1,3 +1,4 @@
+use super::icons::{CODE, CROSS, EXPLORE, OPEN, SAVE, VIEW};
 use super::bar::{shortcut, tab_mark, word_chip};
 use super::{ACTION_FILL, Font, Key, Rect, Ui, AMBER, DIM, FAINT, RED, TEXT, ROUND, ROW_LIST, S12, S16, S4, S8};
 use accesskit::Role;
@@ -10,12 +11,6 @@ use winit::keyboard::NamedKey;
 
 pub const MAX_BYTES: u64 = 1 << 20;
 const CHECK_SECS: f32 = 1.0;
-const SAVE: &str = "\u{E74E}";
-const OPEN: &str = "\u{E8A7}";
-const EXPLORE: &str = "\u{E838}";
-const CLOSE: &str = "\u{E711}";
-const VIEW: &str = "\u{E890}";
-const CODE: &str = "\u{E943}";
 const EDIT_KEYS: [&str; 7] = ["Ctrl+A", "Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z"];
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
@@ -250,7 +245,7 @@ impl FileView {
             ui.describe(key, Role::Button, tip, r);
             clicked
         };
-        if button(ui, CLOSE, "file-close", "Close the file (Esc)", None) {
+        if button(ui, CROSS, "file-close", "Close the file (Esc)", None) {
             event = Some(Event::Close);
         }
         let path = crate::remote::local(&self.path);

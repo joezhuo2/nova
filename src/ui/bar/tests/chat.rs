@@ -949,7 +949,7 @@ fn a_narrow_chat_card_keeps_every_tab_inside_it() {
 #[test]
 fn the_context_tab_shows_only_for_a_chat_that_started_a_subagent_with_shared_memory_on() {
     let dir = std::env::temp_dir().join(format!("nova-context-tab-{}", std::process::id()));
-    crate::context::add(&dir, "decisions", "Use SQLite", "high", "claude-opus-5-5", crate::context::now()).unwrap();
+    crate::context::add(&dir, "decisions", "Use SQLite", "high", "claude-opus-5-5", crate::util::now()).unwrap();
     let mut ui = Ui::new();
     let mut shell = Shell::new(&mut ui, Config { shared_memory: true, ..Config::default() });
     let mut store = Store::default();

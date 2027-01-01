@@ -1,10 +1,11 @@
+use crate::util::lock;
 use crate::privacy::Mask;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{ErrorKind, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 pub const PREFIX: &str = "notes_";
@@ -161,10 +162,6 @@ pub struct Hub {
 }
 
 pub type Shared = Arc<Mutex<Hub>>;
-
-pub fn lock(hub: &Shared) -> MutexGuard<'_, Hub> {
-    hub.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 pub fn open(file: Option<PathBuf>) -> Shared {
     let mut hub = Hub { file, ..Hub::default() };
@@ -628,14 +625,14 @@ pub fn call(hub: &Shared, place: &Place, who: &Asker, tool: &str, args: &Value) 
 
 fn search(hub: &Shared, place: &Place, mask: &Mask, query: &str) -> Result<(Vec<Hit>, usize), String> {
     let book = lock(hub).book(&place.root);
-    let mut book = book.lock().unwrap_or_else(|e| e.into_inner());
+    let mut book = lock(&book);
     book.refresh(place, mask)?;
     Ok((book.search(query, crate::meaning::rank), book.left))
 }
 
 pub fn leaves(hub: &Shared, place: &Place, mask: &Mask) -> Result<(Vec<Leaf>, usize), String> {
     let book = lock(hub).book(&place.root);
-    let mut book = book.lock().unwrap_or_else(|e| e.into_inner());
+    let mut book = lock(&book);
     book.refresh(place, mask)?;
     let secs = |at: Option<SystemTime>| at.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
     Ok((book.notes.iter().map(|(path, n)| Leaf { path: path.clone(), links: n.links.clone(), tags: n.tags.clone(), pinned: n.pinned, at: secs(n.at) }).collect(), book.left))
@@ -715,7 +712,7 @@ fn propose(hub: &Shared, place: &Place, who: &Asker, args: &Value) -> Result<Str
         why: clip(&s("why").split_whitespace().collect::<Vec<_>>().join(" "), WHY_CHARS),
         chat: who.id.clone(),
         by: who.title.clone(),
-        at: crate::context::now(),
+        at: crate::util::now(),
         base,
     };
     let new = if kind == Kind::Outdated { None } else { Some(apply(&p, old.as_deref().unwrap_or_default())?) };

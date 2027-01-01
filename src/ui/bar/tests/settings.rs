@@ -500,12 +500,12 @@ fn dispatch_from_phone_is_a_switch_in_new_agents_and_alt_d() {
     assert_eq!(node(&ui), ("Dispatch from phone, On in api".into(), "on".into()));
     assert!(shell.dispatch_words().1.contains("env_01DEMO run in api"));
     {
-        let mut d = crate::dispatch::lock(&shell.dispatch[0]);
+        let mut d = lock(&shell.dispatch[0]);
         (d.status, d.failed) = ("Down".into(), Some("the Claude CLI was not found.".into()));
     }
     settle(&mut ui, &mut shell);
     assert_eq!(node(&ui).0, "Dispatch from phone, Failed in api: the Claude CLI was not found");
-    crate::dispatch::lock(&shell.dispatch[0]).failed = None;
+    lock(&shell.dispatch[0]).failed = None;
     assert_eq!(shell.dispatch_words().0, "Starting in api");
     frame(&mut ui, &mut shell, vec![Key::Shortcut("Alt+D".into())]);
     assert!(shell.config.dispatch.is_none() && shell.dispatch.is_empty());
@@ -517,8 +517,8 @@ fn dispatch_from_phone_is_a_switch_in_new_agents_and_alt_d() {
     assert!(shell.config.dispatch_all && shell.dispatch.len() == 2, "every project on this computer gets a server");
     assert_eq!(node(&ui).0, "Dispatch from phone, On in 2 projects");
     shell.config.recent.push(Path::new("work").join("new"));
-    crate::dispatch::lock(&shell.dispatch[1]).failed = Some("Workspace not trusted.".into());
-    crate::dispatch::lock(&shell.dispatch[1]).status = "Stopped".into();
+    lock(&shell.dispatch[1]).failed = Some("Workspace not trusted.".into());
+    lock(&shell.dispatch[1]).status = "Stopped".into();
     settle(&mut ui, &mut shell);
     assert_eq!(node(&ui).0, "Dispatch from phone, On in 2 of 3 projects", "a new project joins, and one that fails is counted out");
     assert!(shell.dispatch_words().1.contains("web: Workspace not trusted"));

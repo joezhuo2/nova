@@ -20,7 +20,7 @@ impl Shell {
     }
 
     fn find_devices(&self) {
-        let claude = crate::setup::lock(&self.setup).version.clone();
+        let claude = lock(&self.setup).version.clone();
         devices::start(&self.devices, &self.config.remotes, claude, self.repos.demo.is_some());
     }
 
@@ -28,7 +28,7 @@ impl Shell {
         let (size, small, row) = (ui.px(13.0), ui.px(12.0), ui.px(ROW));
         let view = ui.well(area);
         let (list, none, left) = {
-            let s = devices::lock(&self.devices);
+            let s = lock(&self.devices);
             (s.devices.clone(), s.none, s.left)
         };
         let top = Rect { h: row, ..view };
@@ -72,20 +72,8 @@ impl Shell {
             lines.extend((!none[k].is_empty()).then_some(Line::None(k)));
         }
         folds.resize(lines.len(), 1.0);
-        let step = if focused { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
-        if step != 0 {
-            let mut i = p.row.filter(|r| *r < lines.len()).map_or(if step > 0 { -1 } else { lines.len() as i32 }, |r| r as i32);
-            while (0..lines.len() as i32).contains(&(i + step)) {
-                i += step;
-                if matches!(lines[i as usize], Line::Device(_)) {
-                    p.row = Some(i as usize);
-                    let top = i as f32 * row;
-                    p.scroll.target = p.scroll.target.clamp((top + row - body.h).min(top), top);
-                    break;
-                }
-            }
-        }
-        let space = focused && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
+        walk_lines(ui, p, focused, &lines, |l| matches!(l, Line::Device(_)), row, body.h);
+        let space = focused && take_space(ui);
         let activate = focused && (space || ui.key(NamedKey::Enter));
         let (tops, tall) = fold_tops(&folds, row);
         let y0 = ui.scroll_top(&mut p.scroll, body, tall);

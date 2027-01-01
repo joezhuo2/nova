@@ -129,7 +129,7 @@ impl State {
 
     /// Once `claude auth status` or Codex's token names the plan, the model lists lock what it cannot use, and a default set to one of those moves off it.
     pub(crate) fn follow_plan(&mut self) {
-        let (plan, codex) = { let s = setup::lock(&self.shell.setup); (s.plan.clone(), s.codex_plan.clone()) };
+        let (plan, codex) = { let s = lock(&self.shell.setup); (s.plan.clone(), s.codex_plan.clone()) };
         if !ui::bar::set_plan(plan, codex) {
             return;
         }

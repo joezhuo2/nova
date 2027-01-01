@@ -28,10 +28,6 @@ pub(super) struct Hub {
     hits: Vec<(String, String)>,
 }
 
-pub(super) fn lock(hub: &Mutex<Hub>) -> std::sync::MutexGuard<'_, Hub> {
-    hub.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 fn kill_button(ui: &mut Ui, right: f32, r: Rect, view: Rect, red: bool) -> Rect {
     let k = Rect::new(right - ui.px(26.0), r.y + ui.px(4.0), ui.px(26.0), r.h - ui.px(8.0));
     ui.button(k);
@@ -113,7 +109,7 @@ impl Shell {
                 if let Err(e) = &done {
                     h.failed.insert(name, e.clone());
                 }
-                ran.lock().unwrap_or_else(|e| e.into_inner()).push(done);
+                lock(&ran).push(done);
             }
             h.markets = Some(listed);
         });
@@ -252,20 +248,8 @@ impl Shell {
             _ => false,
         };
         let keyed = focused && p.adding.is_none();
-        let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
-        if step != 0 {
-            let mut i = p.row.filter(|r| *r < lines.len()).map_or(if step > 0 { -1 } else { lines.len() as i32 }, |r| r as i32);
-            while (0..lines.len() as i32).contains(&(i + step)) {
-                i += step;
-                if usable(&lines[i as usize]) {
-                    p.row = Some(i as usize);
-                    let top = i as f32 * row;
-                    p.scroll.target = p.scroll.target.clamp((top + row - view.h).min(top), top);
-                    break;
-                }
-            }
-        }
-        let space = keyed && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
+        walk_lines(ui, p, keyed, &lines, &usable, row, view.h);
+        let space = keyed && take_space(ui);
         let activate = keyed && (space || ui.key(NamedKey::Enter));
         let mut open = None;
         if p.adding.is_some() && focused {
@@ -534,19 +518,7 @@ impl Shell {
         }
         let usable = |l: &Line| !matches!(l, Line::Note | Line::Head(_));
         let keyed = focused && p.adding.is_none();
-        let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
-        if step != 0 {
-            let mut i = p.row.filter(|r| *r < lines.len()).map_or(if step > 0 { -1 } else { lines.len() as i32 }, |r| r as i32);
-            while (0..lines.len() as i32).contains(&(i + step)) {
-                i += step;
-                if usable(&lines[i as usize]) {
-                    p.row = Some(i as usize);
-                    let top = i as f32 * row;
-                    p.scroll.target = p.scroll.target.clamp((top + row - view.h).min(top), top);
-                    break;
-                }
-            }
-        }
+        walk_lines(ui, p, keyed, &lines, &usable, row, view.h);
         let activate = keyed && ui.key(NamedKey::Enter);
         let y0 = ui.scroll_top(&mut p.scroll, view, lines.len() as f32 * row + ui.px(S8));
         for (i, &line) in lines.iter().enumerate() {
@@ -696,20 +668,8 @@ impl Shell {
         }
         let usable = |l: &Line| !matches!(l, Line::Note);
         let keyed = focused && p.adding.is_none();
-        let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
-        if step != 0 {
-            let mut i = p.row.filter(|r| *r < lines.len()).map_or(if step > 0 { -1 } else { lines.len() as i32 }, |r| r as i32);
-            while (0..lines.len() as i32).contains(&(i + step)) {
-                i += step;
-                if usable(&lines[i as usize]) {
-                    p.row = Some(i as usize);
-                    let top = i as f32 * row;
-                    p.scroll.target = p.scroll.target.clamp((top + row - view.h).min(top), top);
-                    break;
-                }
-            }
-        }
-        let space = keyed && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
+        walk_lines(ui, p, keyed, &lines, &usable, row, view.h);
+        let space = keyed && take_space(ui);
         let activate = keyed && (space || ui.key(NamedKey::Enter));
         let delete = keyed && ui.key(NamedKey::Delete);
         if p.adding.is_some() && focused {

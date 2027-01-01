@@ -179,7 +179,7 @@ impl Shell {
     fn cli_updates(&mut self, ui: &Ui) -> (Vec<(&'static str, String, String)>, bool) {
         self.refresh_providers(ui);
         let demo = self.repos.demo.is_some();
-        let s = if demo { crate::setup::demo("done").unwrap_or_default() } else { crate::setup::lock(&self.setup).clone() };
+        let s = if demo { crate::setup::demo("done").unwrap_or_default() } else { lock(&self.setup).clone() };
         let mut found: Vec<_> = s.update().and_then(|new| Some(("Claude Code", s.version.clone()?, new.to_string()))).into_iter().collect();
         let versions = self.versions.1.lock().unwrap().clone();
         for (p, (have, newest)) in PROVIDERS.iter().zip(versions).filter(|(p, _)| self.config.providers.iter().any(|x| x == p.id)) {
@@ -215,7 +215,7 @@ impl Shell {
             lines.push((1, Line { key: "dash-empty".into(), text: "Every section is off. Edit turns them on".into(), side: String::new(), tone: DIM, go: None }));
         }
         let usable: Vec<usize> = (0..lines.len()).filter(|&i| lines[i].1.go.is_some()).collect();
-        let step = if focused { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
+        let step = arrow_step(ui, focused);
         if step != 0 && !usable.is_empty() {
             let at = p.row.and_then(|r| usable.iter().position(|&u| u == r));
             let next = at.map_or(if step > 0 { 0 } else { usable.len() - 1 }, |k| (k as i32 + step).clamp(0, usable.len() as i32 - 1) as usize);
@@ -284,7 +284,7 @@ impl Shell {
         let view = ui.well(area);
         let on = self.config.dashboard.len();
         let order: Vec<usize> = self.config.dashboard.iter().filter_map(|n| SECTIONS.iter().position(|s| s.0 == n)).chain((0..SECTIONS.len()).filter(|&k| !self.config.dashboard.iter().any(|n| n == SECTIONS[k].0))).collect();
-        let step = if focused { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
+        let step = arrow_step(ui, focused);
         let shift = ui.input.mods.shift_key();
         let mut moved = None;
         match p.row {
@@ -292,7 +292,7 @@ impl Shell {
             _ if step != 0 => p.row = Some(p.row.map_or(0, |r| (r as i32 + step).clamp(0, order.len() as i32 - 1) as usize)),
             _ => {}
         }
-        let entered = focused && (ui.key(NamedKey::Enter) || ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some());
+        let entered = focused && (ui.key(NamedKey::Enter) || take_space(ui));
         if focused && ui.key(NamedKey::Escape) {
             (p.arranging, p.row, p.scroll) = (false, None, Scroll::default());
         }

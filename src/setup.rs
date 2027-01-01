@@ -1,8 +1,9 @@
+use crate::util::lock;
 use crate::term::Term;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -82,16 +83,8 @@ pub type Clis = Arc<Mutex<HashMap<&'static str, Cli>>>;
 
 static NPM: Mutex<()> = Mutex::new(());
 
-pub fn clis(clis: &Clis) -> MutexGuard<'_, HashMap<&'static str, Cli>> {
-    clis.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 pub fn busy(clis: &Clis, id: &str) -> bool {
-    self::clis(clis).get(id).is_some_and(|c| matches!(c.phase, Phase::Waiting | Phase::Running))
-}
-
-pub fn lock(hub: &Hub) -> MutexGuard<'_, Setup> {
-    hub.lock().unwrap_or_else(|e| e.into_inner())
+    lock(clis).get(id).is_some_and(|c| matches!(c.phase, Phase::Waiting | Phase::Running))
 }
 
 impl Setup {
@@ -229,11 +222,11 @@ fn verdict(code: Option<u32>, lines: &[String], before: Option<&str>, newer: Opt
 }
 
 pub fn note(list: &Clis, id: &'static str, said: String) {
-    clis(list).insert(id, Cli { phase: Phase::Done(said), lines: Vec::new() });
+    lock(list).insert(id, Cli { phase: Phase::Done(said), lines: Vec::new() });
 }
 
 fn put(list: &Clis, id: &'static str, phase: Phase, lines: Option<Vec<String>>) {
-    let mut m = clis(list);
+    let mut m = lock(list);
     let c = m.entry(id).or_insert(Cli { phase: Phase::Running, lines: Vec::new() });
     c.phase = phase;
     c.lines = lines.unwrap_or(std::mem::take(&mut c.lines));
@@ -252,7 +245,7 @@ pub fn update_cli(list: &Clis, id: &'static str, line: String, env: Vec<(String,
                     std::sync::TryLockError::Poisoned(p) => p.into_inner(),
                     std::sync::TryLockError::WouldBlock => {
                         put(&list, id, Phase::Waiting, None);
-                        NPM.lock().unwrap_or_else(|e| e.into_inner())
+                        lock(&NPM)
                     }
                 })
             });
@@ -462,7 +455,7 @@ mod tests {
         let go = |id, queued, line: String| update_cli(&list, id, line, Vec::new(), queued, Some("1.0.0".into()), Some("1.1.0".into()), || Some("1.1.0".into()));
         assert!(go("a", true, wait(3)) && go("b", true, wait(1)) && go("c", false, wait(1)));
         assert!(!go("c", false, wait(1)), "never two updates of the same CLI");
-        let phase = |id: &str| clis(&list).get(id).map(|c| c.phase.clone());
+        let phase = |id: &str| lock(&list).get(id).map(|c| c.phase.clone());
         let mut seen = (false, false);
         for _ in 0..60 {
             let (a, b, c) = (phase("a"), phase("b"), phase("c"));
@@ -482,7 +475,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert_eq!(["a", "b", "c"].map(|id| phase(id)), [(); 3].map(|_| Some(Phase::Done("Updated to 1.1.0".into()))));
-        assert!(clis(&list).get("a").unwrap().lines.iter().any(|l| l == "done"));
+        assert!(lock(&list).get("a").unwrap().lines.iter().any(|l| l == "done"));
         assert!(go("a", true, "no-such-program-nova-test.exe".into()) && !busy(&list, "zzz"));
     }
 }

@@ -33,7 +33,7 @@ impl State {
     }
 
     pub(crate) fn limited(&self, id: &str) -> bool {
-        self.store.get(id).is_some_and(|a| goal::Limit::of(a.limited_until, a.status == Status::Error, false, context::now()).is_some())
+        self.store.get(id).is_some_and(|a| goal::Limit::of(a.limited_until, a.status == Status::Error, false, util::now()).is_some())
     }
 
     pub(crate) fn runs(&self, id: &str) -> team::Runs {
@@ -224,7 +224,7 @@ impl State {
 
     pub(crate) fn thread_result(&mut self, c: calls::Call) {
         let read = match self.store.called.contains_key(&c.caller) {
-            true => team::Outcome::read(&c.args, context::now()),
+            true => team::Outcome::read(&c.args, util::now()),
             false => Err("No chat waits for a result of this one: say it in your reply".into()),
         };
         let (outcome, a) = match (read, self.store.get(&c.caller)) {
@@ -240,7 +240,7 @@ impl State {
         std::thread::spawn(move || match outcome.verify(&folder) {
             Ok(o) => {
                 if let Some(dir) = dir {
-                    team::record(&dir, &title, &o, &model, context::now());
+                    team::record(&dir, &title, &o, &model, util::now());
                 }
                 _ = tx.send(team::News::Filed(c.caller, o, "Saved. End your turn with a short reply".into(), c.reply));
                 _ = proxy.send_event(UserEvent::Lines);

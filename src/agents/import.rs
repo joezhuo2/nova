@@ -1,3 +1,4 @@
+use crate::util::lock;
 use super::{AgentEvent, Message, Source, Status, Store};
 use crate::config::{home_of, owner_of};
 use serde_json::Value;
@@ -35,10 +36,10 @@ static HEADS: LazyLock<Mutex<Heads>> = LazyLock::new(Mutex::default);
 static HOMES: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> = LazyLock::new(Mutex::default);
 
 pub fn home(folder: &Path) -> PathBuf {
-    let known = HOMES.lock().unwrap_or_else(|e| e.into_inner()).get(folder).cloned();
+    let known = lock(&HOMES).get(folder).cloned();
     known.unwrap_or_else(|| {
         let found = home_of(folder);
-        HOMES.lock().unwrap_or_else(|e| e.into_inner()).insert(folder.into(), found.clone());
+        lock(&HOMES).insert(folder.into(), found.clone());
         found
     })
 }
@@ -46,17 +47,17 @@ pub fn home(folder: &Path) -> PathBuf {
 static OWNERS: LazyLock<Mutex<HashMap<PathBuf, Option<PathBuf>>>> = LazyLock::new(Mutex::default);
 
 pub fn owner(home: &Path) -> Option<PathBuf> {
-    let known = OWNERS.lock().unwrap_or_else(|e| e.into_inner()).get(home).cloned();
+    let known = lock(&OWNERS).get(home).cloned();
     known.unwrap_or_else(|| {
         let found = owner_of(home);
-        OWNERS.lock().unwrap_or_else(|e| e.into_inner()).insert(home.into(), found.clone());
+        lock(&OWNERS).insert(home.into(), found.clone());
         found
     })
 }
 
 fn kept(path: PathBuf, read: impl FnOnce(&Path, SystemTime) -> Option<Old>) -> Option<Old> {
     let when = modified(&path)?;
-    let mut heads = HEADS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut heads = lock(&HEADS);
     match heads.get_mut(&path) {
         Some((at, old)) if *at == when || old.as_ref().is_some_and(|o| !o.title.is_empty()) => {
             *at = when;
@@ -193,7 +194,7 @@ fn spawn(list: impl FnOnce() -> Vec<Old> + Send + 'static) -> Found {
     let out = found.clone();
     std::thread::spawn(move || {
         let all = list();
-        *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(all);
+        *lock(&out) = Some(all);
     });
     found
 }
@@ -226,11 +227,11 @@ pub fn every(claude_roots: Vec<PathBuf>, providers: Vec<String>) -> Growing {
             told = Instant::now();
             let mut sofar = got.clone();
             sofar.sort_by(|a, b| b.when.cmp(&a.when));
-            out.lock().unwrap_or_else(|e| e.into_inner()).0 = Some(sofar);
+            lock(&out).0 = Some(sofar);
         }
         let all = finish(got, &providers);
         all.iter().for_each(|o| _ = owner(&o.home));
-        *out.lock().unwrap_or_else(|e| e.into_inner()) = (Some(all), true);
+        *lock(&out) = (Some(all), true);
     });
     found
 }

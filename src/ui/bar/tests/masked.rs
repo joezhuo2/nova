@@ -28,10 +28,10 @@ fn private_shell(ui: &mut Ui, layout: &str, mode: &str, names: [&str; 22], talk:
     };
     let mut shell = Shell::new(ui, config);
     let slug = format!("{owner}/{repo}");
-    crate::pulls::lock(&shell.code.pulls).rows = vec![crate::pulls::Row { repo: slug.clone(), number: 3, title: pull.into(), chat: "a".into(), chat_title: ledger.into(), home: at("/work", shop), ..Default::default() }];
-    worktrees_card::lock(&shell.code.trees).list = vec![git::Tree { root: at("/work", shop), path: at(&format!("/work/{shop}/.claude/worktrees"), lane), branch: format!("worktree-{lane}"), at: 5, changed: Some(2), locked: false, lock: String::new(), gone: false }];
+    lock(&shell.code.pulls).rows = vec![crate::pulls::Row { repo: slug.clone(), number: 3, title: pull.into(), chat: "a".into(), chat_title: ledger.into(), home: at("/work", shop), ..Default::default() }];
+    lock(&shell.code.trees).list = vec![git::Tree { root: at("/work", shop), path: at(&format!("/work/{shop}/.claude/worktrees"), lane), branch: format!("worktree-{lane}"), at: 5, changed: Some(2), locked: false, lock: String::new(), gone: false }];
     {
-        let mut s = crate::setup::lock(&shell.setup);
+        let mut s = lock(&shell.setup);
         (s.signed_in, s.account, s.plan) = (true, Some("pemberton@capybara.io".into()), Some("max".into()));
     }
     let mut store = Store::default();
@@ -151,7 +151,7 @@ fn private_views(layout: &str, mode: &str, names: [&str; 22], talk: &str) -> Vec
     shell.repos.demo = None;
     look("review", &mut ui, &mut shell);
     {
-        let mut hub = crate::review::lock(&shell.code.review.hub);
+        let mut hub = lock(&shell.code.review.hub);
         let mut p = crate::review::Pull::clone(hub.pull.as_ref().unwrap());
         (p.title, p.author, p.head, p.base) = (names[18].into(), names[19].into(), format!("{}-next", names[15]), names[15].into());
         p.files.iter_mut().for_each(|f| f.path = format!("{}/{}", names[20], f.path.rsplit('/').next().unwrap()));
@@ -168,11 +168,11 @@ fn private_views(layout: &str, mode: &str, names: [&str; 22], talk: &str) -> Vec
     ui.input.cursor = None;
     shell.code.issue.form = Some(crate::issue::Form { repo: slug.clone(), title: "A cache".into(), ..Default::default() });
     shell.open_issue(&mut ui, "", Some(PathBuf::from("/work").join(names[1])));
-    crate::issue::lock(&shell.code.issue.hub).places = vec![crate::issue::Place { repo: slug.clone(), folder: PathBuf::from("/work").join(names[1]) }];
+    lock(&shell.code.issue.hub).places = vec![crate::issue::Place { repo: slug.clone(), folder: PathBuf::from("/work").join(names[1]) }];
     look("issue", &mut ui, &mut shell);
     {
         let facts = crate::issue::Facts { repo: slug.clone(), sorts: true, labels: vec![("bug".into(), String::new()), (names[20].into(), format!("Owned by {talk}"))], people: vec![names[19].into()], milestones: vec![(3, names[21].into())], ..Default::default() };
-        crate::issue::lock(&shell.code.issue.hub).facts = Some(facts.into());
+        lock(&shell.code.issue.hub).facts = Some(facts.into());
     }
     for (key, item) in [("issue-labels", 1), ("issue-people", 0), ("issue-milestone", 1)] {
         press(&mut ui, &mut shell, key);
@@ -184,7 +184,7 @@ fn private_views(layout: &str, mode: &str, names: [&str; 22], talk: &str) -> Vec
         look("issue picks", &mut ui, &mut shell);
     }
     {
-        let mut hub = crate::issue::lock(&shell.code.issue.hub);
+        let mut hub = lock(&shell.code.issue.hub);
         (hub.sent, hub.news) = (crate::issue::Sent::Failed("No answer".into()), true);
     }
     look("issue failed", &mut ui, &mut shell);
@@ -221,7 +221,7 @@ fn private_views(layout: &str, mode: &str, names: [&str; 22], talk: &str) -> Vec
 
 #[test]
 fn no_private_name_reaches_the_screen_or_the_accessibility_tree() {
-    let _one = crate::remote::ASKING.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&crate::remote::ASKING);
     let views = [("orbit", privacy::ALWAYS), ("console", privacy::ALWAYS), ("console", "off")];
     let [orbit, console, open] = std::thread::scope(|s| views.map(|(layout, mode)| s.spawn(move || private_views(layout, mode, NAMES, TALK))).map(|t| t.join().unwrap()));
     for (layout, views) in [("orbit", orbit), ("console", console)] {
@@ -254,7 +254,7 @@ fn the_palette_finds_a_chat_by_its_real_name_and_shows_its_stand_in() {
 
 #[test]
 fn a_masked_window_looks_the_same_whatever_the_names_are() {
-    let _one = crate::remote::ASKING.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&crate::remote::ASKING);
     fn seen(layout: &str, names: [&str; 22]) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
         let mut all = std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
         for (view, texts) in private_views(layout, privacy::ALWAYS, names, "nothing") {

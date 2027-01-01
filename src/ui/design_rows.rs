@@ -332,7 +332,7 @@ impl Shell {
             top
         }).collect();
         let keyed = focused && p.typing.is_none() && !picking;
-        let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
+        let step = arrow_step(ui, keyed);
         if step != 0 {
             let next = p.row.map_or(0, |r| (r as i32 + step).clamp(0, rows.len() as i32 - 1) as usize);
             p.row = Some(next);
@@ -341,7 +341,7 @@ impl Shell {
         if let Some(n) = p.typing.filter(|&n| focused && n < rows.len() && !ui.input.keys.is_empty()) {
             p.scroll.target = p.scroll.target.clamp((tops[n] + tall(ui, rows[n]) - list.h).min(tops[n]), tops[n]);
         }
-        let space = keyed && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
+        let space = keyed && take_space(ui);
         let activate = keyed && (space || ui.key(NamedKey::Enter));
         let y0 = ui.scroll_top(&mut p.scroll, list, total);
         let (inset, w) = (ui.px(S8), list.w.min(ui.px(CONTENT_W) + ui.px(S8) * 2.0));

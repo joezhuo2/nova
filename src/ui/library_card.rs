@@ -1,4 +1,4 @@
-use super::skills::{lock, Hub};
+use super::skills::Hub;
 use super::*;
 use crate::agents::settings::{self as cs, LEVELS};
 use crate::agents::skills as sk;
@@ -270,7 +270,7 @@ impl Shell {
         plugins.extend(markets.iter().flat_map(|m| m.plugins.iter().map(move |(name, about)| (format!("{name}@{}", m.name), name, about))).filter(|x| !have.contains(&x.0)).map(|(id, name, about)| Hit { name: name.clone(), about: about.clone(), act: Act::Get(id) }));
         plugins.extend(files.iter().enumerate().flat_map(|(l, v)| cs::entries(v, 4).into_iter().map(move |h| Hit { name: h, about: format!("Hook · {} settings", LEVELS[l]), act: Act::Hook(l) })));
         let plugins = found(plugins.into_iter(), q, by[2], |id, n| self.library.hold(format!("plugin:0:{id}"), n, hold));
-        let servers = self.connectors.lock().unwrap_or_else(|e| e.into_inner()).servers.clone().and_then(Result::ok).unwrap_or_default();
+        let servers = lock(&self.connectors).servers.clone().and_then(Result::ok).unwrap_or_default();
         let known = (0..KNOWN.len()).filter(|&k| !has_known(&servers, k)).map(|k| Hit { name: KNOWN[k].0.into(), about: KNOWN[k].1.into(), act: Act::Known(k) });
         let mine = servers.iter().map(|s| Hit { name: s.name.clone(), about: if s.state == "off" { s.target.clone() } else { format!("{} · {}", s.state, s.target) }, act: Act::Server(s.state.clone()) });
         let connectors = found(mine.chain(known), q, by[3], |name, n| self.library.hold(format!("mcp:{name}"), n, hold));
@@ -286,7 +286,7 @@ impl Shell {
         match s {
             1 if self.library.skills.is_none() => Some(("Reading your skills…".into(), DIM, true)),
             2 => list(lock(&self.skills).markets.as_ref().map(|m| m.as_ref().err().cloned()), "marketplaces"),
-            3 => list(self.connectors.lock().unwrap_or_else(|e| e.into_inner()).servers.as_ref().map(|m| m.as_ref().err().cloned()), "servers"),
+            3 => list(lock(&self.connectors).servers.as_ref().map(|m| m.as_ref().err().cloned()), "servers"),
             _ => None,
         }
     }
@@ -381,7 +381,7 @@ impl Shell {
             Line::More(_) | Line::Online(_) => true,
             _ => false,
         };
-        let step = if focused { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
+        let step = arrow_step(ui, focused);
         if step != 0 {
             let mut i = self.library.row.filter(|r| *r < lines.len()).map_or(if step > 0 { -1 } else { lines.len() as i32 }, |r| r as i32);
             while (0..lines.len() as i32).contains(&(i + step)) {
@@ -400,7 +400,7 @@ impl Shell {
             (h.busy.clone(), h.failed.clone())
         };
         let (mcp_busy, mcp_failed) = {
-            let c = self.connectors.lock().unwrap_or_else(|e| e.into_inner());
+            let c = lock(&self.connectors);
             (c.busy.clone(), c.failed.clone())
         };
         let y0 = ui.scroll_top(&mut self.library.scroll, view, lines.len() as f32 * row + inset);

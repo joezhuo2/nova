@@ -196,7 +196,7 @@ fn a_remote_in_the_folder_menu_asks_for_its_path_and_new_agents_launch_there() {
     let mut ui = Ui::new();
     let mut shell = Shell::new(&mut ui, Config { remotes: crate::agents::demo::remotes(), ..Config::default() });
     shell.repos.demo = Some(crate::agents::demo::repo());
-    let _one = crate::remote::ASKING.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&crate::remote::ASKING);
     let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
     settle(&mut ui, &mut shell);
     click(&mut ui, &mut shell, "bar:0");

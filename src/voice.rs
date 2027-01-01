@@ -1,3 +1,4 @@
+use crate::util::lock;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -73,14 +74,14 @@ pub fn look() {
     if !cfg!(test) {
         std::thread::spawn(|| {
             let found = list();
-            *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
+            *lock(&FOUND) = Some(found);
         });
     }
 }
 
 #[cfg_attr(unix, allow(dead_code))]
 pub fn found() -> Option<Found> {
-    FOUND.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    lock(&FOUND).clone()
 }
 
 #[cfg(windows)]
@@ -210,7 +211,7 @@ impl Dictation {
     }
 
     pub fn hint(&self, hint: String) {
-        *self.hint.lock().unwrap_or_else(|e| e.into_inner()) = hint;
+        *lock(&self.hint) = hint;
     }
 }
 
@@ -271,7 +272,7 @@ fn listen(model: &std::path::Path, mic: impl FnOnce(&Sender<Result<Vec<f32>, Str
         }
         let mut said = cut.push(&samples);
         said.extend(quit.then(|| cut.flush()).flatten());
-        let hint = hint.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let hint = lock(hint).clone();
         for clip in said {
             shown = 0;
             if tx.send(Heard::Text(transcribe(&mut state, &clip, &hint, true))).is_err() {
@@ -302,7 +303,7 @@ fn model(tx: &Sender<Heard>) -> Result<PathBuf, String> {
         return Err("The demo downloads no speech model, so dictation is off here".into());
     }
     _ = tx.send(Heard::Note("Downloading the speech model…".into()));
-    let _one = FETCH.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&FETCH);
     if whole(&path) {
         return Ok(path);
     }

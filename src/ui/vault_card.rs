@@ -101,12 +101,12 @@ impl Shell {
     fn notes_again(&mut self) {
         self.vault_view.asked = None;
         self.sky.stale = true;
-        let mut hub = vault::lock(&self.vault);
+        let mut hub = lock(&self.vault);
         (hub.found.asked, hub.look) = (None, None);
     }
 
     pub(super) fn vault_news(&mut self) {
-        let said = std::mem::take(&mut vault::lock(&self.vault).said);
+        let said = std::mem::take(&mut lock(&self.vault).said);
         if let Some((ok, text)) = said.into_iter().next_back() {
             (self.notice_ok, self.notice) = (ok, Some(text));
             self.notes_again();
@@ -116,7 +116,7 @@ impl Shell {
     pub(super) fn vault_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) -> Option<Action> {
         let demo = self.repos.demo.is_some();
         let places = if demo { Vec::new() } else { self.config.notes_places() };
-        let waiting = vault::lock(&self.vault).waiting.clone();
+        let waiting = lock(&self.vault).waiting.clone();
         let (size, small, bar, row, gap) = (ui.px(13.0), ui.px(12.0), ui.px(ROW), ui.px(ROW + 18.0), ui.px(S8));
         if places.is_empty() && waiting.is_empty() {
             let view = ui.well(area);
@@ -140,7 +140,7 @@ impl Shell {
         let place = places.iter().find(|x| Some(&x.root) == self.vault_view.root.as_ref()).or(places.first()).cloned();
         let query = ui.inputs[self.vault_input].text().trim().to_string();
         let found = {
-            let mut hub = vault::lock(&self.vault);
+            let mut hub = lock(&self.vault);
             let want = place.clone().map(|x| (x, query.clone()));
             if want.is_some() && hub.found.asked != want {
                 hub.found.asked = None;
@@ -177,7 +177,7 @@ impl Shell {
             }).collect();
             let failed = found.failed.as_ref().filter(|_| narrow && !busy);
             let total = waiting.len() + hits.len();
-            let step = if free { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
+            let step = arrow_step(ui, free);
             if step != 0 && total > 0 {
                 p.row = Some(p.row.map_or(0, |r| (r as i32 + step).clamp(0, total as i32 - 1) as usize));
             }
@@ -225,7 +225,7 @@ impl Shell {
             if !waiting.is_empty() {
                 label(ui, "notes-proposed", "Proposed by agents", y0, DIM);
             }
-            let now = crate::context::now();
+            let now = crate::util::now();
             for (i, w) in waiting.iter().enumerate() {
                 let at = Rect::new(list.x, y0 + head + row * i as f32, list.w, row);
                 if at.intersect(&list).h < 1.0 {
@@ -337,7 +337,7 @@ impl Shell {
 
     pub(super) fn vault_keep(&mut self, ui: &Ui, f: &editor::FileView) -> bool {
         let id = f.path.file_stem().filter(|_| f.edited && f.path.parent().map(Path::to_path_buf) == drafts()).map(|s| s.to_string_lossy().into_owned());
-        let Some(id) = id.filter(|id| vault::lock(&self.vault).waiting.iter().any(|w| w.id == *id)) else { return false };
+        let Some(id) = id.filter(|id| lock(&self.vault).waiting.iter().any(|w| w.id == *id)) else { return false };
         let kept = vault::edit(&self.vault, &id, &ui.inputs[f.input].text()).is_ok();
         self.notes_again();
         kept
@@ -346,7 +346,7 @@ impl Shell {
     fn vault_file(&mut self, ui: &mut Ui, p: &mut Panel, side: Rect, focused: bool) {
         let Some(f) = p.file.as_mut() else { return };
         let editing = self.vault_view.editing.clone().filter(|e| e.1 == f.path);
-        let name = |id: &str| vault::lock(&self.vault).waiting.iter().find(|w| w.id == id).map_or(String::new(), |w| w.path.clone());
+        let name = |id: &str| lock(&self.vault).waiting.iter().find(|w| w.id == id).map_or(String::new(), |w| w.path.clone());
         let home = std::env::home_dir().unwrap_or_default();
         let own = self.config.notes_places().iter().find_map(|x| f.path.strip_prefix(&x.root).ok().map(Path::to_path_buf));
         let title = match &editing {
@@ -379,7 +379,7 @@ impl Shell {
 
     fn vault_proposal(&mut self, ui: &mut Ui, p: &mut Panel, side: Rect, focused: bool, w: &Proposal, place: Option<&Place>) {
         let (look, busy) = {
-            let hub = vault::lock(&self.vault);
+            let hub = lock(&self.vault);
             (hub.look.clone().filter(|l| l.id == w.id), hub.busy.contains(&w.id))
         };
         if look.is_none() && self.vault_view.asked.as_ref() != Some(&w.id) {
@@ -401,7 +401,7 @@ impl Shell {
         ui.describe("notes-head", Role::Heading, &head, top);
         let foot = Rect { y: view.y + view.h - bar, h: bar, ..view };
         let body = Rect { y: top.y + top.h, h: (foot.y - gap - top.y - top.h).max(0.0), ..view };
-        let mut lines: Vec<(String, [u8; 4], Option<[f32; 4]>, Font)> = vec![(w.why.clone(), TEXT, None, Font::Text), (format!("From {}, {}", w.by, since(crate::context::now(), w.at)), DIM, None, Font::Text)];
+        let mut lines: Vec<(String, [u8; 4], Option<[f32; 4]>, Font)> = vec![(w.why.clone(), TEXT, None, Font::Text), (format!("From {}, {}", w.by, since(crate::util::now(), w.at)), DIM, None, Font::Text)];
         let mut ready = false;
         match look.as_ref().map(|l| &l.change) {
             None => ui.breathing = true,
@@ -521,14 +521,14 @@ impl Shell {
     }
 
     fn vault_accept(&mut self, place: Place, id: String, seen: String) {
-        if !vault::lock(&self.vault).busy.insert(id.clone()) {
+        if !lock(&self.vault).busy.insert(id.clone()) {
             return;
         }
         let hub = self.vault.clone();
         std::thread::spawn(move || {
             let bin = |path: &Path| if cfg!(test) { std::fs::remove_file(path).is_ok() } else { crate::platform::recycle(path) };
             let done = vault::accept(&hub, &place, &id, &seen, bin);
-            let mut h = vault::lock(&hub);
+            let mut h = lock(&hub);
             h.busy.remove(&id);
             h.said.push(match done {
                 Ok(said) => (true, said),
@@ -616,7 +616,7 @@ mod tests {
         ui.set_input(input, "tokens last three hours");
         shell.panels.last_mut().unwrap().file.as_mut().unwrap().edited = true;
         shell.save_drafts(&ui);
-        assert_eq!(vault::lock(&shell.vault).waiting[0].text, "tokens last three hours", "an unsaved edit outlives a restart");
+        assert_eq!(lock(&shell.vault).waiting[0].text, "tokens last three hours", "an unsaved edit outlives a restart");
         let path = shell.panels.last().unwrap().file.as_ref().unwrap().path.clone();
         ui.set_input(input, "tokens last four hours");
         shell.panels.last_mut().unwrap().file.as_mut().unwrap().edited = true;
@@ -653,7 +653,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(std::fs::read_to_string(base.join("work").join("login.md")).unwrap(), "tokens last two hours\n");
-        assert!(vault::lock(&shell.vault).waiting.is_empty());
+        assert!(lock(&shell.vault).waiting.is_empty());
         _ = std::fs::remove_dir_all(base);
         _ = drafts().map(std::fs::remove_dir_all);
     }

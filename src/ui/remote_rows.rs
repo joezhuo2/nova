@@ -51,7 +51,7 @@ impl Shell {
     }
 
     pub(super) fn dispatch_words(&self) -> (String, String) {
-        let all: Vec<_> = self.dispatch.iter().map(|d| crate::dispatch::lock(d).clone()).collect();
+        let all: Vec<_> = self.dispatch.iter().map(|d| lock(d).clone()).collect();
         let place = |f: Option<&Path>| f.and_then(crate::config::folder_shown).unwrap_or("the bar's folder".into());
         let key = self.config.key("dispatch");
         let keyed = |about: String| if key.is_empty() { about } else { format!("{about} · {key}") };

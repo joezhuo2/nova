@@ -101,7 +101,7 @@ impl State {
             "paste" if self.demo => self.shell.demo_paste(&mut self.ui, arg.parse().unwrap_or(40)),
             "notes" => self.shell.demo_notes(&mut self.ui, arg),
             "limit" => {
-                let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let now = util::now();
                 let Some(id) = self.store.agents.iter().find(|a| a.parent.is_none() && a.title.contains(arg)).map(|a| a.id.clone()) else { return };
                 for e in [AgentEvent::Limited(Some(now + 3600)), AgentEvent::Failed("API error: rate limit".into()), AgentEvent::TurnEnd { duration_ms: 0, windows: Vec::new(), error: true }] {
                     self.store.apply(&id, e);
@@ -299,7 +299,7 @@ impl State {
         if gap > UNSEEN {
             self.ui.forget_counts();
         }
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let now = util::now();
         let mut tips = Vec::new();
         let store = &self.store;
         let agent_of = |s: &scene::strand::Strand| store.agents.get(s.agent).filter(|a| a.id == s.id).or_else(|| store.get(&s.id).filter(|_| !s.id.is_empty()));

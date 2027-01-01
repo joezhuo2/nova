@@ -1,10 +1,11 @@
+use crate::util::lock;
 use crate::privacy::Mask;
 use crate::vault::{self, Leaf, Place};
 use glam::Vec3;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 pub const SPACE: f32 = 1.5;
 const FLAT: f32 = 0.6;
@@ -73,10 +74,6 @@ pub struct Load {
 }
 
 pub type Shared = Arc<Mutex<Load>>;
-
-pub fn lock(load: &Shared) -> MutexGuard<'_, Load> {
-    load.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 pub fn group_of(path: &str) -> &str {
     let dir = path.rsplit_once('/').map_or("", |p| p.0);

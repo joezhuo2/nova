@@ -1,4 +1,5 @@
-use super::bar::{CHEVRON_DOWN, Shell};
+use super::icons::CHEVRON_DOWN;
+use super::bar::Shell;
 use super::chrome_view::Show;
 use super::media::Look;
 use super::{AMBER, BORDER, DIM, Font, HOVER, IN_USE, LINE, ROUND, ROW, ROW_LIST, Rect, S4, S8, S12, S16, SELECTED, Scroll, TEXT, Ui, ask, preview_tab};

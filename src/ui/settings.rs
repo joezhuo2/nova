@@ -354,7 +354,7 @@ impl Shell {
         let heights: Vec<f32> = rows.iter().map(|&i| deep(ui, i)).collect();
         let tops: Vec<f32> = head_h.iter().zip(&heights).map(|(h, own)| (tall += h + own, tall - own).1).collect();
         let top_of = |k: usize| tops[k];
-        let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
+        let step = arrow_step(ui, keyed);
         if step != 0 && !rows.is_empty() {
             let k = self.row.and_then(|r| rows.iter().position(|&x| x == r)).map_or(0, |k| (k as i32 + step).clamp(0, rows.len() as i32 - 1) as usize);
             self.row = Some(rows[k]);
@@ -363,7 +363,7 @@ impl Shell {
         if let Some(k) = p.typing.filter(|_| focused && !ui.input.keys.is_empty()).and_then(|t| rows.iter().position(|&x| x == t)) {
             p.scroll.target = p.scroll.target.clamp((top_of(k) + heights[k] - view.h).min(top_of(k) - head_h[k]), top_of(k) - head_h[k]);
         }
-        let space = keyed && !p.finding && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
+        let space = keyed && !p.finding && take_space(ui);
         let activate = keyed && (space || ui.key(NamedKey::Enter));
         let y0 = ui.scroll_top(&mut p.scroll, wide, tall.max(row) + inset);
         if rows.is_empty() {
@@ -665,33 +665,7 @@ impl Shell {
                         let last = on && model_rows.iter().filter(|m| m.2).count() < 2;
                         let tip = if last { "The model list keeps at least one model" } else if on { "Take it off the model list" } else { "Put it on the model list" };
                         ui.describe(format!("model-switch:{id}"), Role::CheckBox, format!("{name} in the model list"), zone);
-                        let far = ui.input.mods.shift_key();
-                        let mut over = None;
-                        for (k, up) in [(2.0, true), (1.0, false)] {
-                            let zone = Rect::new(track.x - ui.px(8.0) - side * k, r.y + ((row - side) * 0.5).round(), side, side);
-                            let lit = ui.hovered(zone.intersect(&view));
-                            if zone.within(&view) {
-                                ui.button(zone);
-                            }
-                            let icon = match (up, far && lit) {
-                                (true, false) => CHEVRON_UP,
-                                (false, false) => CHEVRON_DOWN,
-                                (true, true) => TO_TOP,
-                                (false, true) => TO_BOTTOM,
-                            };
-                            let w = ui.measure(icon, small, Font::Icon);
-                            ui.text_in(icon, Rect { x: zone.x + ((side - w) * 0.5).round(), y: r.y, h: row, ..zone }, small, if lit { TEXT } else { DIM }, Font::Icon, Some(view));
-                            let what = match (up, far) {
-                                (true, false) => "Move up (hold Shift to move it to the top)",
-                                (false, false) => "Move down (hold Shift to move it to the bottom)",
-                                (true, true) => "Move to the top",
-                                (false, true) => "Move to the bottom",
-                            };
-                            ui.describe(format!("model-{}:{id}", if up { "up" } else { "down" }), Role::Button, format!("{name}: {what}"), zone.intersect(&view));
-                            if lit {
-                                over = Some((up, what));
-                            }
-                        }
+                        let (over, far) = move_arrows(ui, ("model", &id, &name), track.x - ui.px(8.0), (side, small), Rect { h: row, ..r }, view);
                         ui.hint(shown, over.map_or(if on_switch { tip } else { "Click to rename" }, |o| o.1));
                         match (over, on_switch) {
                             (Some((up, _)), _) if hit => self.config.move_model(&id, up, far),
@@ -743,7 +717,7 @@ impl Shell {
                     let current = self.config.account.as_deref().filter(|n| self.accounts.1.iter().any(|x| x.name == *n)).unwrap_or(crate::accounts::DEFAULT);
                     let active = current == a.name;
                     let own = a.kind == "Subscription" || a.kind == crate::accounts::KINDS[0];
-                    let said = crate::setup::lock(&self.setup).plan.clone().filter(|_| active);
+                    let said = lock(&self.setup).plan.clone().filter(|_| active);
                     let (words, signed) = login_rows::claude_words(said, self.login_state(&a.key()).unwrap_or_default());
                     let chip = if own { words } else { a.kind.clone() };
                     let sign = (own && !signed).then(|| (format!("signin:{}", a.key()), "Opens Claude's sign-in".to_string()));

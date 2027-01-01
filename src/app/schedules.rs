@@ -4,7 +4,7 @@ impl State {
     /// Starts every schedule that is due as a new agent with the settings it was made with; `fire` false only moves them on.
     pub(crate) fn run_schedules(&mut self, fire: bool) {
         let _step = stall::step("schedules");
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let now = util::now();
         if self.shell.config.schedules.iter().any(|s| matches!(s.when, schedule::When::Daily(_))) {
             schedule::align(&mut self.shell.config.schedules, platform::utc_offset());
         }

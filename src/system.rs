@@ -1,6 +1,7 @@
 mod extra;
 
 pub use extra::Details;
+use crate::util::lock;
 use extra::Extra;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -53,7 +54,7 @@ pub struct Monitor(Arc<Mutex<Watch>>);
 
 impl Monitor {
     pub fn watch(&self, chats: Vec<(String, Option<u32>)>, homes: &[PathBuf], detailed: bool) -> Arc<Snapshot> {
-        let mut w = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut w = lock(&self.0);
         (w.seen, w.chats, w.homes, w.detailed) = (Some(Instant::now()), chats, homes.to_vec(), detailed);
         if !w.running && !cfg!(test) {
             w.running = true;
@@ -68,7 +69,7 @@ impl Monitor {
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
         loop {
             let (chats, homes, detailed) = {
-                let mut w = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                let mut w = lock(&self.0);
                 if w.seen.is_none_or(|t| t.elapsed() > UNSEEN) {
                     (w.running, w.shown) = (false, Arc::default());
                     return;
@@ -77,7 +78,7 @@ impl Monitor {
             };
             let now = source.read(detailed);
             let shown = measure(before.as_ref(), &now, &roots(&chats, &homes), cores);
-            self.0.lock().unwrap_or_else(|e| e.into_inner()).shown = Arc::new(shown);
+            lock(&self.0).shown = Arc::new(shown);
             std::thread::sleep(if before.as_ref().is_some_and(|b| b.extra.is_some() == detailed) { EVERY } else { FIRST });
             before = Some(now);
         }
@@ -348,9 +349,7 @@ mod win {
         }
     }
 
-    pub fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain([0]).collect()
-    }
+    pub use crate::platform::wide;
 
     fn engines(c: &Counters<1>) -> Option<Vec<(u32, String, f32)>> {
         let all = if c.collect() { c.read(0)? } else { return None };

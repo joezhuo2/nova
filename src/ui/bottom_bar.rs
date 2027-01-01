@@ -80,7 +80,7 @@ impl Shell {
         vec![
             (format!("{} Session list\tEvery chat Nova knows: search, group, star and archive them · {}", super::super::sessions::TOGGLE, self.config.key("sessions")), "sessions"),
             group(LIBRARY, "Skills, plugins and connectors, the documents and pages your agents made, permission rules and Claude Code settings"),
-            group(MANAGE, &format!("Background tasks, scheduled prompts, usage history, how busy the computer is, installation and your devices · {}{running}", crate::setup::lock(&self.setup).hint())),
+            group(MANAGE, &format!("Background tasks, scheduled prompts, usage history, how busy the computer is, installation and your devices · {}{running}", lock(&self.setup).hint())),
             group(CODING, "Projects, the pull requests and issues your agents worked on, worktrees, workflows, memory, long-term notes, cloud sessions and older sessions to import"),
             (format!("{VIEW} Dashboard\tUsage, agents that need you, background tasks, scheduled prompts and more at a glance"), "dashboard"),
             (super::super::RULE.to_string(), ""),
@@ -102,7 +102,7 @@ impl Shell {
             "claude" => "Permissions, environment variables and subagents in Claude Code's settings.json".into(),
             "history" => "Tokens by day and by project, and Claude Code's insights report".into(),
             "system" => "Processor, memory, disk and GPU use, and which chats and projects use them".into(),
-            "setup" => format!("Setup: install, update and sign in to the Claude CLI · {}", crate::setup::lock(&self.setup).hint()),
+            "setup" => format!("Setup: install, update and sign in to the Claude CLI · {}", lock(&self.setup).hint()),
             "import" => "Import previous sessions: pick older ones of every provider you have on to bring back into Nova, to read or continue them".into(),
             "devices" => "Your other computers, phones and simulators: which are on, and what is in them".into(),
             "memory" => "The CLAUDE.md files and auto memory Claude reads at the start of every chat".into(),
@@ -187,7 +187,7 @@ impl Shell {
         }
         self.focus = Some(f);
         ui.focus(stops[f].1, ui.px(ROUND));
-        let space = ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
+        let space = take_space(ui);
         if !(ui.key(NamedKey::Enter) || space) {
             return None;
         }

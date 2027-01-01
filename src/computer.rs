@@ -1,3 +1,4 @@
+use crate::util::lock;
 use serde_json::{Value, json};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -116,7 +117,7 @@ pub fn stopped() {
 
 pub fn run(tool: &str, args: &Value) -> Result<String, String> {
     static BUSY: Mutex<()> = Mutex::new(());
-    let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&BUSY);
     let halted = || if now() < HALTED.load(Ordering::Relaxed) { Err(STOPPED.to_string()) } else { Ok(()) };
     halted()?;
     arm();

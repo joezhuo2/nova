@@ -56,9 +56,9 @@ impl Shell {
         let tabs = GROUPS[g].tabs;
         self.group_at[g] = at;
         let rolled = ui.count_n("rail:tasks", tasks);
-        let waiting = crate::vault::lock(&self.vault).waiting.len();
+        let waiting = lock(&self.vault).waiting.len();
         let proposed = ui.count_n("rail:vault", waiting);
-        let learned = crate::lessons::lock(&self.lessons).waiting();
+        let learned = lock(&self.lessons).waiting();
         let lessons = ui.count_n("rail:lessons", learned);
         let row = |(&(id, icon, name), key): (&(&'static str, &'static str, &'static str), &str)| {
             let (tag, said) = match id {

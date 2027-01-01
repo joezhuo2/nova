@@ -1,3 +1,4 @@
+use super::icons::CROSS;
 use super::*;
 use crate::agents::Status;
 use crate::term::{Screen, Term};
@@ -9,7 +10,6 @@ const STOP_SECS: f32 = 1.5;
 const STOP: &str = "\u{E71A}";
 const AGAIN: &str = "\u{E72C}";
 const OPEN: &str = "\u{E756}";
-const CLOSE: &str = "\u{E711}";
 
 pub struct Ask {
     pub place: u64,
@@ -255,7 +255,7 @@ impl Ui {
         let side = self.px(26.0);
         let tool = |ui: &Ui, n: f32| Rect::new(rect.x + rect.w - ui.px(4.0) - side * n, head.y + ui.px(3.0), side, head.h - ui.px(6.0));
         let turn = if b.alive { (STOP, "Stop the command", "stop") } else { (AGAIN, "Run it again", "again") };
-        let tools = [(1.0, CLOSE, if b.alive { "Stop the command and close this" } else { "Close" }, "close"), (2.0, OPEN, "Open it in the Terminal view", "open"), (3.0, turn.0, turn.1, turn.2)];
+        let tools = [(1.0, CROSS, if b.alive { "Stop the command and close this" } else { "Close" }, "close"), (2.0, OPEN, "Open it in the Terminal view", "open"), (3.0, turn.0, turn.1, turn.2)];
         for (n, icon, tip, what) in tools {
             let at = tool(self, n);
             if !at.within(&clip) || (what == "open" && b.term.is_none()) {

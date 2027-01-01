@@ -1,10 +1,10 @@
+use crate::util::lock;
 use std::collections::BTreeMap;
 use crate::privacy;
 use crate::remote::{Host, Remote};
 use crate::schedule::Schedule;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 use toml::{Table, Value};
 
 const RECENT_MAX: usize = 8;
@@ -484,29 +484,30 @@ pub fn dir() -> Option<PathBuf> {
     base.map(|d| d.join("nova"))
 }
 
+/// A file of Nova's own beside its settings; none in tests, which must not touch the real ones.
+pub fn own_file(name: impl AsRef<Path>) -> Option<PathBuf> {
+    dir().filter(|_| !cfg!(test)).map(|d| d.join(name))
+}
+
 pub fn config_path() -> Option<PathBuf> {
     dir().map(|d| d.join("config.toml"))
 }
 
 pub fn freeze(path: &Path) {
-    locked(&UNREAD).push(path.into());
+    lock(&UNREAD).push(path.into());
 }
 
 static TROUBLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static UNREAD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 pub fn trouble() -> Option<String> {
-    let mut all = locked(&TROUBLE);
+    let mut all = lock(&TROUBLE);
     (!all.is_empty()).then(|| all.remove(0))
 }
 
 fn tell_trouble(said: String) {
     crate::crash::log(&said);
-    let mut all = locked(&TROUBLE);
+    let mut all = lock(&TROUBLE);
     if !all.contains(&said) {
         all.push(said);
     }
@@ -519,7 +520,7 @@ pub fn read_kept(path: &Path, good: impl Fn(&str) -> bool) -> Option<String> {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(e) => {
-            locked(&UNREAD).push(path.into());
+            lock(&UNREAD).push(path.into());
             tell_trouble(format!("Nova could not read {name} ({e}), so its settings are not used and changes to them are not saved. Close what blocks the file and restart Nova"));
             return Some(String::new());
         }
@@ -529,7 +530,7 @@ pub fn read_kept(path: &Path, good: impl Fn(&str) -> bool) -> Option<String> {
     if !whole {
         let bad = path.with_file_name(format!("{name}.bad"));
         if std::fs::copy(path, &bad).is_err() {
-            locked(&UNREAD).push(path.into());
+            lock(&UNREAD).push(path.into());
         }
         tell_trouble(format!("{name} is damaged, so Nova uses only what it could read. The old file is kept as {name}.bad"));
     }
@@ -538,7 +539,7 @@ pub fn read_kept(path: &Path, good: impl Fn(&str) -> bool) -> Option<String> {
 
 /// Replaces a file in one step, so a crash or a full disk leaves the old one.
 pub fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
-    if locked(&UNREAD).iter().any(|p| p == path) {
+    if lock(&UNREAD).iter().any(|p| p == path) {
         return Err(std::io::Error::other("the file could not be read at start"));
     }
     if let Some(dir) = path.parent() {
@@ -573,7 +574,7 @@ static SAVES: (Mutex<Saves>, std::sync::Condvar) = (Mutex::new(Saves { due: Vec:
 fn write_saves() {
     let (saves, changed) = &SAVES;
     loop {
-        let mut s = locked(saves);
+        let mut s = lock(saves);
         while s.due.is_empty() {
             s = changed.wait(s).unwrap_or_else(|e| e.into_inner());
         }
@@ -583,7 +584,7 @@ fn write_saves() {
         if let Err(e) = write_whole(&path, &text) {
             tell_trouble(format!("Could not save {}: {e}", path.file_name().unwrap_or_default().to_string_lossy()));
         }
-        locked(saves).writing = false;
+        lock(saves).writing = false;
         changed.notify_all();
     }
 }
@@ -591,7 +592,7 @@ fn write_saves() {
 /// Saves on a thread of its own, since a busy disk can hold a write for seconds; of several texts for one file the last one is written.
 pub fn save_whole(path: &Path, text: &str) {
     let (saves, changed) = &SAVES;
-    let mut s = locked(saves);
+    let mut s = lock(saves);
     if !std::mem::replace(&mut s.begun, true) {
         std::thread::spawn(write_saves);
     }
@@ -606,7 +607,7 @@ pub fn save_whole(path: &Path, text: &str) {
 pub fn finish_saves() {
     let (saves, changed) = &SAVES;
     let busy = |s: &mut Saves| s.writing || !s.due.is_empty();
-    drop(changed.wait_timeout_while(locked(saves), std::time::Duration::from_secs(20), busy));
+    drop(changed.wait_timeout_while(lock(saves), std::time::Duration::from_secs(20), busy));
 }
 
 fn parse(text: &str) -> Config {
@@ -1433,7 +1434,7 @@ impl Config {
 
     pub fn archive_folder(&mut self, folder: &Path) {
         self.archived_folders.retain(|f| !f.0.starts_with(folder));
-        self.archived_folders.push((folder.into(), SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())));
+        self.archived_folders.push((folder.into(), crate::util::now()));
     }
 
     pub fn bring_back(&mut self, folder: &Path) -> bool {
@@ -1610,7 +1611,7 @@ pub fn env_path() -> Option<PathBuf> {
 }
 
 pub fn prompts_path() -> Option<PathBuf> {
-    dir().filter(|_| !cfg!(test)).map(|d| d.join("prompts.json"))
+    own_file("prompts.json")
 }
 
 pub fn env_vars(text: &str) -> Vec<(String, String)> {

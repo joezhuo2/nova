@@ -330,7 +330,7 @@ impl Sky {
         let a = self.atlas.clone();
         let index = std::mem::take(&mut self.by_path);
         let before = |i: usize| index.get(&a.nodes[i].path.to_lowercase()).copied().filter(|_| !moved);
-        let (stamp, today) = (self.stamp + 1, crate::context::now());
+        let (stamp, today) = (self.stamp + 1, crate::util::now());
         let mut tops: Vec<&str> = a.groups.iter().map(|g| g.name.split('/').next().unwrap_or_default()).collect();
         tops.dedup();
         let dots = a.nodes.iter().enumerate().map(|(i, n)| {
@@ -366,7 +366,7 @@ impl Sky {
             return;
         }
         self.held = hits.cloned();
-        let (a, now) = (self.atlas.clone(), crate::context::now());
+        let (a, now) = (self.atlas.clone(), crate::util::now());
         let off: Vec<bool> = a.groups.iter().map(|g| hides(hidden, &a.place.root, &g.name)).collect();
         self.shown = a.nodes.iter().map(|n| !off[n.group]).collect();
         let fits = |i: usize| self.shown[i] && self.pick.takes(&a.nodes[i], &a.groups[a.nodes[i].group].name, now);
@@ -428,7 +428,7 @@ impl Sky {
     }
 
     fn watch(&mut self, store: &Store, root: &Path, now: f32) {
-        let (first, today) = (self.seen.is_empty(), crate::context::now());
+        let (first, today) = (self.seen.is_empty(), crate::util::now());
         for a in &store.agents {
             let before = match self.seen.get_mut(&a.id) {
                 Some(n) if *n == (a.steps_total, a.edits) => continue,
@@ -470,7 +470,7 @@ impl Shell {
     pub fn sky_open(&mut self, ui: &mut Ui, i: usize) {
         let Some(n) = self.sky.atlas.nodes.get(i) else { return };
         let (root, rel) = (self.sky.atlas.place.root.clone(), n.path.clone());
-        let line = (!self.sky.asked.is_empty()).then(|| vault::lock(&self.vault).sky.hits.iter().find(|h| h.path == rel).map(|h| h.line)).flatten();
+        let line = (!self.sky.asked.is_empty()).then(|| lock(&self.vault).sky.hits.iter().find(|h| h.path == rel).map(|h| h.line)).flatten();
         self.sky.at = Some(i);
         self.sky.pos = self.sky.order.iter().position(|k| *k == i).unwrap_or(self.sky.pos);
         self.sky.flash(&rel, ui.time);
@@ -523,7 +523,7 @@ impl Shell {
         let dt = ui.motion_dt() / SLOW;
         self.sky.t = (self.sky.t + if on { dt } else { -dt }).clamp(0.0, 1.0);
         self.sky.galaxy.shown = bezier(EASE, self.sky.t);
-        let touched = std::mem::take(&mut vault::lock(&self.vault).touched);
+        let touched = std::mem::take(&mut lock(&self.vault).touched);
         if self.sky.t <= 0.0 {
             self.sky.seen.clear();
             self.sky.left = true;
@@ -565,7 +565,7 @@ impl Shell {
         if let Some(x) = place.as_ref().filter(|_| !query.is_empty() && ready) {
             let want = (x.clone(), query.clone());
             let found = {
-                let mut hub = vault::lock(&self.vault);
+                let mut hub = lock(&self.vault);
                 if hub.sky.asked.as_ref() != Some(&want) {
                     hub.sky.asked = None;
                 }
@@ -648,7 +648,7 @@ impl Shell {
             (self.sky.refresh, self.sky.stale) = (None, true);
         }
         let (asked, shown, busy, atlas, failed) = {
-            let l = atlas::lock(&self.sky.load);
+            let l = lock(&self.sky.load);
             (l.asked.clone(), l.shown.clone(), l.busy, l.atlas.clone(), l.failed.clone())
         };
         if !busy && shown.as_ref() == Some(x) {
@@ -659,8 +659,8 @@ impl Shell {
                 self.sky.since = ui.time;
             }
             self.sky.stale = false;
-            vault::lock(&self.vault).sky.asked = None;
-            let file = crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join("vault-places.json"));
+            lock(&self.vault).sky.asked = None;
+            let file = crate::config::own_file("vault-places.json");
             atlas::ask(&self.sky.load, &self.vault, x.clone(), crate::privacy::mask(), file);
             ui.unsettled = true;
         }

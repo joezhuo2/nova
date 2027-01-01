@@ -1,3 +1,4 @@
+use crate::util::lock;
 use crate::agents::git::{self, Ci, Pr, Repos};
 use crate::config::Config;
 use crate::workflows::Act;
@@ -101,12 +102,12 @@ fn spawn(folder: &Path, out: &Arc<Mutex<Vec<Done>>>, job: impl FnOnce(Run) -> Do
     let (folder, out) = (folder.to_path_buf(), out.clone());
     std::thread::spawn(move || {
         let done = job(&runner("gh", folder));
-        out.lock().unwrap_or_else(|e| e.into_inner()).push(done);
+        lock(&out).push(done);
     });
 }
 
 fn sent_path() -> Option<PathBuf> {
-    crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join("review-sent.json"))
+    crate::config::own_file("review-sent.json")
 }
 
 impl Pilot {
@@ -155,7 +156,7 @@ impl Pilot {
             return out;
         }
         let method = METHODS.iter().find(|m| m.1 == c.merge_method).map_or("Squash", |m| m.0);
-        let done = std::mem::take(&mut *self.done.lock().unwrap_or_else(|e| e.into_inner()));
+        let done = std::mem::take(&mut *lock(&self.done));
         for d in done {
             match d {
                 Done::Fix(id, sha, text) => {

@@ -1,4 +1,4 @@
-use super::bar::CROSS;
+use super::icons::CROSS;
 use crate::marks::Mark;
 use super::draft::Draft;
 use super::markdown::{GAP, LOCAL, Piece, RULE, Style, latex, paragraphs, plain};

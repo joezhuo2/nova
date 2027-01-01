@@ -1182,9 +1182,7 @@ pub mod win {
         }
     }
 
-    pub fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(Some(0)).collect()
-    }
+    pub use crate::platform::wide;
 
     pub fn take(read: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>) -> String {
         let mut p = PWSTR::null();

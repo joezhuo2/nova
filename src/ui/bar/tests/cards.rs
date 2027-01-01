@@ -5,7 +5,7 @@ fn a_typed_password_shows_as_dots_and_reaches_no_config_notice_or_access_node() 
     let mut ui = Ui::new();
     let mut shell = Shell::new(&mut ui, Config { remotes: crate::agents::demo::remotes(), ..Config::default() });
     shell.repos.demo = Some(crate::agents::demo::repo());
-    let _one = crate::remote::ASKING.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&crate::remote::ASKING);
     crate::remote::demo_ask("password");
     let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame(ui, shell, Vec::new())));
     shell.open_remotes(&mut ui);
@@ -196,7 +196,7 @@ fn source_control_lists_pulls_opens_their_page_and_chat_and_worktrees_ask_before
     settle(&mut ui, &mut shell, &store);
     assert!(ui.access.iter().any(|a| a.key == "source-none"));
     let row = |repo: &str, number, at, chat: &str, state: &str| crate::pulls::Row { repo: repo.into(), number, at, chat: chat.into(), state: state.into(), home: "/work/api".into(), ..Default::default() };
-    crate::pulls::lock(&shell.code.pulls).rows = vec![row("joe/api", 3, 50, "a", "Open"), row("joe/web", 9, 20, "gone", "Merged"), row("joe/web", 4, 10, "", crate::pulls::GONE)];
+    lock(&shell.code.pulls).rows = vec![row("joe/api", 3, 50, "a", "Open"), row("joe/web", 9, 20, "gone", "Merged"), row("joe/web", 4, 10, "", crate::pulls::GONE)];
     settle(&mut ui, &mut shell, &store);
     assert_eq!(listed(&ui, "pull:"), ["pull:joe/api#3", "pull:joe/web#9"], "one GitHub does not know is left out");
     press(&mut ui, &mut shell, &store, "source-sort:number");
@@ -304,11 +304,11 @@ fn the_library_search_covers_every_section_or_only_the_open_tab() {
     let heads = |ui: &Ui| ui.access.iter().filter(|a| a.key.starts_with("library-head:")).map(|a| a.label.clone()).collect::<Vec<_>>();
     run(&mut ui, &mut shell, Key::Shortcut("Ctrl+F".into()));
     run(&mut ui, &mut shell, Key::Text("DOCS".into()));
-    skills::lock(&shell.skills).markets = None;
+    lock(&shell.skills).markets = None;
     run(&mut ui, &mut shell, Key::Named(NamedKey::Tab));
     assert_eq!(heads(&ui), ["Artifacts, 1 result", "Plugins, 0 results", "Connectors, 1 result"]);
     assert!(on(&ui, "library-note:plugins") && on(&ui, "library:connectors:docs"), "a list that is still loading says so");
-    skills::lock(&shell.skills).markets = Some(Ok(vec![crate::agents::skills::Market { name: "m".into(), source: "o/r".into(), plugins: vec![("scribe".into(), "Writes docs".into())] }]));
+    lock(&shell.skills).markets = Some(Ok(vec![crate::agents::skills::Market { name: "m".into(), source: "o/r".into(), plugins: vec![("scribe".into(), "Writes docs".into())] }]));
     run(&mut ui, &mut shell, Key::Named(NamedKey::Tab));
     assert!(heads(&ui).contains(&"Plugins, 1 result".into()) && on(&ui, "library:plugins:scribe@m"), "it joins the results when it arrives, matched by its description: {:?}", heads(&ui));
     press(&mut ui, &mut shell, "library-head:connectors");
@@ -588,7 +588,7 @@ fn setup_opens_from_the_more_menu_or_by_itself_and_the_demo_runs_nothing() {
     settle(&mut ui, &mut shell);
     assert!(shell.panels.is_empty(), "nothing opens before the first check");
     shell.toggle_settings(&mut ui);
-    *crate::setup::lock(&shell.setup) = crate::setup::demo("missing").unwrap();
+    *lock(&shell.setup) = crate::setup::demo("missing").unwrap();
     settle(&mut ui, &mut shell);
     assert!(shell.top().settings, "a card the user opened keeps the focus");
     shell.toggle_settings(&mut ui);
@@ -598,10 +598,10 @@ fn setup_opens_from_the_more_menu_or_by_itself_and_the_demo_runs_nothing() {
     assert!(node(&ui, "setup-step:0:current").is_some() && node(&ui, "setup-step:1:waiting").is_some());
     click(&mut ui, &mut shell, "setup-install-button");
     assert_eq!(shell.notice.as_deref(), Some("The demo changes nothing"));
-    assert!(crate::setup::lock(&shell.setup).job.is_none(), "the demo never runs the installer");
+    assert!(lock(&shell.setup).job.is_none(), "the demo never runs the installer");
     frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)]);
     settle(&mut ui, &mut shell);
-    *crate::setup::lock(&shell.setup) = crate::setup::demo("done").unwrap();
+    *lock(&shell.setup) = crate::setup::demo("done").unwrap();
     click(&mut ui, &mut shell, "more");
     settle(&mut ui, &mut shell);
     assert!(node(&ui, "menu:2:Manage").is_some_and(|l| l.contains("Claude CLI 2.1.330 · update available")), "{:?}", node(&ui, "menu:2:Manage"));
@@ -633,7 +633,7 @@ fn setup_opens_from_the_more_menu_or_by_itself_and_the_demo_runs_nothing() {
     assert_eq!(node(&ui, "setup-provider:codex").as_deref(), Some("Codex, signed in · 0.172.0 · 0.177.4 is out"));
     assert_eq!(node(&ui, "setup-provider:codex-button").as_deref(), Some("Update: Codex"));
     let jobs = shell.cli_jobs.clone();
-    let running = |phase: crate::setup::Phase| crate::setup::clis(&jobs).insert("codex", crate::setup::Cli { phase, lines: vec!["added 1 package".into()] });
+    let running = |phase: crate::setup::Phase| lock(&jobs).insert("codex", crate::setup::Cli { phase, lines: vec!["added 1 package".into()] });
     running(crate::setup::Phase::Running);
     settle(&mut ui, &mut shell);
     assert!(node(&ui, "setup-provider:codex").is_some_and(|l| l == "Codex, Updating…") && node(&ui, "setup-version").is_some() && node(&ui, "setup-doing").is_none(), "a provider's update shows on its own row, not as Claude Code's");
@@ -644,19 +644,19 @@ fn setup_opens_from_the_more_menu_or_by_itself_and_the_demo_runs_nothing() {
     running(crate::setup::Phase::Waiting);
     settle(&mut ui, &mut shell);
     assert_eq!(node(&ui, "setup-provider:codex").as_deref(), Some("Codex, Waiting for another update…"));
-    crate::setup::clis(&jobs).clear();
+    lock(&jobs).clear();
     settle(&mut ui, &mut shell);
     shell.repos.demo = demo;
     click(&mut ui, &mut shell, "setup-provider:codex-button");
     assert_eq!(shell.notice.take().as_deref(), Some("The demo changes nothing"), "the demo never runs a provider's updater");
     assert!(node(&ui, "setup-step:1:done").is_some_and(|l| l.contains("you@example.com")));
-    *crate::setup::lock(&shell.setup) = crate::setup::demo("signing-in").unwrap();
+    *lock(&shell.setup) = crate::setup::demo("signing-in").unwrap();
     settle(&mut ui, &mut shell);
     click(&mut ui, &mut shell, "setup-code-button");
     assert_eq!(shell.top().adding, Some(0), "Paste opens the code field");
     frame(&mut ui, &mut shell, vec![Key::Text("abc".into())]);
     frame(&mut ui, &mut shell, vec![Key::Named(NamedKey::Enter)]);
-    assert!(shell.top().adding.is_none() && crate::setup::lock(&shell.setup).code.is_none(), "the demo sends no code");
+    assert!(shell.top().adding.is_none() && lock(&shell.setup).code.is_none(), "the demo sends no code");
 }
 
 #[test]
@@ -1038,7 +1038,7 @@ fn the_more_menu_opens_release_notes_and_feedback_and_the_commands_open_doctor_a
     settle(&mut ui, &mut shell);
     assert!(shell.top().doctor && ui.access.iter().any(|a| a.key == "doctor-again"));
     assert!(ui.access.iter().any(|a| a.key.starts_with("doctor-check:") && a.key.ends_with(":fail") && a.label.starts_with("Project settings")));
-    *crate::setup::lock(&shell.setup) = crate::setup::demo("done").unwrap();
+    *lock(&shell.setup) = crate::setup::demo("done").unwrap();
     shell.sign_out(&mut ui);
     settle(&mut ui, &mut shell);
     assert!(shell.top().setup && ui.access.iter().any(|a| a.key == "setup-sign-out-button"), "/logout asks once more in the Setup card");

@@ -171,10 +171,10 @@ impl State {
         let closing = a.messages.iter().rev().find(|m| !m.user && !m.thinking && !m.marker).map_or(String::new(), |m| m.text.clone());
         let turn = lessons::Turn { chat: a.id.clone(), title: a.title.clone(), model: lessons::model(&a.model).into(), home: a.home.clone(), closing, mask: privacy::mask() };
         let (hub, proxy) = (self.shell.lessons.clone(), self.proxy.clone());
-        let Some(input) = lessons::take(&hub, &turn, context::now()) else { return };
+        let Some(input) = lessons::take(&hub, &turn, util::now()) else { return };
         let env = self.shell.config.agent_env();
         std::thread::spawn(move || {
-            lessons::took(&hub, &turn, lessons::ask(&env, &input), context::now());
+            lessons::took(&hub, &turn, lessons::ask(&env, &input), util::now());
             _ = proxy.send_event(UserEvent::Lines);
         });
     }
@@ -392,8 +392,8 @@ impl State {
             self.shell.config.over.clear();
             return;
         }
-        let files = usage::lock(&self.shell.history.hub).files.clone();
-        let (now, offset) = (context::now(), platform::utc_offset());
+        let files = lock(&self.shell.history.hub).files.clone();
+        let (now, offset) = (util::now(), platform::utc_offset());
         let over = c.projects.iter().filter(|p| budget::limits(p).iter().any(Option::is_some)).filter_map(|p| Some((p.folder.clone(), budget::over(p, budget::spent(&files, &p.folder.display().to_string(), now, offset))?)));
         self.shell.config.over = over.collect();
         if self.budgeted.is_none_or(|t| t.elapsed() > BUDGET_EVERY) {

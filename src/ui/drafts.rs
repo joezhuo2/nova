@@ -71,7 +71,7 @@ impl Shell {
         self.code.review.flush(ui, self.repos.demo.is_some());
         self.code.issue.flush(ui, self.repos.demo.is_some());
         self.sky_save(ui);
-        crate::lessons::lock(&self.lessons).flush();
+        lock(&self.lessons).flush();
         let panels = std::mem::take(&mut self.panels);
         for f in panels.iter().flat_map(Panel::all).flat_map(|p| p.file.iter().chain(&p.kept)) {
             self.vault_keep(ui, f);

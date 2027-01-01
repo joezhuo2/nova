@@ -59,6 +59,44 @@ pub(super) fn strayed(ui: &Ui, menu: &Menu, anchor: Rect) -> bool {
     ui.input.pressed && !ui.input.cursor.is_some_and(|p| menu.rect.contains(p) || anchor.contains(p))
 }
 
+/// Takes the space key if it was pressed.
+pub(super) fn take_space(ui: &mut Ui) -> bool {
+    ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some()
+}
+
+/// How far the up and down arrows move a pick this frame, if this list has the keys.
+pub(super) fn arrow_step(ui: &mut Ui, keyed: bool) -> i32 {
+    if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 }
+}
+
+/// Moves the picked row among the given rows with the arrow keys.
+pub(super) fn walk_rows(ui: &mut Ui, p: &mut Panel, keyed: bool, usable: &[usize]) {
+    let step = arrow_step(ui, keyed);
+    if step != 0 && !usable.is_empty() {
+        let at = p.row.and_then(|r| usable.iter().position(|&u| u == r));
+        let next = at.map_or(if step > 0 { 0 } else { usable.len() - 1 }, |k| (k as i32 + step).clamp(0, usable.len() as i32 - 1) as usize);
+        p.row = Some(usable[next]);
+    }
+}
+
+/// Moves the picked line with the arrow keys, over the lines that cannot be picked, and scrolls it into view.
+pub(super) fn walk_lines<L>(ui: &mut Ui, p: &mut Panel, keyed: bool, lines: &[L], usable: impl Fn(&L) -> bool, row: f32, tall: f32) {
+    let step = arrow_step(ui, keyed);
+    if step == 0 {
+        return;
+    }
+    let mut i = p.row.filter(|r| *r < lines.len()).map_or(if step > 0 { -1 } else { lines.len() as i32 }, |r| r as i32);
+    while (0..lines.len() as i32).contains(&(i + step)) {
+        i += step;
+        if usable(&lines[i as usize]) {
+            p.row = Some(i as usize);
+            let top = i as f32 * row;
+            p.scroll.target = p.scroll.target.clamp((top + row - tall).min(top), top);
+            break;
+        }
+    }
+}
+
 pub(super) fn arrow(ui: &Ui, key: &Key) -> Option<String> {
     let name = match key {
         Key::Named(NamedKey::ArrowLeft) => "Left",
@@ -260,7 +298,7 @@ pub(super) fn choice_chip(ui: &mut Ui, value: &str, label: Rect, r: Rect, view: 
 pub(in crate::ui) fn add_row(ui: &mut Ui, text: &str, key: &str, label: Rect, r: Rect, view: Rect) {
     let words = ui.fit(text, ui.px(14.0), Font::Text, label.w - ui.px(30.0 + S12));
     ui.text_in(&words, label, ui.px(14.0), TEXT, Font::Text, Some(view));
-    filled_chip(ui, &format!("{key}-plus"), rules_card::ADD, label.x + label.w, r, view, [veil(ACTION_FILL, 0.85), ACTION_FILL]);
+    filled_chip(ui, &format!("{key}-plus"), ADD, label.x + label.w, r, view, [veil(ACTION_FILL, 0.85), ACTION_FILL]);
 }
 
 pub(super) fn icon_chip(ui: &mut Ui, key: &str, icon: &str, right: f32, r: Rect, view: Rect) -> Rect {
@@ -301,4 +339,35 @@ pub(super) fn split_lines(ui: &mut Ui, card: Rect, top: f32, content: f32) {
     ui.fill(Rect::new(card.x, top.round(), card.w, one), 0.0, super::super::HAIR);
     let y = top.round() + one;
     ui.fill(Rect::new((content - ui.px(S24)).round(), y, one, (card.y + card.h - y).max(0.0)), 0.0, super::super::HAIR);
+}
+
+/// The up and down buttons of a row in an ordered list, left of `right`: the one under the cursor with its tip, and whether Shift sends the row to the end.
+pub(super) fn move_arrows(ui: &mut Ui, (list, key, name): (&str, &str, &str), right: f32, (side, small): (f32, f32), r: Rect, view: Rect) -> (Option<(bool, &'static str)>, bool) {
+    let (far, mut over) = (ui.input.mods.shift_key(), None);
+    for (n, up) in [(2.0, true), (1.0, false)] {
+        let zone = Rect::new(right - side * n, r.y + ((r.h - side) * 0.5).round(), side, side);
+        let lit = ui.hovered(zone.intersect(&view));
+        if zone.within(&view) {
+            ui.button(zone);
+        }
+        let icon = match (up, far && lit) {
+            (true, false) => CHEVRON_UP,
+            (false, false) => CHEVRON_DOWN,
+            (true, true) => TO_TOP,
+            (false, true) => TO_BOTTOM,
+        };
+        let w = ui.measure(icon, small, Font::Icon);
+        ui.text_in(icon, Rect { x: zone.x + ((side - w) * 0.5).round(), y: r.y, h: r.h, ..zone }, small, if lit { TEXT } else { DIM }, Font::Icon, Some(view));
+        let what = match (up, far) {
+            (true, false) => "Move up (hold Shift to move it to the top)",
+            (false, false) => "Move down (hold Shift to move it to the bottom)",
+            (true, true) => "Move to the top",
+            (false, true) => "Move to the bottom",
+        };
+        ui.describe(format!("{list}-{}:{key}", if up { "up" } else { "down" }), Role::Button, format!("{name}: {what}"), zone.intersect(&view));
+        if lit {
+            over = Some((up, what));
+        }
+    }
+    (over, far)
 }

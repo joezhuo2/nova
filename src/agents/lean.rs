@@ -61,7 +61,7 @@ impl Kept {
     pub(super) fn open(home: &Path) -> Self {
         let mut name = DefaultHasher::new();
         home.hash(&mut name);
-        let file = crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join(format!("chats-{:016x}.txt", name.finish())));
+        let file = crate::config::own_file(format!("chats-{:016x}.txt", name.finish()));
         Self::at(file)
     }
 

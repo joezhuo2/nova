@@ -1,3 +1,4 @@
+use super::icons::{CHECK, CROSS, EDIT};
 use super::theme::{S4, S8, S12, S24};
 use super::{AMBER, DIM, Font, Rect, TEXT, Ui};
 use crate::agents::Agent;
@@ -5,11 +6,8 @@ use crate::goal::{Do, Goal, State};
 use accesskit::Role;
 
 const GOAL: &str = "\u{E7C1}";
-const CHECK: &str = "\u{E73E}";
-const EDIT: &str = "\u{E70F}";
 const PAUSE: &str = "\u{E769}";
 const RESUME: &str = "\u{E768}";
-const CROSS: &str = "\u{E711}";
 const TIP: usize = 400;
 const BRIEF: f32 = 280.0;
 
@@ -37,7 +35,7 @@ pub fn draw(ui: &mut Ui, a: &Agent, g: &Goal, row: Rect) -> Option<Do> {
     let (size, side) = (ui.px(12.0), ui.px(S24));
     let line = Rect { h: side, ..row };
     let icon = Rect { w: ui.px(22.0), ..line };
-    let (said, tone) = state(a, g, crate::context::now());
+    let (said, tone) = state(a, g, crate::util::now());
     ui.morph(&format!("goal-icon:{}", a.id), (GOAL, if tone == AMBER { AMBER } else { DIM }), (CHECK, TEXT), g.state == State::Met, icon, size);
     let mut picked = None;
     let mut right = row.x + row.w;

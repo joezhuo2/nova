@@ -1,3 +1,4 @@
+use crate::util::text;
 use super::diff::{self, Hunk};
 use super::{AgentEvent, By, Credits, Mail, Message, Permission, Run, RunAgent, Source, Status, Step, Todo, Usage, Window};
 use serde_json::{Value, json};
@@ -6,10 +7,6 @@ pub const COMPACTING: &str = "Compacting the conversation…";
 
 fn marker(text: String) -> AgentEvent {
     AgentEvent::Text(Message { text, marker: true, ..Default::default() })
-}
-
-fn text(v: &Value) -> String {
-    v.as_str().unwrap_or_default().to_string()
 }
 
 pub(super) fn main_arg(input: &Value) -> String {
@@ -411,7 +408,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             emit(own, AgentEvent::Tasks(tasks.collect()));
         }
         ("system", "api_retry") => {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let now = crate::util::now();
             let wait = line["retry_delay_ms"].as_u64().unwrap_or(0).div_ceil(1000);
             let count = |k: &str| line[k].as_u64().unwrap_or(0) as u32;
             emit(own, AgentEvent::Retry { attempt: count("attempt"), max: count("max_retries"), at: now + wait, error: text(&line["error"]) });

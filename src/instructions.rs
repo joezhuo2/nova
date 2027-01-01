@@ -1,3 +1,4 @@
+use crate::util::lock;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -204,7 +205,7 @@ pub fn status(l: &Level) -> Vec<(&Target, Made)> {
 }
 
 pub fn regenerate(l: &Level) -> Result<(usize, usize), String> {
-    let _one = MARKS.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&MARKS);
     let nova = text(&l.nova)?;
     let mut marks = load(&l.state);
     let (mut wrote, mut kept) = (0, 0);
@@ -226,7 +227,7 @@ pub fn regenerate(l: &Level) -> Result<(usize, usize), String> {
 }
 
 pub fn adopt(l: &Level) -> Result<usize, String> {
-    let _one = MARKS.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&MARKS);
     if l.nova.exists() {
         return Err(format!("{FILE} is already there"));
     }
@@ -256,7 +257,7 @@ pub fn take(l: &Level, path: &Path) -> Result<(), String> {
 }
 
 pub fn write(l: &Level, path: &Path) -> Result<(), String> {
-    let _one = MARKS.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&MARKS);
     let t = l.targets.iter().find(|t| t.path == path).ok_or("Nova does not write that file")?;
     let want = written(&text(&l.nova)?, t, l);
     put(path, &want)?;
@@ -266,7 +267,7 @@ pub fn write(l: &Level, path: &Path) -> Result<(), String> {
 }
 
 pub fn forget(l: &Level) -> Result<(), String> {
-    let _one = MARKS.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&MARKS);
     let mut marks = load(&l.state);
     l.targets.iter().for_each(|t| _ = marks.remove(&key(&t.path)));
     store(&l.state, &marks)

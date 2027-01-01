@@ -2,7 +2,6 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const KEEP: usize = 7;
 const MARKER: &str = "running";
@@ -65,7 +64,7 @@ fn append(dir: &Path, day: &str, entry: &str) -> std::io::Result<PathBuf> {
 
 pub fn log(text: &str) {
     let Some(dir) = logs() else { return };
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) + crate::platform::utc_offset();
+    let secs = crate::util::now() as i64 + crate::platform::utc_offset();
     let (day, time) = stamp(secs);
     _ = append(&dir, &day, &format!("{day} {time} {}\n", text.trim_end()));
 }

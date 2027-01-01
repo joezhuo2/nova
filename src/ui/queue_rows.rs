@@ -9,7 +9,7 @@ fn heading(list: &[Place]) -> String {
 impl Shell {
     pub(super) fn queue_rows(&mut self, ui: &mut Ui, view: Rect) -> Rect {
         self.joint.shared.look();
-        let list = self.joint.shared.list.lock().unwrap_or_else(|e| e.into_inner()).0.clone();
+        let list = lock(&self.joint.shared.list).0.clone();
         if list.is_empty() {
             return view;
         }
@@ -22,7 +22,7 @@ impl Shell {
         let fitted = ui.fit(&head, small, Font::Text, w);
         ui.text_in(&fitted, Rect { x, w, h: row, ..view }, small, DIM, Font::Text, Some(view));
         ui.describe("queue-head", Role::Label, head, Rect { h: row, ..view }.intersect(&view));
-        let now = crate::context::now();
+        let now = crate::util::now();
         let mut line = 0;
         for (i, p) in list.iter().take(shown).enumerate() {
             let r = Rect { y: view.y + row * (i + 1) as f32, h: row, ..view };

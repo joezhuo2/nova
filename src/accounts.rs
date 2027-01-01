@@ -440,15 +440,12 @@ pub fn ask_for(target: &str, name: &str) -> Result<Option<String>, String> {
 
 #[cfg(windows)]
 mod keys {
+    use crate::platform::wide;
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Security::Credentials::{
         CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CREDUI_FLAGS_ALWAYS_SHOW_UI, CREDUI_FLAGS_DO_NOT_PERSIST, CREDUI_FLAGS_GENERIC_CREDENTIALS, CREDUI_INFOW,
         CredDeleteW, CredFree, CredReadW, CredUIPromptForCredentialsW, CredWriteW,
     };
-
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain([0]).collect()
-    }
 
     pub fn delete(target: &str, _: &str) {
         let target = wide(target);

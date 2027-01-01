@@ -1,3 +1,4 @@
+use crate::util::lock;
 use super::{Agent, AgentEvent, By, Message, Source, Status, Store};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -88,7 +89,7 @@ fn read_whole(path: &Path, id: &str) -> Vec<(bool, String, u64)> {
 }
 
 fn with<T>(f: impl FnOnce(&mut Vec<Chat>) -> T) -> T {
-    let mut held = CHATS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut held = lock(&CHATS);
     f(held.get_or_insert_with(|| file().map(|p| read(&p)).unwrap_or_default()))
 }
 
@@ -147,7 +148,7 @@ fn own(c: &Chat, home: &Path) -> Option<PathBuf> {
 fn save(path: &Path, c: Chat, home: &Path) {
     let known = with(|chats| chats.iter().any(|o| o.id == c.id && o.sid == c.sid && o.history.is_some()));
     let found = if known { None } else { own(&c, home) };
-    let _writing = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let _writing = lock(&WRITE);
     if !known && found.is_none() {
         write_whole(path, &c);
     }
@@ -184,7 +185,7 @@ pub fn forget(c: &Chat) -> Result<(), &'static str> {
     let known = get(&c.id);
     let bin = |at: &Path| if crate::platform::recycle(at) { Ok(()) } else { Err("Could not move the session to the Recycle Bin") };
     let history = known.as_ref().and_then(|k| k.history.clone()).or_else(|| own(c, &std::env::home_dir().unwrap_or_default()));
-    let _writing = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let _writing = lock(&WRITE);
     if let Some(at) = history.filter(|h| h.exists()) {
         bin(&at)?;
     }

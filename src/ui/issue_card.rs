@@ -168,7 +168,7 @@ impl Shell {
         (c.here, c.at, c.clearing, c.fitted) = (here, if f.title.is_empty() { Spot::Title } else { Spot::Body }, false, None);
         c.fill(ui);
         {
-            let mut l = issue::lock(&c.hub);
+            let mut l = lock(&c.hub);
             if matches!(l.sent, Sent::Done(..)) && (c.seen || !title.is_empty()) {
                 l.sent = Sent::No;
             } else if doubt && l.sent == Sent::No {
@@ -205,7 +205,7 @@ impl Shell {
     fn learn_repo(&mut self, repo: &str) {
         let c = &self.code.issue;
         if self.repos.demo.is_some() || cfg!(test) {
-            issue::lock(&c.hub).facts = Some(Arc::new(issue::demo(repo)));
+            lock(&c.hub).facts = Some(Arc::new(issue::demo(repo)));
         } else {
             issue::learn(&c.hub, repo);
         }
@@ -219,7 +219,7 @@ impl Shell {
         }
         c.read(ui);
         let (place, facts, done, news) = {
-            let mut l = issue::lock(&c.hub);
+            let mut l = lock(&c.hub);
             let place = issue::first(&l.places, c.here.as_deref().unwrap_or(Path::new("")), !l.looking).map(|p| p.repo.clone());
             (place, l.facts.clone(), matches!(l.sent, Sent::Done(..)), std::mem::take(&mut l.news).then(|| l.sent.clone()))
         };
@@ -269,7 +269,7 @@ impl Shell {
     pub(super) fn issue_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) {
         let demo = self.repos.demo.is_some();
         let (places, looking, facts, busy, error, sent, reason) = {
-            let (l, none) = (issue::lock(&self.code.issue.hub), Form::default());
+            let (l, none) = (lock(&self.code.issue.hub), Form::default());
             let f = self.code.issue.form.as_ref().unwrap_or(&none);
             (l.places.clone(), l.looking, l.facts.clone().filter(|x| x.repo == f.repo), l.busy, l.error.clone(), l.sent.clone(), issue::unready(&l, f))
         };
@@ -424,7 +424,7 @@ impl Shell {
         }
         if (go || submit) && reason.is_none() {
             if demo {
-                issue::lock(&self.code.issue.hub).sent = Sent::Done(form.repo.clone(), 43, form.title.trim().into());
+                lock(&self.code.issue.hub).sent = Sent::Done(form.repo.clone(), 43, form.title.trim().into());
             } else if issue::create(&self.code.issue.hub, &form) {
                 let c = &mut self.code.issue;
                 (c.seen, c.dirty) = (false, Some(f32::MIN));
@@ -489,7 +489,7 @@ impl Shell {
         c.form.iter_mut().for_each(Form::landed);
         (c.at, c.dirty) = (Spot::Title, Some(f32::MIN));
         c.fill(ui);
-        issue::lock(&c.hub).sent = Sent::No;
+        lock(&c.hub).sent = Sent::No;
     }
 
     fn wipe_issue(&mut self, ui: &mut Ui) {
@@ -497,7 +497,7 @@ impl Shell {
         let repo = c.form.take().map_or(String::new(), |f| f.repo);
         (c.form, c.clearing, c.at, c.dirty) = (Some(Form { repo, ..Form::default() }), false, Spot::Title, Some(f32::MIN));
         c.fill(ui);
-        issue::lock(&c.hub).sent = Sent::No;
+        lock(&c.hub).sent = Sent::No;
     }
 
     fn issue_made(&mut self, ui: &mut Ui, (repo, number, title): (&str, u64, &str), area: Rect, focused: bool) {
@@ -539,7 +539,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut shell = Shell::new(&mut ui, Config::default());
         let place = |repo: &str, folder: &str| Place { repo: repo.into(), folder: folder.into() };
-        issue::lock(&shell.code.issue.hub).places = vec![place("joe/web", "/work/web"), place("joe/api", "/work/api")];
+        lock(&shell.code.issue.hub).places = vec![place("joe/web", "/work/web"), place("joe/api", "/work/api")];
         shell.open_issue(&mut ui, "Paste crashes", Some("/work/api".into()));
         shell.tend_issue(&mut ui);
         let form = |s: &Shell| s.code.issue.form.clone().unwrap();
@@ -549,11 +549,11 @@ mod tests {
         shell.open_issue(&mut ui, "Another", Some("/work/web".into()));
         shell.tend_issue(&mut ui);
         assert!(form(&shell).body == "Every time" && form(&shell).title == "Paste crashes" && form(&shell).repo == "joe/api" && shell.notice.is_some());
-        issue::lock(&shell.code.issue.hub).sent = Sent::Failed("offline".into());
+        lock(&shell.code.issue.hub).sent = Sent::Failed("offline".into());
         shell.tend_issue(&mut ui);
         assert_eq!(ui.inputs[title].text(), "Paste crashes", "a failure keeps the form");
         let end = |s: &Shell, sent| {
-            let mut l = issue::lock(&s.code.issue.hub);
+            let mut l = lock(&s.code.issue.hub);
             (l.sent, l.news) = (sent, true);
         };
         (shell.open, shell.notice) = (false, None);
@@ -561,9 +561,9 @@ mod tests {
         end(&shell, Sent::Unsure);
         shell.tend_issue(&mut ui);
         assert!(form(&shell).posted.len() == 1 && shell.notice.take().is_some_and(|n| n.contains("may or may not be there")));
-        issue::lock(&shell.code.issue.hub).sent = Sent::No;
+        lock(&shell.code.issue.hub).sent = Sent::No;
         shell.open_issue(&mut ui, "", None);
-        assert_eq!(issue::lock(&shell.code.issue.hub).sent, Sent::Unsure, "the doubt is still there after a restart");
+        assert_eq!(lock(&shell.code.issue.hub).sent, Sent::Unsure, "the doubt is still there after a restart");
         ui.set_input(body, "Every time, and on Linux");
         shell.issue_there(&mut ui);
         assert!(ui.inputs[body].text() == ", and on Linux" && ui.inputs[title].text().is_empty() && form(&shell).posted.is_empty());
@@ -573,10 +573,10 @@ mod tests {
         shell.tend_issue(&mut ui);
         assert!(form(&shell) == Form::default() && ui.inputs[title].text().is_empty() && shell.notice.take().is_some_and(|n| n.contains("#7")));
         shell.open_issue(&mut ui, "", None);
-        assert!(matches!(issue::lock(&shell.code.issue.hub).sent, Sent::Done(..)), "the number is shown once when the card was closed");
+        assert!(matches!(lock(&shell.code.issue.hub).sent, Sent::Done(..)), "the number is shown once when the card was closed");
         shell.code.issue.seen = true;
         shell.open_issue(&mut ui, "", Some("/work/web".into()));
         shell.tend_issue(&mut ui);
-        assert!(form(&shell).repo == "joe/web" && issue::lock(&shell.code.issue.hub).sent == Sent::No, "opening it again starts a new one");
+        assert!(form(&shell).repo == "joe/web" && lock(&shell.code.issue.hub).sent == Sent::No, "opening it again starts a new one");
     }
 }

@@ -1,3 +1,4 @@
+use super::icons::{ADD, CROSS, OPEN};
 use super::{AMBER, DIM, Font, HOVER, IN_USE, LINE, Rect, SELECTED, TAB, TEXT, Ui, ROUND, ROW_LIST, S12, S24, S8};
 use crate::agents::{Agent, Touched};
 use crate::preview::{Go, MOST_TABS, NEEDS_WINDOWS, Page, Previews, RUNTIME, address};
@@ -7,9 +8,6 @@ use winit::keyboard::NamedKey;
 
 const BACK: &str = "\u{E76B}";
 const RELOAD: &str = "\u{E72C}";
-const OPEN: &str = "\u{E8A7}";
-const CLOSE: &str = "\u{E711}";
-const ADD: &str = "\u{E710}";
 const SHARE: &str = "\u{E890}";
 const MARK: &str = "\u{E90A}";
 
@@ -59,7 +57,7 @@ fn strip(ui: &mut Ui, page: &mut Page, row: Rect) {
         };
         ui.hint(r, &about);
         ui.describe(format!("preview-tab:{}", tab.id), Role::Tab, about.replace('\n', ". "), r);
-        if closes && icon(ui, cross, CLOSE, "Close this tab", &format!("preview-tab-close:{}", tab.id), true) {
+        if closes && icon(ui, cross, CROSS, "Close this tab", &format!("preview-tab-close:{}", tab.id), true) {
             shut = Some(tab.id);
         } else if ui.clicked(r) {
             go = Some(i);
@@ -128,7 +126,7 @@ pub(super) fn tab(ui: &mut Ui, previews: &mut Previews, a: &Agent, t: &Touched, 
         x += row + gap;
     }
     let shut = Rect::new(head.x + head.w - row, head.y, row, row);
-    if icon(ui, shut, CLOSE, close, "preview-close", true) {
+    if icon(ui, shut, CROSS, close, "preview-close", true) {
         previews.page(&a.id).open = false;
     }
     let open = Rect { x: shut.x - row - ui.px(2.0), ..shut };

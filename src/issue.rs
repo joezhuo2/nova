@@ -1,8 +1,9 @@
+use crate::util::{lock, word};
 use crate::pr::clean;
 use crate::review::{SILENT, ask, gh};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 pub const TITLE_CHARS: usize = 256;
 pub const BODY_CHARS: usize = 65_536;
@@ -90,14 +91,6 @@ pub struct Load {
 }
 
 pub type Hub = Arc<Mutex<Load>>;
-
-pub fn lock(hub: &Hub) -> MutexGuard<'_, Load> {
-    hub.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn word<'a>(v: &'a Value, k: &str) -> &'a str {
-    v[k].as_str().unwrap_or_default()
-}
 
 fn nodes<'a>(v: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> {
     v[k]["nodes"].as_array().into_iter().flatten()

@@ -55,7 +55,7 @@ enum Do {
 
 fn icon(act: &Do) -> Option<&'static str> {
     match act {
-        Do::New | Do::Add | Do::Folder => Some(rules_card::ADD),
+        Do::New | Do::Add | Do::Folder => Some(ADD),
         Do::Name | Do::Forget(_) => Some(CHECK),
         Do::Parent => Some(FOLDER_ICON),
         Do::Remove(_) | Do::Unfolder(_) | Do::Keep => Some(CROSS),
@@ -334,7 +334,7 @@ impl Shell {
                 }
                 2 => {
                     let roots = self.memory_roots(Some(&pr.folder));
-                    if let Some(r) = roots.filter(|r| crate::memory::lock(&self.memory).want.as_ref() != Some(r)) {
+                    if let Some(r) = roots.filter(|r| lock(&self.memory).want.as_ref() != Some(r)) {
                         crate::memory::refresh(&self.memory, r);
                     }
                     self.memory_card(ui, p, view, focused);
@@ -389,12 +389,7 @@ impl Shell {
             let list = ui.well(view);
             let keyed = focused && p.adding.is_none() && p.menu.is_none() && !reading;
             let usable: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].click.is_some() || !rows[i].chips.is_empty()).collect();
-            let step_by = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
-            if step_by != 0 && !usable.is_empty() {
-                let at = p.row.and_then(|r| usable.iter().position(|&u| u == r));
-                let next = at.map_or(if step_by > 0 { 0 } else { usable.len() - 1 }, |k| (k as i32 + step_by).clamp(0, usable.len() as i32 - 1) as usize);
-                p.row = Some(usable[next]);
-            }
+            walk_rows(ui, p, keyed, &usable);
             let activate = keyed && ui.key(NamedKey::Enter);
             if p.adding.is_some() && focused {
                 if ui.key(NamedKey::Escape) {

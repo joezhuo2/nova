@@ -67,7 +67,7 @@ impl Shell {
     pub(super) fn load_connectors(&mut self, folder: Option<PathBuf>) {
         let demo = self.repos.demo.is_some();
         {
-            let mut c = self.connectors.lock().unwrap_or_else(|e| e.into_inner());
+            let mut c = lock(&self.connectors);
             if c.folder != folder || demo {
                 (c.folder, c.servers, c.failed) = (folder.clone(), demo.then(|| Ok(crate::agents::demo::servers())), HashMap::new());
                 (c.tools, c.rules) = (None, Default::default());
@@ -87,21 +87,21 @@ impl Shell {
         }
         let (hub, ran, env) = (self.connectors.clone(), self.ran.clone(), self.config.agent_env());
         if let Some((name, doing, _)) = &task {
-            hub.lock().unwrap_or_else(|e| e.into_inner()).busy.insert(name.clone(), doing);
+            lock(&hub).busy.insert(name.clone(), doing);
         }
         std::thread::spawn(move || {
             use crate::agents::{settings, slash};
             let done = job(&env);
             let user = env.iter().rev().find(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| PathBuf::from(v));
             let listed = slash::cli(&["mcp".into(), "list".into()], folder.as_deref(), &env).map(|out| settings::mcp_list(&out, folder.as_deref(), user.as_deref()));
-            let mut c = hub.lock().unwrap_or_else(|e| e.into_inner());
+            let mut c = lock(&hub);
             if let Some((name, _, said)) = task {
                 c.busy.remove(&name);
                 match &done {
                     Ok(()) => c.failed.remove(&name),
                     Err(e) => c.failed.insert(name, e.clone()),
                 };
-                ran.lock().unwrap_or_else(|e| e.into_inner()).push(done.map(|()| said));
+                lock(&ran).push(done.map(|()| said));
             }
             if c.folder == folder {
                 c.servers = Some(listed);
@@ -138,7 +138,7 @@ impl Shell {
     pub(super) fn mcp_open(&mut self, name: Option<String>, folder: Option<PathBuf>) {
         use crate::agents::{demo, mcp};
         let (hub, env) = (self.connectors.clone(), self.config.agent_env());
-        let mut c = hub.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = lock(&hub);
         c.open = name;
         if c.open.is_none() || c.looking {
             return;
@@ -156,7 +156,7 @@ impl Shell {
                 std::thread::spawn(move || {
                     let rules = mcp::rules(folder.as_deref(), user.as_deref());
                     let found = mcp::look_up(folder.as_deref(), &env);
-                    let mut c = hub.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut c = lock(&hub);
                     if c.folder == folder {
                         (c.rules, c.tools) = (rules, Some(found));
                     }
@@ -180,7 +180,7 @@ impl Shell {
         let what = tool.map_or(format!("every {server} tool"), |t| t.to_string());
         (self.notice_ok, self.notice) = match saved {
             Ok(deny) => {
-                self.connectors.lock().unwrap_or_else(|e| e.into_inner()).rules.user = deny;
+                lock(&self.connectors).rules.user = deny;
                 (true, Some(format!("Turned {what} {} for new chats; restart a running chat to use it", if on { "on" } else { "off" })))
             }
             Err(e) => (false, Some(e)),
@@ -189,7 +189,7 @@ impl Shell {
 
     pub(super) fn mcp_log(&mut self, time: f32, server: &str, folder: Option<PathBuf>) {
         let hub = self.connectors.clone();
-        let mut c = hub.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = lock(&hub);
         if c.log_busy || time - c.log_at < 1.0 {
             return;
         }
@@ -202,7 +202,7 @@ impl Shell {
         std::thread::spawn(move || {
             let dir = crate::agents::mcp::log_dir(folder.as_deref(), &server).ok_or("No logs on this computer for this folder".to_string());
             let got = dir.and_then(|d| crate::agents::mcp::tail(&d, 64 * 1024, 400));
-            let mut c = hub.lock().unwrap_or_else(|e| e.into_inner());
+            let mut c = lock(&hub);
             if c.logs.as_deref() == Some(server.as_str()) {
                 c.log = Some(got);
             }
@@ -217,7 +217,7 @@ impl Shell {
             let user = env.iter().rev().find(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| PathBuf::from(v));
             let kept = crate::agents::settings::mcp_config(&scope, &server, here.as_deref(), user.as_deref());
             crate::agents::slash::cli(&["mcp".into(), "remove".into(), "--scope".into(), scope.clone(), server.clone()], here.as_deref(), env)?;
-            hub.lock().unwrap_or_else(|e| e.into_inner()).removed = kept.map(|v| (note, Undo::Connector(server, scope, v, here)));
+            lock(&hub).removed = kept.map(|v| (note, Undo::Connector(server, scope, v, here)));
             Ok(())
         });
     }
@@ -239,16 +239,16 @@ impl Shell {
     pub(super) fn registry_search(&mut self, query: &str) {
         let hub = self.connectors.clone();
         if self.repos.demo.is_some() {
-            hub.lock().unwrap_or_else(|e| e.into_inner()).found = Some(Err("The demo searches nothing".into()));
+            lock(&hub).found = Some(Err("The demo searches nothing".into()));
             return;
         }
         let q: String = query.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-        hub.lock().unwrap_or_else(|e| e.into_inner()).searching = true;
+        lock(&hub).searching = true;
         std::thread::spawn(move || {
             let url = format!("{REGISTRY}{q}");
             let got = crate::update::curl(&["--max-time", "20", "-H", "User-Agent: nova", &url]).ok_or("Could not reach the MCP registry".to_string());
             let found = got.and_then(|b| crate::agents::settings::registry(&String::from_utf8_lossy(&b)));
-            let mut c = hub.lock().unwrap_or_else(|e| e.into_inner());
+            let mut c = lock(&hub);
             (c.found, c.searching) = (Some(found), false);
         });
     }
@@ -277,11 +277,11 @@ impl Shell {
         let view = ui.well(area);
         let demo = self.repos.demo.is_some();
         let (servers, busy, failed, found, searching) = {
-            let c = self.connectors.lock().unwrap_or_else(|e| e.into_inner());
+            let c = lock(&self.connectors);
             (c.servers.clone(), c.busy.clone(), c.failed.clone(), c.found.clone(), c.searching)
         };
         let (open, tools, looking, rules, logs) = {
-            let c = self.connectors.lock().unwrap_or_else(|e| e.into_inner());
+            let c = lock(&self.connectors);
             (c.open.clone(), c.tools.clone(), c.looking, c.rules.clone(), c.logs.clone())
         };
         let list: Vec<cs::Server> = servers.as_ref().and_then(|s| s.as_ref().ok()).cloned().unwrap_or_default();
@@ -353,20 +353,8 @@ impl Shell {
                 self.mcp_open(None, None);
             }
         }
-        let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
-        if step != 0 {
-            let mut i = p.row.filter(|r| *r < lines.len()).map_or(if step > 0 { -1 } else { lines.len() as i32 }, |r| r as i32);
-            while (0..lines.len() as i32).contains(&(i + step)) {
-                i += step;
-                if usable(&lines[i as usize]) {
-                    p.row = Some(i as usize);
-                    let top = i as f32 * row;
-                    p.scroll.target = p.scroll.target.clamp((top + row - view.h).min(top), top);
-                    break;
-                }
-            }
-        }
-        let space = keyed && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
+        walk_lines(ui, p, keyed, &lines, &usable, row, view.h);
+        let space = keyed && take_space(ui);
         let activate = keyed && (space || ui.key(NamedKey::Enter));
         let delete = keyed && ui.key(NamedKey::Delete);
         if p.adding.is_some() && focused {
@@ -724,7 +712,7 @@ impl Shell {
                     ui.hint(shown, "Opens the newest log of this server in this folder");
                     ui.describe(format!("mcp-logs:{}", s.name), Role::Button, format!("Show the logs of {}", s.name), shown);
                     if ui.clicked(shown) || picked {
-                        let mut c = self.connectors.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut c = lock(&self.connectors);
                         (c.logs, c.log, c.log_at) = (Some(s.name.clone()), None, f32::MIN);
                         p.tree_scroll = Scroll::default();
                     }
@@ -741,7 +729,7 @@ impl Shell {
     pub(super) fn mcp_logs(&mut self, ui: &mut Ui, p: &mut Panel, view: Rect, focused: bool, name: &str, state: &str) {
         let (size, small, row, line) = (ui.px(13.0), ui.px(12.0), ui.px(ROW), ui.px(18.0));
         self.mcp_log(ui.time, name, p.folder.clone());
-        let log = self.connectors.lock().unwrap_or_else(|e| e.into_inner()).log.clone();
+        let log = lock(&self.connectors).log.clone();
         let head = Rect { h: row, ..view };
         let back = Rect::new(head.x, head.y + ui.px(4.0), ui.px(26.0), row - ui.px(8.0));
         ui.button(back);
@@ -768,7 +756,7 @@ impl Shell {
             }
         }
         if ui.clicked(ui.reach(back)) || (focused && ui.key(NamedKey::Escape)) {
-            self.connectors.lock().unwrap_or_else(|e| e.into_inner()).logs = None;
+            lock(&self.connectors).logs = None;
         }
         let body = Rect { y: view.y + row + ui.px(4.0), h: (view.h - row - ui.px(4.0)).max(0.0), ..view };
         ui.fill(body, ui.px(ROUND), super::super::WELL);

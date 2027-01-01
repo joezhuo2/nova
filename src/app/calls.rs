@@ -104,7 +104,7 @@ impl State {
     }
 
     pub(crate) fn free(&self, id: &str) -> bool {
-        let now = context::now();
+        let now = util::now();
         let idle = self.store.get(id).is_some_and(|a| !a.busy() && a.pending_permission.is_none() && a.limited_until.is_none_or(|u| u <= now));
         idle && self.drivers.iter().any(|d| d.id == id) && !self.shell.config.paused(id) && !self.restarts.iter().any(|r| r == id) && self.shell.handoff.as_deref() != Some(id)
     }
@@ -213,7 +213,7 @@ impl State {
             goal::TOOL => self.shell.goals.get_mut(&c.caller).ok_or_else(|| "The user set no goal for this chat".to_string()).and_then(|g| g.report(&c.args)).map(|said| if c.args["state"] == "met" && self.notes_of(&c.caller).is_some() { format!("{said} {}", vault::KEEP) } else { said }),
             team::RESULT => return self.thread_result(c),
             team::TASKS => self.task_list(&c.caller, &c.args),
-            calls::TIME => calls::estimate(&mut self.store, &c.caller, &c.args, context::now()),
+            calls::TIME => calls::estimate(&mut self.store, &c.caller, &c.args, util::now()),
             "start_chat" => match self.call_start(&c.caller, &c.args) {
                 Ok((id, said)) => match self.starts.get_mut(&id) {
                     Some(s) => {

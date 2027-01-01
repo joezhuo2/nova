@@ -1,3 +1,4 @@
+use crate::util::{lock, now};
 use serde_json::{Value, json};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -5,7 +6,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 pub const ENV: &str = "NOVA_CONTEXT";
 pub const HELPER: &str = "NOVA_CONTEXT_HELPER";
@@ -92,10 +93,6 @@ pub struct Entry {
     pub evidence: Evidence,
     pub after: Option<String>,
     pub retired: Option<String>,
-}
-
-pub fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 fn iso(secs: u64) -> String {
@@ -454,7 +451,7 @@ fn mark(e: &Entry, kind: &str) -> String {
 }
 
 fn unsaved() -> MutexGuard<'static, Unsaved> {
-    UNSAVED.lock().unwrap_or_else(|e| e.into_inner())
+    lock(&UNSAVED)
 }
 
 fn count(dir: &Path, kind: &str, e: &Entry, read: bool) {
@@ -477,7 +474,7 @@ fn add_up(into: &mut Used, more: &Used) {
 
 pub fn flush() {
     static ONE: Mutex<()> = Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&ONE);
     let due = std::mem::take(&mut *unsaved()).counts;
     for (home, more) in due {
         let kept = change(&home.join(USED), |old| {
@@ -555,7 +552,7 @@ pub struct Counted {
 pub type Counts = Arc<Mutex<Counted>>;
 
 pub fn recount(hub: &Counts, dir: &Path, every: Duration) -> Option<Arc<Uses>> {
-    let mut h = hub.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = lock(hub);
     if h.dir != dir {
         *h = Counted { dir: dir.into(), ..Counted::default() };
     }
@@ -564,7 +561,7 @@ pub fn recount(hub: &Counts, dir: &Path, every: Duration) -> Option<Arc<Uses>> {
         let (to, dir) = (hub.clone(), dir.to_path_buf());
         let job = move || {
             let uses = Uses::of(&dir);
-            let mut h = to.lock().unwrap_or_else(|e| e.into_inner());
+            let mut h = lock(&to);
             if h.dir == dir {
                 h.busy = false;
                 if h.uses.as_deref() != Some(&uses) {
@@ -575,7 +572,7 @@ pub fn recount(hub: &Counts, dir: &Path, every: Duration) -> Option<Arc<Uses>> {
         if cfg!(test) {
             drop(h);
             job();
-            return hub.lock().unwrap_or_else(|e| e.into_inner()).uses.clone();
+            return lock(hub).uses.clone();
         } else {
             std::thread::spawn(job);
         }
@@ -1010,7 +1007,7 @@ pub fn call(dir: &Path, tool: &str, args: &Value, now: u64) -> Result<String, St
     let said = match tool {
         "context_search" => search(dir, s("query"), Some(s("kind")).filter(|k| !k.trim().is_empty()), now),
         "context_read" => read(dir, s("kind"), now),
-        NEWS => Ok(news(dir, &mut SEEN.lock().unwrap_or_else(|e| e.into_inner()), args, now)),
+        NEWS => Ok(news(dir, &mut lock(&SEEN), args, now)),
         "context_add" => (|| {
             let evidence = Evidence { source: Some(s("source").to_string()), outside: args["outside"] == true };
             let (n, said) = record(dir, s("kind"), s("text"), s("confidence"), s("model"), now, &evidence)?;
@@ -1132,7 +1129,7 @@ pub fn find(folder: &Path, id: &str) -> Option<PathBuf> {
 
 pub fn join(dir: &Path, id: &str, projects: &[crate::config::Project]) -> std::io::Result<()> {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&ONE);
     if !dir.exists() {
         fs::create_dir_all(dir)?;
         if let Some(folder) = dir.ancestors().nth(3) {

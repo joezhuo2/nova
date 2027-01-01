@@ -1,3 +1,4 @@
+use crate::util::lock;
 use super::inspect::{count, duration, plural};
 use super::{Font, Rect, Scroll, Ui, DIM, RED, TEXT, ROUND, ROW, S12, S16, S4, S8};
 use crate::usage::{self, Models, Range, Summary, Tokens, RANGES};
@@ -157,13 +158,13 @@ impl Card {
 
     pub fn today(&mut self) -> Option<u64> {
         let (files, version) = {
-            let h = usage::lock(&self.hub);
+            let h = lock(&self.hub);
             (h.files.clone(), h.version)
         };
         if files.is_empty() {
             return None;
         }
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let now = crate::util::now();
         let offset = crate::platform::utc_offset();
         let day = (now as i64 + offset).div_euclid(86_400);
         if self.today.is_none_or(|t| (t.0, t.1) != (version, day)) {
@@ -177,10 +178,10 @@ impl Card {
         let (size, small, row, line, prow, ch) = (ui.px(13.0), ui.px(12.0), ui.px(ROW), ui.px(22.0), ui.px(28.0), ui.px(120.0));
         let view = Rect { x: area.x, w: area.w, ..ui.well(area) };
         let (files, said, version, scanning, running, report) = {
-            let h = usage::lock(&self.hub);
+            let h = lock(&self.hub);
             (h.files.clone(), h.outcomes.clone(), h.version, h.scanning, h.insights.map(|t| t.elapsed().as_millis() as u64), h.report.clone())
         };
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let now = crate::util::now();
         let offset = crate::platform::utc_offset();
         let day = (now as i64 + offset).div_euclid(86_400);
         if focused {
@@ -516,7 +517,7 @@ impl Card {
                 let lit = on || ui.hovered(hit);
                 right(ui, word, r, head, if lit { TEXT } else { DIM });
                 if on {
-                    let mark = if self.ascending { super::bar::CHEVRON_UP } else { super::bar::CHEVRON_DOWN };
+                    let mark = if self.ascending { super::icons::CHEVRON_UP } else { super::icons::CHEVRON_DOWN };
                     ui.text_in(mark, Rect { x: r - w - caret, ..head }, ui.px(9.0), TEXT, Font::Icon, Some(view));
                 }
                 let order = if self.ascending { "fewest first" } else { "most first" };

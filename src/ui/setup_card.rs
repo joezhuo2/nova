@@ -24,7 +24,7 @@ impl Shell {
     pub fn check_cli(&mut self) {
         (self.versions.0, self.clis.0) = (false, f32::MIN);
         if self.repos.demo.is_none() {
-            crate::setup::lock(&self.setup).codex = self.config.logins.get("codex").cloned();
+            lock(&self.setup).codex = self.config.logins.get("codex").cloned();
             crate::setup::check(&self.setup, self.config.agent_env());
         }
     }
@@ -40,13 +40,13 @@ impl Shell {
         if let (Some(state), Some(h)) = (name.strip_prefix("remote-"), self.config.remotes.first().filter(|_| self.repos.demo.is_some()).cloned()) {
             let folder = h.remote.path("/home/dev/tide-cli");
             if let Some(s) = crate::setup::demo(state) {
-                *crate::setup::lock(self.remote_hubs.entry(h.remote.target().into()).or_default()) = s;
+                *lock(self.remote_hubs.entry(h.remote.target().into()).or_default()) = s;
                 self.focus_on(ui, "", Panel { setup: true, folder: Some(folder), ..Panel::default() });
             }
             return;
         }
         if let Some(s) = crate::setup::demo(name).filter(|_| self.repos.demo.is_some()) {
-            *crate::setup::lock(&self.setup) = s;
+            *lock(&self.setup) = s;
             self.open_setup(ui);
         }
     }
@@ -56,7 +56,7 @@ impl Shell {
             let found = PROVIDERS.each_ref().map(|p| crate::agents::acp::find(p.cmd).is_some());
             let fresh: [bool; PROVIDERS.len()] = std::array::from_fn(|k| found[k] && !self.clis.1[k]);
             self.clis = (ui.time, found);
-            (0..PROVIDERS.len()).filter(|&k| fresh[k]).for_each(|k| _ = crate::setup::clis(&self.cli_jobs).remove(PROVIDERS[k].id));
+            (0..PROVIDERS.len()).filter(|&k| fresh[k]).for_each(|k| _ = lock(&self.cli_jobs).remove(PROVIDERS[k].id));
             if self.versions.0 && fresh.contains(&true) && self.repos.demo.is_none() && !cfg!(test) {
                 let out = self.versions.1.clone();
                 std::thread::spawn(move || look_up_versions(&out, fresh));
@@ -121,9 +121,9 @@ impl Shell {
         let demo = self.repos.demo.is_some();
         let far = p.folder.clone().and_then(|f| Some((crate::remote::host(&f)?, f)));
         let hub = far.as_ref().map_or(self.setup.clone(), |(h, _)| self.remote_hubs.entry(h.remote.target().into()).or_default().clone());
-        let mut s = setup::lock(&hub).clone();
+        let mut s = lock(&hub).clone();
         if far.is_some() {
-            s.newest = setup::lock(&self.setup).newest.clone();
+            s.newest = lock(&self.setup).newest.clone();
         }
         let step = s.step();
         let line = |key: &str, text: &str, tone: [u8; 4], chip: Option<(&'static str, Do, &'static str)>| Row { key: key.into(), text: text.into(), tone, chip, ..Row::default() };
@@ -192,7 +192,7 @@ impl Shell {
         let mut all: Vec<&'static str> = Vec::new();
         if far.is_none() {
             self.refresh_providers(ui);
-            let (signed, versions, jobs) = (*self.signed.1.lock().unwrap(), self.versions.1.lock().unwrap().clone(), setup::clis(&self.cli_jobs).clone());
+            let (signed, versions, jobs) = (*self.signed.1.lock().unwrap(), self.versions.1.lock().unwrap().clone(), lock(&self.cli_jobs).clone());
             let (at, mut ready) = (rows.len(), Vec::new());
             for (k, pr) in PROVIDERS.iter().enumerate().filter(|(_, pr)| self.config.providers.iter().any(|x| x == pr.id)) {
                 let (have, newest) = &versions[k];
@@ -240,12 +240,7 @@ impl Shell {
         }
         let keyed = focused && p.adding.is_none();
         let usable: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].chip.is_some()).collect();
-        let step_by = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
-        if step_by != 0 && !usable.is_empty() {
-            let at = p.row.and_then(|r| usable.iter().position(|&u| u == r));
-            let next = at.map_or(if step_by > 0 { 0 } else { usable.len() - 1 }, |k| (k as i32 + step_by).clamp(0, usable.len() as i32 - 1) as usize);
-            p.row = Some(usable[next]);
-        }
+        walk_rows(ui, p, keyed, &usable);
         let activate = keyed && ui.key(NamedKey::Enter);
         let mut did = None;
         if p.adding.is_some() && focused {
@@ -275,7 +270,7 @@ impl Shell {
                     "Sign in" => LOGIN,
                     "Check again" | "Retry" => REFRESH,
                     "Open the page" | "Change plan" => GLOBE,
-                    "Paste" => inspect::EDIT,
+                    "Paste" => EDIT,
                     "Send" => CHECK,
                     "Sign out" => CROSS,
                     _ => TO_BOTTOM,

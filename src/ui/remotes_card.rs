@@ -75,7 +75,7 @@ impl Shell {
         }
         let here = self.repos.demo.is_some() || cfg!(test);
         for f in wanted.iter().filter(|f| crate::remote::split(f).is_none() && (here || f.is_dir())) {
-            let running = self.dispatch.iter().any(|d| crate::dispatch::lock(d).folder.as_ref() == Some(f));
+            let running = self.dispatch.iter().any(|d| lock(d).folder.as_ref() == Some(f));
             if !running && self.dispatch.len() < remote_rows::MOST_SERVED {
                 self.serve_in(f.clone(), false);
             }
@@ -186,12 +186,7 @@ impl Shell {
             }
         }
         let usable: Vec<usize> = (0..rows.len()).filter(|&i| !rows[i].chips.is_empty() || rows[i].field.is_some()).collect();
-        let step_by = if keyed && !secret { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
-        if step_by != 0 && !usable.is_empty() {
-            let at = p.row.and_then(|r| usable.iter().position(|&u| u == r));
-            let next = at.map_or(if step_by > 0 { 0 } else { usable.len() - 1 }, |k| (k as i32 + step_by).clamp(0, usable.len() as i32 - 1) as usize);
-            p.row = Some(usable[next]);
-        }
+        walk_rows(ui, p, keyed && !secret, &usable);
         let activate = keyed && !secret && ui.key(NamedKey::Enter);
         let mut typed = None;
         if let Some(code) = p.adding.filter(|_| focused) {

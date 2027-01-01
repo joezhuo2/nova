@@ -1,3 +1,4 @@
+use crate::util::lock;
 use super::Permission;
 use super::acp::{self, Msg};
 use serde_json::{Value, json};
@@ -7,7 +8,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 const TAIL: usize = 20;
 pub const STARTED: &str = "nova_started";
@@ -84,7 +85,7 @@ fn keep_tail(err: Option<ChildStderr>, far: Option<PathBuf>, tail: &Tail) -> Rec
                 if let Some(folder) = &far {
                     crate::remote::refused(folder, &line);
                 }
-                let mut t = kept.lock().unwrap_or_else(|e| e.into_inner());
+                let mut t = lock(&kept);
                 if t.len() == TAIL {
                     t.pop_front();
                 }
@@ -93,10 +94,6 @@ fn keep_tail(err: Option<ChildStderr>, far: Option<PathBuf>, tail: &Tail) -> Rec
         });
     }
     quiet
-}
-
-fn held(proc: &Mutex<Proc>) -> MutexGuard<'_, Proc> {
-    proc.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn end(mut child: Child, tree: bool) {
@@ -112,16 +109,16 @@ fn begin(say: Say, tree: bool, run: impl FnOnce(Say) -> io::Result<Begun> + Send
     let proc = Arc::new(Mutex::new(Proc::default()));
     let own = proc.clone();
     std::thread::spawn(move || {
-        if held(&own).gone {
+        if lock(&own).gone {
             return;
         }
         let (guard, out) = (own.clone(), say.clone());
         let begun = run(Arc::new(move |line| {
-            if !held(&guard).gone {
+            if !lock(&guard).gone {
                 out(line);
             }
         }));
-        let mut p = held(&own);
+        let mut p = lock(&own);
         match begun {
             Ok((child, _)) if p.gone => {
                 drop(p);
@@ -265,7 +262,7 @@ fn claude(id: &str, launch: &Launch, mut args: Vec<String>, lines: Receiver<Valu
         }
         _ = quiet.recv_timeout(std::time::Duration::from_millis(200));
         if far {
-            let last = tail.lock().unwrap_or_else(|e| e.into_inner()).back().cloned().unwrap_or_default();
+            let last = lock(&tail).back().cloned().unwrap_or_default();
             say(Some(json!({"type": "nova_remote_lost", "said": last})));
         }
         say(None);
@@ -276,7 +273,7 @@ fn claude(id: &str, launch: &Launch, mut args: Vec<String>, lines: Receiver<Valu
 impl Driver {
     pub fn spawn(id: String, launch: &Launch, before: impl FnOnce() + Send + 'static, on_line: impl Fn(&str, Option<Value>) + Send + 'static) -> Driver {
         let (on_line, named) = (Mutex::new(on_line), id.clone());
-        let say: Say = Arc::new(move |line| on_line.lock().unwrap_or_else(|e| e.into_inner())(&named, line));
+        let say: Say = Arc::new(move |line| lock(&on_line)(&named, line));
         let (launch, stderr, own) = (launch.clone(), Tail::default(), id.clone());
         let tail = stderr.clone();
         if launch.model.as_deref().and_then(acp::provider).is_some() {
@@ -306,7 +303,7 @@ impl Driver {
     }
 
     pub fn stderr(&self) -> Vec<String> {
-        self.stderr.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
+        lock(&self.stderr).iter().cloned().collect()
     }
 
     fn send(&mut self, line: Value) -> io::Result<()> {
@@ -322,7 +319,7 @@ impl Driver {
     }
 
     pub fn pid(&self) -> Option<u32> {
-        held(&self.proc).child.as_ref().map(Child::id)
+        lock(&self.proc).child.as_ref().map(Child::id)
     }
 
     pub fn ask(&mut self, request: Value) -> io::Result<String> {
@@ -388,7 +385,7 @@ impl Driver {
 
 impl Drop for Driver {
     fn drop(&mut self) {
-        let mut p = held(&self.proc);
+        let mut p = lock(&self.proc);
         if let Some(mut child) = p.child.take() {
             drop(p);
             let tree = self.tree;

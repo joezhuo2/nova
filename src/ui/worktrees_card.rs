@@ -4,7 +4,6 @@ use super::source_card::{Line, Press, Sort, listed, since, title};
 use super::*;
 use crate::agents::git::{self, Tree};
 use crate::joint::{Crew, tree::{self, Ask, Item}};
-use std::sync::MutexGuard;
 
 const NONE: &str = "No extra worktrees. When an agent works in its own git worktree of one of your projects, it shows up here";
 const HEADS: [&str; 2] = ["Time", "Project"];
@@ -40,10 +39,6 @@ impl Trees {
 }
 
 pub type Hub = Arc<Mutex<Trees>>;
-
-pub fn lock(hub: &Hub) -> MutexGuard<'_, Trees> {
-    hub.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 fn refresh(hub: &Hub, folders: impl FnOnce() -> Vec<PathBuf>) {
     let mut t = lock(hub);
@@ -131,7 +126,7 @@ fn demo_items() -> Vec<Item> {
 }
 
 fn demo() -> Vec<Tree> {
-    let now = crate::context::now();
+    let now = crate::util::now();
     let projects = crate::agents::demo::projects();
     let tree = |i: usize, name: &str, branch: &str, mins: u64, changed, locked| Tree { root: projects[i].folder.clone(), path: projects[i].folder.join(".claude").join("worktrees").join(name), branch: branch.into(), at: now.saturating_sub(mins * 60), changed: Some(changed), locked, lock: String::new(), gone: false };
     vec![tree(0, "rate-limit", "feat/rate-limit", 3, 4, false), tree(0, "flaky-checkout", "fix/flaky-checkout", 50, 0, false), tree(1, "sidebar", "feat/sidebar", 1600, 1, true)]
@@ -239,7 +234,7 @@ impl Shell {
         let (trees, busy, asked) = self.known_trees(v.store);
         let removing = lock(&self.code.trees).removing.clone();
         let busy = busy || !removing.is_empty();
-        let now = crate::context::now();
+        let now = crate::util::now();
         let key = |t: &Tree| format!("worktree:{}", t.path.display());
         let chat = |t: &Tree| v.store.agents.iter().filter(|a| a.parent.is_none() && a.folder.starts_with(&t.path)).max_by_key(|a| a.since);
         let mut lines = Vec::new();
@@ -258,7 +253,7 @@ impl Shell {
             let mut chips = Vec::new();
             if !t.gone && !gone {
                 chips.push((FOLDER_ICON, "Open folder", "Shows the worktree's folder"));
-                chips.push((rules_card::ADD, "New chat here", "Starts a chat in the worktree's folder"));
+                chips.push((ADD, "New chat here", "Starts a chat in the worktree's folder"));
             }
             if !gone {
                 chips.push((CROSS, "Remove worktree", "Deletes the worktree's folder after you confirm; its branch stays"));

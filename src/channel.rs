@@ -1,3 +1,4 @@
+use crate::util::lock;
 use crate::agents::{Agent, Permission, Source, Status, Store, Usage, driver, limits::Limits};
 use crate::ui::{ask, inspect};
 use crate::{accounts, config, platform, privacy};
@@ -9,7 +10,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 pub const FILE: &str = "status-channel.json";
@@ -92,10 +93,6 @@ pub struct Channel {
     acts: Receiver<Act>,
     told: HashMap<String, Told>,
     plans: Option<Plans>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn line(v: &Value) -> Line {

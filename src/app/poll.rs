@@ -672,7 +672,7 @@ impl State {
                 }
             }
         }
-        if std::mem::take(&mut setup::lock(&self.shell.setup).signed) {
+        if std::mem::take(&mut lock(&self.shell.setup).signed) {
             self.store.signed_out = false;
             (self.shell.notice_ok, self.shell.notice) = (true, Some("Signed in to Claude".into()));
         }

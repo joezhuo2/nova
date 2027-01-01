@@ -42,7 +42,7 @@ impl State {
         fired.iter().filter(|f| matches!(f.1, Alert::Finished | Alert::Failed)).for_each(|f| self.learn(&f.0));
         let told = self.report(&fired);
         let news: HashMap<String, (toast::Kind, [String; 2])> = fired.iter().filter_map(|(id, _)| self.shell.goals.get_mut(id)?.news().map(|(kind, what, why)| (id.clone(), (kind, [what.into(), toast::clean(why, 2, 180)])))).collect();
-        let (c, now) = (&self.shell.config, SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+        let (c, now) = (&self.shell.config, util::now());
         let (mut flash, mut ready) = (false, Vec::new());
         for (id, kind) in fired.into_iter().filter(|f| !told.contains(&f.0)) {
             let chat = root_of(&self.store, &id);
@@ -78,14 +78,14 @@ impl State {
 
     pub(crate) fn quiet(&self) -> bool {
         let c = &self.shell.config;
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) + platform::utc_offset();
+        let now = util::now() as i64 + platform::utc_offset();
         let minute = (now.rem_euclid(86_400) / 60) as u32;
         toast::hours(&c.quiet_hours).is_some_and(|h| toast::within(h, minute)) || (c.quiet_fullscreen && platform::fullscreen())
     }
 
     // shows the notification now, or holds it for the digest while quiet; true when it was shown
     pub(crate) fn usage_alerts(&mut self) {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let now = util::now();
         let alerts = self.usage_seen.alerts(&self.store, now);
         if alerts.is_empty() || !self.shell.config.usage_alerts || self.demo {
             return;

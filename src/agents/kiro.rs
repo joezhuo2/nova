@@ -1,3 +1,4 @@
+use crate::util::text;
 use super::{AgentEvent, Message, Step, Store};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -92,10 +93,6 @@ fn claude_session(pid: u32) -> Option<String> {
 
 fn alive(pid: u32) -> bool {
     !environment(pid).is_empty()
-}
-
-fn text(v: &Value) -> String {
-    v.as_str().unwrap_or_default().to_string()
 }
 
 fn tool(name: &str) -> &str {

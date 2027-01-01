@@ -20,7 +20,7 @@ impl State {
         self.shell.config.save();
         config::finish_saves();
         let day = {
-            let (y, m, d) = usage::civil(context::now() as i64 / 86_400);
+            let (y, m, d) = usage::civil(util::now() as i64 / 86_400);
             format!("{y}-{m:02}-{d:02}")
         };
         let name = format!("nova-settings-{day}.toml");
@@ -392,7 +392,7 @@ impl State {
                         return notice(&mut self.shell, false, format!("{why}. Use /schedule new to start a new chat each time"));
                     }
                     let title = root.as_ref().and_then(|id| self.store.get(id)).map(ui::bar::source_card::title).unwrap_or_default();
-                    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    let now = util::now();
                     let (next, folder) = (when.after(now, now, platform::utc_offset()), a.map(|a| a.folder.clone()));
                     let c = &mut self.shell.config;
                     c.schedules.push(schedule::Schedule { when, prompt: prompt.into(), folder: folder.or_else(|| c.folder.clone()), model: c.model.clone(), effort: c.effort.clone(), mode: c.mode.clone(), next, chat: root.clone(), title, failed: None, waiting: None, queued: false, stall: None });
