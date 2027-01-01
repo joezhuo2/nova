@@ -500,14 +500,15 @@ pub fn tools_for(lead: bool, thread: bool) -> Vec<Value> {
     let texts = |what: &str| json!({"type": "array", "items": {"type": "string"}, "description": what});
     let result = thread.then(|| json!({
         "name": RESULT,
-        "description": "Give your result as the last step of your job, before your final reply. Commit first. Before you run a test, look in shared memory for \"Result of\": skip one that passed on the same commit and system with nothing uncommitted. Tests before a release always run.",
+        "description": "Give your result as the last step of your job, before your final reply. When only the user can move the job on, such as an approval, give it at once, with that and its link in needs_user, even while a background command watches for it: without it Nova can hold your reply back for 10 minutes. Call it again when the job is done. Commit first. Before you run a test, look in shared memory for \"Result of\": skip one that passed on the same commit and system with nothing uncommitted. Tests before a release always run.",
         "inputSchema": {"type": "object", "properties": {
             "commit": text("Hash of the commit this result is for; empty if there is none"),
             "tests": {"type": "array", "description": "Tests you ran on that commit", "items": {"type": "object", "properties": {"name": text("The command or check"), "result": {"type": "string", "enum": ["passed", "failed"]}, "system": text("Where it ran, like windows")}, "required": ["name", "result", "system"]}},
             "faults": texts("Faults you found and did not fix, worst first, each with where it is. When you check another chat's work, Nova sends these to its builder"),
             "not_checked": texts("What nobody has run or seen"),
             "needs_user": texts("Decisions and matters of taste only the user can settle")
-        }, "required": FIELDS}
+        }, "required": FIELDS},
+        "_meta": {"anthropic/alwaysLoad": true}
     }));
     let tasks = lead.then(|| json!({
         "name": TASKS,

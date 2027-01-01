@@ -166,6 +166,10 @@ fn rested(since: &mut HashMap<String, Instant>, idle: Vec<String>, now: Instant,
     over
 }
 
+fn owes(a: &Agent, live: bool, owed: bool) -> bool {
+    a.busy() || (live && (owed || !a.tasks.is_empty()))
+}
+
 const NO_GOAL: &str = "A picture or video model cannot work on a goal: pick another model first";
 
 #[derive(Clone, Copy)]
@@ -1209,6 +1213,21 @@ mod tests {
         assert_eq!(at(&["a", "b"], 300), ["a"], "b starts over");
         assert!(at(&["b"], 599).is_empty());
         assert_eq!(at(&["b"], 600), ["b"]);
+    }
+
+    #[test]
+    fn a_thread_owes_a_report_while_it_works_is_on_hold_or_watches_in_the_background() {
+        let mut store = Store::default();
+        store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "work".into(), model: "m".into(), mode: "manual".into() });
+        let owes = |store: &Store, live: bool, owed: bool| super::owes(store.get("a").unwrap(), live, owed);
+        store.agents[0].status = Status::Waiting;
+        assert!(!owes(&store, true, false), "nothing more comes from it");
+        assert!(owes(&store, true, true) && !owes(&store, false, true));
+        store.agents[0].tasks.push(Default::default());
+        assert!(owes(&store, true, false), "a watcher still runs after the result was given");
+        assert!(!owes(&store, false, false), "its process is gone, and the watcher with it");
+        store.agents[0].status = Status::Working;
+        assert!(owes(&store, false, false));
     }
 
     #[test]

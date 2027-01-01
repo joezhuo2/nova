@@ -66,6 +66,9 @@ impl State {
             let Some(a) = self.store.get(&r.chat).filter(|_| self.store.get(&r.caller).is_some()) else { continue };
             let asks = self.store.agents.iter().any(|x| x.status == Status::NeedsPermission && root_of(&self.store, &x.id) == r.chat);
             if if r.asks { !asks } else { a.busy() } {
+                if !r.asks {
+                    self.owed.insert(r.chat);
+                }
                 continue;
             }
             if !self.free(&r.caller) || (r.asks && r.at.elapsed() < ASKS_AFTER) {
