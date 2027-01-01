@@ -3,7 +3,6 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -73,9 +72,18 @@ impl Repos {
 }
 
 pub fn output(folder: &Path, program: &str, args: &[&str]) -> Result<String, String> {
-    let argv: Vec<&str> = std::iter::once(program).chain(args.iter().copied()).collect();
+    if program == "git" && strays(folder) {
+        return Err("This folder's .git file leads to another computer, so Nova runs no git here".into());
+    }
+    let guards: &[&str] = if program == "git" { &["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit"] } else { &[] };
+    let argv: Vec<&str> = std::iter::once(&program).chain(guards).chain(args).copied().collect();
     let out = crate::remote::output(folder, &argv, None).map_err(|e| e.to_string())?;
     if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+}
+
+fn strays(folder: &Path) -> bool {
+    let dot = folder.ancestors().filter(|_| crate::remote::split(folder).is_none()).map(|d| d.join(".git")).find(|g| g.exists());
+    dot.is_some_and(|g| g.is_file() && crate::memory::gitdir(&g).is_none())
 }
 
 fn run(folder: &Path, program: &str, args: &[&str]) -> Option<String> {
@@ -316,12 +324,7 @@ pub fn look_at_tree(t: &mut Tree) {
 }
 
 pub fn remove_worktree(main_root: &Path, folder: &Path) -> Result<(), String> {
-    let mut cmd = Command::new("git");
-    cmd.arg("worktree").arg("remove").arg(folder).current_dir(main_root);
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
-    let out = cmd.output().map_err(|e| e.to_string())?;
-    if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+    output(main_root, "git", &["worktree", "remove", &folder.to_string_lossy()]).map(drop)
 }
 
 #[cfg(test)]
