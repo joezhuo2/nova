@@ -8,7 +8,12 @@ const PDF_BYTES: u64 = 5 * 1024 * 1024 / 4 * 3;
 const PDF_PAGES: usize = 100;
 const TOTAL_BYTES: u64 = 8 * 1024 * 1024 / 4 * 3;
 
+pub const QUOTED: &str = "nova_quoted";
+
 pub fn expand(mut line: Value) -> Value {
+    if line.as_object_mut().is_some_and(|l| l.remove(QUOTED).is_some()) {
+        return line;
+    }
     if let Some(text) = line["message"]["content"].as_str().filter(|_| line["type"] == "user").map(str::to_owned) {
         line["message"]["content"] = content(&text);
     }
@@ -18,7 +23,9 @@ pub fn expand(mut line: Value) -> Value {
 pub fn content(text: &str) -> Value {
     let mut blocks = vec![json!({"type": "text", "text": text})];
     let (mut images, mut total) = (0, 0);
-    let (words, notes) = crate::marks::split(text, &[]);
+    let typed = crate::lessons::typed(text);
+    let typed = super::handoff::handed(typed).map_or(typed, |h| h.1);
+    let (words, notes) = crate::marks::split(typed, &[]);
     let ours: Vec<&str> = words.lines().filter(|l| !l.trim_start().starts_with('>')).collect();
     for path in paths(&ours.join("\n")).into_iter().chain(notes.into_iter().filter_map(|m| m.picture)) {
         let Some(size) = std::fs::metadata(&path).ok().filter(|m| m.is_file()).map(|m| m.len()) else { continue };
@@ -100,8 +107,7 @@ pub fn base64(bytes: &[u8]) -> String {
 }
 
 pub fn shots_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").filter(|_| !cfg!(test)).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("nova").join("shots")
+    if cfg!(test) { std::env::temp_dir().join("nova") } else { crate::config::cache_dir() }.join("shots")
 }
 
 /// A picture a tool sent back as base64, written once to Nova's cache folder so a chat can show it.
@@ -186,6 +192,24 @@ mod tests {
         let text = format!("{} {} {} {} {} {}", quoted(&big), quoted(&heavy), quoted(&fake), quoted(&long), quoted(&thick), quoted(&dir.join("gone.png")));
         assert_eq!(content(&text), json!(text), "oversized, broken and missing files go as paths only");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_what_the_user_wrote_brings_files_along() {
+        let dir = std::env::temp_dir().join(format!("nova-quoted-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (png(&dir, "a.png", (2, 2)), png(&dir, "b.png", (2, 2)));
+        let line = |text: &str| json!({"type": "user", "message": {"role": "user", "content": text}});
+        let text = format!("See {}", a.display());
+        assert_eq!(expand(line(&text))["message"]["content"].as_array().map(Vec::len), Some(2));
+        let mut quoted = line(&text);
+        quoted[QUOTED] = true.into();
+        assert_eq!(expand(quoted), line(&text), "what Nova or an agent wrote goes as text, and the mark stays here");
+        let carried = crate::agents::handoff::carried("T", "Claude", "stopped", &[(true, "hi"), (false, &text)], &format!("Now {}", b.display()));
+        let blocks = expand(line(&carried));
+        assert_eq!(blocks["message"]["content"].as_array().map(Vec::len), Some(2), "of a carried chat only the new message counts");
+        assert_eq!(expand(line(&format!("hi\n\n<nova-lessons>\n- {}\n</nova-lessons>", a.display())))["message"]["content"].as_array(), None);
+        _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

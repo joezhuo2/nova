@@ -60,7 +60,7 @@ fn input(driver: &mut Driver, store: &mut Store, text: &str) -> io::Result<()> {
     } else if text.is_empty() {
         Ok(())
     } else {
-        driver.prompt(text).map(drop)
+        driver.prompt(text, true).map(drop)
     }
 }
 
@@ -108,7 +108,7 @@ pub fn run(mut args: impl Iterator<Item = String>) {
             store.apply(&d.id, AgentEvent::Effort(effort));
         }
         store.apply(&d.id, AgentEvent::Title(prompt.chars().take(60).collect()));
-        d.prompt(&prompt).expect("send prompt");
+        d.prompt(&prompt, true).expect("send prompt");
         d
     });
     let inputs = tx.clone();
@@ -143,7 +143,7 @@ pub fn run(mut args: impl Iterator<Item = String>) {
                     match (next, &mut driver) {
                         (Next::Send(text), Some(d)) => {
                             println!("nova: {text}");
-                            d.prompt(text).map(drop).unwrap_or_else(|e| eprintln!("send failed: {e}"));
+                            d.prompt(text, true).map(drop).unwrap_or_else(|e| eprintln!("send failed: {e}"));
                         }
                         _ if once => break,
                         _ => {}

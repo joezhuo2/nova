@@ -86,7 +86,8 @@ impl State {
             }
             due[i].2.extend(ask.then_some(r.chat));
         }
-        for caller in self.shell.team.waiting() {
+        let led = self.shell.config.projects.iter().filter(|p| !p.coordinator.is_empty() && !self.shell.team.news(&p.folder).is_empty()).map(|p| p.coordinator.clone());
+        for caller in led.chain(self.shell.team.waiting()).collect::<Vec<_>>() {
             if self.free(&caller) && !due.iter().any(|d| d.0 == caller) {
                 due.push((caller, Vec::new(), Vec::new()));
             }
@@ -94,9 +95,10 @@ impl State {
         for (caller, mut list, unchecked) in due {
             list.splice(0..0, self.shell.team.notes(&caller));
             let folder = self.shell.config.project_of(&caller).filter(|p| p.coordinator == caller).map(|p| p.folder.clone());
-            let ready = folder.map_or(String::new(), |f| self.shell.team.fresh(&f));
+            let ready = folder.as_ref().map_or(String::new(), |f| self.shell.team.news(f));
             if self.send_own(&caller, &calls::reports(&list, &unchecked, &ready), true).is_some() {
                 self.shell.team.told(&caller);
+                _ = folder.map(|f| self.shell.team.fresh(&f));
                 self.shell.team.save();
             }
         }
@@ -236,7 +238,12 @@ impl State {
                 Ok(format!("Resolved chat {chat}; send_message opens it again. {ready} {} {keep}", tidy.unwrap_or_default()).trim_end().into())
             }
             "send_message" | "read_reply" if self.store.get(&chat).is_none() => Err(format!("Chat {chat} is being read from disk: try again in a few seconds. If this repeats, it is gone, so start a new one")),
-            "send_message" => calls::prompt(c.args["prompt"].as_str().unwrap_or_default()).and_then(|text| Ok((text, calls::handed(&c.args)?))).and_then(|(text, role)| {
+            "send_message" => calls::prompt(c.args["prompt"].as_str().unwrap_or_default()).and_then(|text| {
+                if self.store.get(&chat).is_some_and(|a| a.ended.is_some()) {
+                    self.room(&c.caller)?;
+                }
+                Ok((text, calls::handed(&c.args)?))
+            }).and_then(|(text, role)| {
                 if let Some(role) = role {
                     self.shell.pick_role(&chat, role);
                 }
@@ -258,19 +265,15 @@ impl State {
         _ = c.reply.send(said);
     }
 
+    fn room(&self, caller: &str) -> Result<(), String> {
+        let size = if self.ultra(caller) { self.shell.config.run_size as usize } else { 0 };
+        let shown = self.store.agents.iter().filter(|a| a.parent.is_none() && a.ended.is_none()).count();
+        calls::room(self.open_calls(caller), size, shown, self.shell.config.max_strands as usize)
+    }
+
     fn call_start(&mut self, caller: &str, args: &Value) -> Result<(String, String), String> {
         let a = self.store.get(caller).cloned().ok_or("Your chat is gone from Nova")?;
-        if self.open_calls(caller) >= calls::MOST_CHATS {
-            return Err(format!("You already have {} chats open, the most one chat may have: resolve_chat the ones that are done", calls::MOST_CHATS));
-        }
-        let size = self.shell.config.run_size as usize;
-        if self.ultra(caller) && size > 0 && self.open_calls(caller) >= size {
-            return Err(format!("You already have {size} chats open, the user's ultracode run size: resolve_chat the ones whose work is checked, then start more"));
-        }
-        let max = self.shell.config.max_strands as usize;
-        if max > 0 && self.store.agents.iter().filter(|a| a.parent.is_none() && a.ended.is_none()).count() >= max {
-            return Err(format!("Nova already shows its most strands ({max}): wait for a chat to end"));
-        }
+        self.room(caller)?;
         let text = calls::prompt(args["prompt"].as_str().unwrap_or_default())?;
         let given = |k: &str| args[k].as_str().map(str::trim).filter(|s| !s.is_empty());
         let rule = workflows::routed(&self.shell.config, workflows::Act::NewChat, &text).filter(|_| given("model").is_none()).cloned();
@@ -339,7 +342,7 @@ impl State {
             true => self.pretend(config, &text),
             false => {
                 let tools = self.rejoin(caller, true);
-                let id = self.launch_as(config, &text, tools);
+                let id = self.quoting(|s| s.launch_as(config, &text, tools));
                 self.joining = None;
                 id.ok_or_else(|| self.shell.notice.clone().unwrap_or_else(|| "Nova could not start the chat".into()))?
             }
@@ -348,6 +351,7 @@ impl State {
         let title: String = title.chars().take(60).collect();
         self.store.apply(&id, AgentEvent::Title(title.clone()));
         self.store.called.insert(id.clone(), caller.into());
+        self.shell.team.started(&id, caller);
         if self.ultra(caller) {
             self.store.leads.insert(id.clone(), caller.into());
             self.store.lead_runs();

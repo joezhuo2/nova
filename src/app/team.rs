@@ -208,7 +208,7 @@ impl State {
         let prompt = l.fresh_prompt(&team::job(&a), self.shell.team.results.get(&l.builder));
         let config = Config { folder: Some(a.here()), ..self.handoff_config(&a, None) };
         self.rejoin(&a.id, true);
-        let new = self.launch_as(config, &prompt, true);
+        let new = self.quoting(|s| s.launch_as(config, &prompt, true));
         self.joining = None;
         let new = new?;
         self.relink(&a.id, &new);
