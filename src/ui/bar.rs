@@ -748,6 +748,7 @@ pub struct Shell {
     pub resume_offer: Option<String>,
     pub reading: HashSet<String>,
     pub handoff: Option<String>,
+    pace: super::pace::Pace,
     pub unrouted: bool,
     skip_rule: Option<String>,
     pub handoffs: crate::agents::handoff::Handoffs,
@@ -2300,6 +2301,7 @@ impl Shell {
             reading: HashSet::default(),
             handoff: None,
             unrouted: false,
+            pace: Default::default(),
             skip_rule: None,
             handoffs: Default::default(),
             dictation: None,
@@ -3516,6 +3518,53 @@ impl Shell {
         let leads = self.panels.iter().filter(|p| !p.closing && p.tab == 3).filter_map(|p| p.aim.as_deref());
         let mut threads: Vec<&crate::config::Thread> = leads.flat_map(|id| self.config.threads_of(id)).collect();
         threads.sort_by_key(|t| t.resolved);
+    fn pinned_strip(&mut self, ui: &mut Ui, p: &mut Panel, a: &Agent, view: Rect, action: &mut Option<Action>) -> f32 {
+        let (row, small, pins) = (ui.px(ROW), ui.px(12.0), ui.kept.clone());
+        let shown = pins.len().min(PINS_SHOWN);
+        if view.h < row * (shown as f32 + 4.0) {
+            return 0.0;
+        }
+        for (k, said) in pins.iter().rev().take(shown).enumerate() {
+            let r = Rect { y: view.y + row * k as f32, h: row, ..view };
+            let over = ui.hovered(r);
+            ui.fill(r, ui.px(ROUND), if over { HOVER } else { super::FLOAT });
+            let mark = Rect { x: r.x + ui.px(S8), ..r };
+            ui.text_in(PIN, mark, small, DIM, Font::Icon, Some(view));
+            let off = Rect { x: r.x + r.w - row, w: row, ..r };
+            if ui.hovered(off) {
+                ui.fill(off, ui.px(ROUND), super::KEY);
+            }
+            let w = ui.measure(CLOSE, small, Font::Icon);
+            ui.text_in(CLOSE, Rect { x: (off.x + (off.w - w) * 0.5).round(), ..off }, small, DIM, Font::Icon, Some(view));
+            let label = Rect { x: mark.x + ui.px(S24), w: (off.x - mark.x - ui.px(S32)).max(0.0), ..r };
+            let line = said.split_whitespace().collect::<Vec<_>>().join(" ");
+            let fitted = ui.fit(&line, ui.px(13.0), Font::Text, label.w);
+            ui.text_in(&fitted, label, ui.px(13.0), TEXT, Font::Text, Some(view));
+            ui.hint(off, "Unpin");
+            ui.hint(Rect { w: off.x - r.x, ..r }, "Go to this message");
+            ui.describe(format!("pinned-message:{k}"), Role::Button, format!("Pinned: {fitted}"), Rect { w: off.x - r.x, ..r });
+            ui.describe(format!("unpin-message:{k}"), Role::Button, "Unpin", off);
+            if ui.clicked(off) {
+                ui.keep = Some(said.clone());
+            } else if ui.clicked(r) {
+                match a.messages.iter().position(|m| m.text.starts_with(said.as_str())) {
+                    Some(i) => p.jump = Some(i),
+                    None if !a.past.is_empty() => {
+                        *action = Some(Action::Older(a.id.clone(), OLDER_PART));
+                        (self.notice_ok, self.notice) = (true, Some("Reading older messages: click the pin again in a moment".into()));
+                    }
+                    None => (self.notice_ok, self.notice) = (false, Some("This message is no longer in the chat".into())),
+                }
+            }
+        }
+        row * shown as f32 + ui.px(S8)
+    }
+
+    pub fn open_beside(&mut self, ui: &mut Ui, id: String) {
+        self.adopt = true;
+        self.open_aimed_with(ui, id, "");
+    }
+
         threads.iter().take(THREAD_DIFFS).map(|t| t.id.clone()).collect()
     }
 
@@ -7545,7 +7594,14 @@ impl Shell {
             return self.vault_bar(ui, away, target, tasks);
         }
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(ROW_HEAD), ui.px(S8), ui.px(S4));
-        let (sets, ends) = rolled_sets(ui, "ring", &self.config.providers, (usage, limits, names), now);
+        let (mut sets, mut ends) = rolled_sets(ui, "ring", &self.config.providers, (usage, limits, names), now);
+        for i in 0..sets.len() {
+            let id = sets[i].0;
+            let key = format!("{id}:{}", names.get(id).map_or("", String::as_str));
+            if let Some(said) = self.pace.of(&key, usage.filter(|_| id == "claude"), limits.get(id), now) {
+                [&mut sets[i], &mut ends[i]].into_iter().for_each(|s| s.3 = format!("{}\n{said}", s.3));
+            }
+        }
         for (shown, end) in sets.iter().zip(&ends).flat_map(|(a, b)| a.3.lines().zip(b.3.lines())) {
             ui.settles(&spoken(shown), &spoken(end));
         }
@@ -9096,7 +9152,8 @@ impl Shell {
             let known = |q: &str| crate::agents::slash::NATIVE.iter().map(|n| n.0).chain(commands.iter().map(|c| c.0.as_str())).any(|n| n == q);
             let unknown = blocked.is_none() && sub.is_none() && found.is_empty() && text.strip_prefix('/').is_some_and(|q| !q.is_empty() && !q.contains(char::is_whitespace) && !known(q));
             let token = text.rfind(char::is_whitespace).map_or(0, |i| i + 1);
-            let at = text[token..].strip_prefix('@').filter(|_| blocked.is_none() && found.is_empty() && !folder.as_os_str().is_empty());
+            let at = text[token..].strip_prefix('@').filter(|_| blocked.is_none() && found.is_empty());
+            let pings = sub.is_none() && text[..token].split_whitespace().all(|w| w.starts_with('@'));
             if let Some(q) = at {
                 let files = self.files.entry(folder.clone()).or_insert_with(|| walk(&folder));
                 found = agent.filter(|_| token == 0).map_or(Vec::new(), |a| crate::agents::relay::menu(v.store, a, q));

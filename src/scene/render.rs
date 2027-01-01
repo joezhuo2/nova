@@ -245,10 +245,23 @@ impl Gpu {
             .request_device(&wgpu::DeviceDescriptor { required_limits, memory_hints, ..Default::default() })
             .await
             .map_err(|e| e.to_string())?;
-        let size = window.inner_size();
-        let config = surface
-            .get_default_config(&adapter, size.width.clamp(1, widest), size.height.clamp(1, widest))
-            .ok_or("the window cannot be drawn on")?;
+        let config = match surface.as_ref().zip(window) {
+            Some((surface, window)) => {
+                let size = window.inner_size();
+                surface.get_default_config(&adapter, size.width.clamp(1, widest), size.height.clamp(1, widest)).ok_or("the window cannot be drawn on")?
+            }
+            None => wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                format: wgpu::TextureFormat::Bgra8UnormSrgb,
+                color_space: Default::default(),
+                width: FILM.0,
+                height: FILM.1,
+                present_mode: wgpu::PresentMode::AutoVsync,
+                desired_maximum_frame_latency: 1,
+                alpha_mode: wgpu::CompositeAlphaMode::Auto,
+                view_formats: Vec::new(),
+            },
+        };
         Ok(Gpu { instance, surface, adapter, device, queue, config })
     }
 }

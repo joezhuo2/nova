@@ -16,6 +16,7 @@ pub mod simulator_view;
 pub mod media;
 pub mod render;
 mod nest;
+mod pace;
 pub mod run_box;
 mod sessions;
 pub use app_view::{Embed, Slot};
