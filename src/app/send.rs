@@ -98,7 +98,7 @@ impl State {
     pub(crate) fn send_own(&mut self, id: &str, text: &str, keep: bool) -> Option<String> {
         let n = self.drivers.len();
         let was = std::mem::replace(&mut self.ours, true);
-        let passed = self.pass(id, text);
+        let passed = self.quoting(|s| s.pass(id, text));
         self.ours = was;
         if !passed {
             return None;
@@ -119,7 +119,7 @@ impl State {
         let note = self.shell.role_due(id, text).filter(|_| !self.store.get(id).is_some_and(|a| make::is(&a.model)));
         let lessons = self.store.get(id).and_then(|a| self.lessons_for(id, (&a.home, &a.model), text));
         let told = format!("{told}{}{}", note.as_deref().unwrap_or_default(), lessons.as_ref().map_or("", |l| &l.0));
-        let sent = self.drivers.iter_mut().find(|d| d.id == id).map(|d| d.prompt(&told));
+        let sent = self.drivers.iter_mut().find(|d| d.id == id).map(|d| d.prompt(&told, !self.quoted));
         match sent {
             Some(Ok(uuid)) => {
                 if note.is_some() {
@@ -350,9 +350,12 @@ impl State {
         if let Some(e) = pick.effort {
             c.effort = e;
         }
-        let Some(new) = self.launch_as(c, &ping::second(asked, reply, &a.files.keys().cloned().collect::<Vec<_>>()), false) else { return };
+        let prompt = ping::second(asked, reply, &a.files.keys().cloned().collect::<Vec<_>>());
+        let Some(new) = self.quoting(|s| s.launch_as(c, &prompt, false)) else { return };
         self.store.apply(&new, AgentEvent::Title(format!("Second opinion: {}", a.title)));
         self.store.called.insert(new.clone(), id.into());
+        self.shell.team.started(&new, id);
+        self.shell.team.save();
         self.seconds.insert(new, pick.name.clone());
         self.scene.sync(&self.store);
         (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("{} is reading the changes for a second opinion", pick.name)));

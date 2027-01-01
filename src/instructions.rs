@@ -157,6 +157,15 @@ fn text(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8 text", path.display()))
 }
 
+fn leaves(l: &Level, path: &Path) -> bool {
+    let real = |p: &Path| p.ancestors().find_map(|d| d.canonicalize().ok());
+    l.nova.parent() == Some(&l.base) && real(&l.base).zip(real(path)).is_none_or(|(base, p)| !p.starts_with(base))
+}
+
+fn own<'a>(l: &Level, path: &'a Path) -> Result<&'a Path, String> {
+    if leaves(l, path) { Err(format!("{} leads out of the project, so Nova leaves it alone", path.display())) } else { Ok(path) }
+}
+
 fn written(nova: &str, t: &Target, l: &Level) -> String {
     let text = render(nova, &t.clis);
     if t.clis.iter().all(|c| READS_IMPORTS.contains(c)) {
@@ -169,7 +178,7 @@ fn written(nova: &str, t: &Target, l: &Level) -> String {
         let bare = line.trim();
         fenced ^= bare.starts_with("```");
         let file = Some(bare).filter(|b| !fenced && b.starts_with('@') && !b.contains(char::is_whitespace)).and_then(|b| crate::memory::imports(b, from).pop());
-        let body = file.filter(|f| std::fs::metadata(f).is_ok_and(|m| m.len() <= IMPORT_BYTES)).and_then(|f| std::fs::read_to_string(f).ok());
+        let body = file.filter(|f| !leaves(l, f)).filter(|f| std::fs::metadata(f).is_ok_and(|m| m.len() <= IMPORT_BYTES)).and_then(|f| std::fs::read_to_string(f).ok());
         match body {
             Some(body) => out += &format!("{IMPORT} {bare} -->{eol}{}{eol}{IMPORTED}{}", body.trim_end(), &line[line.trim_end_matches(['\r', '\n']).len()..]),
             None => out += line,
@@ -195,7 +204,7 @@ fn collapse(text: &str) -> String {
 }
 
 pub fn status(l: &Level) -> Vec<(&Target, Made)> {
-    let (nova, marks) = (std::fs::read_to_string(&l.nova).unwrap_or_default(), load(&l.state));
+    let (nova, marks) = (own(l, &l.nova).and_then(text).unwrap_or_default(), load(&l.state));
     let state = |t: &Target| match std::fs::read(&t.path) {
         Err(_) => Made::Missing,
         Ok(disk) if disk == written(&nova, t, l).as_bytes() || marks.get(&key(&t.path)) == Some(&hash(&disk)) => Made::Generated,
@@ -206,7 +215,7 @@ pub fn status(l: &Level) -> Vec<(&Target, Made)> {
 
 pub fn regenerate(l: &Level) -> Result<(usize, usize), String> {
     let _one = lock(&MARKS);
-    let nova = text(&l.nova)?;
+    let nova = text(own(l, &l.nova)?)?;
     let mut marks = load(&l.state);
     let (mut wrote, mut kept) = (0, 0);
     for t in l.targets.iter().filter(|t| t.on) {
@@ -216,7 +225,7 @@ pub fn regenerate(l: &Level) -> Result<(usize, usize), String> {
             Ok(disk) if marks.get(&k) != Some(&hash(&disk)) => kept += 1,
             Err(_) if want.is_empty() || marks.get(&k).is_some_and(|m| m.is_empty()) => {}
             _ => {
-                put(&t.path, &want)?;
+                put(own(l, &t.path)?, &want)?;
                 marks.insert(k, hash(want.as_bytes()));
                 wrote += 1;
             }
@@ -234,7 +243,7 @@ pub fn adopt(l: &Level) -> Result<usize, String> {
     let (mut marks, mut parts) = (load(&l.state), Vec::new());
     for t in l.targets.iter().filter(|t| t.on) {
         if t.path.is_file() {
-            let found = text(&t.path)?;
+            let found = text(own(l, &t.path)?)?;
             marks.insert(key(&t.path), hash(found.as_bytes()));
             parts.push((t.clis.clone(), collapse(&found)));
         } else {
@@ -250,7 +259,7 @@ pub fn adopt(l: &Level) -> Result<usize, String> {
 }
 
 pub fn take(l: &Level, path: &Path) -> Result<(), String> {
-    let (nova, found) = (text(&l.nova)?, collapse(&text(path)?));
+    let (nova, found) = (text(own(l, &l.nova)?)?, collapse(&text(own(l, path)?)?));
     let parts: Vec<(Vec<&str>, String)> = l.targets.iter().map(|t| (t.clis.clone(), if t.path == path { found.clone() } else { render(&nova, &t.clis) })).collect();
     put(&l.nova, &merge(&parts))?;
     write(l, path)
@@ -259,8 +268,8 @@ pub fn take(l: &Level, path: &Path) -> Result<(), String> {
 pub fn write(l: &Level, path: &Path) -> Result<(), String> {
     let _one = lock(&MARKS);
     let t = l.targets.iter().find(|t| t.path == path).ok_or("Nova does not write that file")?;
-    let want = written(&text(&l.nova)?, t, l);
-    put(path, &want)?;
+    let want = written(&text(own(l, &l.nova)?)?, t, l);
+    put(own(l, path)?, &want)?;
     let mut marks = load(&l.state);
     marks.insert(key(path), hash(want.as_bytes()));
     store(&l.state, &marks)
@@ -274,7 +283,7 @@ pub fn forget(l: &Level) -> Result<(), String> {
 }
 
 pub fn add_line(l: &Level, line: &str) -> Result<(usize, usize), String> {
-    let added = std::fs::OpenOptions::new().append(true).open(&l.nova).and_then(|mut f| std::io::Write::write_all(&mut f, format!("\n- {line}\n").as_bytes()));
+    let added = std::fs::OpenOptions::new().append(true).open(own(l, &l.nova)?).and_then(|mut f| std::io::Write::write_all(&mut f, format!("\n- {line}\n").as_bytes()));
     added.map_err(|e| format!("Could not add to {FILE}: {e}"))?;
     regenerate(l)
 }
@@ -393,6 +402,34 @@ mod tests {
         assert!(nova.contains("Top\n@notes.md\n") && nova.contains("Mine\n") && !nova.contains("Index line"), "taking a file back keeps the import a line: {nova}");
         assert_eq!(read("AGENTS.md"), full("Index line\nSecond") + "Mine\n");
         assert_eq!(collapse("a\n<!-- nova:import @x.md -->\nb\n"), "a\n<!-- nova:import @x.md -->\nb\n", "a part with no end is left as it is");
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_project_never_brings_in_or_writes_a_file_outside_its_folder() {
+        let dir = temp("outside");
+        let code = dir.join("code");
+        put(dir.join("private.md"), "Private line\n");
+        put(code.join("docs").join("in.md"), "Inside line\n");
+        let ls = levels(&roots(&dir, &["codex"]));
+        let full = dir.join("private.md").display().to_string();
+        let nova = format!("@../private.md\n@{full}\n@docs/../../private.md\n@docs/in.md\n");
+        put(ls[1].nova.clone(), &nova);
+        regenerate(&ls[1]).unwrap();
+        let agents = std::fs::read_to_string(code.join("AGENTS.md")).unwrap();
+        assert!(!agents.contains("Private line") && agents.contains("@../private.md\n"), "the line stays as written: {agents}");
+        assert!(agents.contains("Inside line"));
+        put(ls[0].nova.clone(), &format!("@{full}\n"));
+        regenerate(&ls[0]).unwrap();
+        let agents = std::fs::read_to_string(dir.join("home").join(".codex").join("AGENTS.md")).unwrap();
+        assert!(agents.contains("Private line"), "the user's own file imports from where the user says: {agents}");
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(code.join("AGENTS.md")).unwrap();
+            std::os::unix::fs::symlink(dir.join("private.md"), code.join("AGENTS.md")).unwrap();
+            assert!(write(&ls[1], &code.join("AGENTS.md")).is_err() && take(&ls[1], &code.join("AGENTS.md")).is_err());
+            assert_eq!(std::fs::read_to_string(dir.join("private.md")).unwrap(), "Private line\n");
+        }
         _ = std::fs::remove_dir_all(&dir);
     }
 

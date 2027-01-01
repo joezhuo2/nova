@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.8.11] - 2027-01-01
+
+Fixes only: a pass over every known fault and weak spot.
+
+**Safer**
+
+- **Preview.** When you agree to a click or a fill, Nova checks that it is still the same control on the same site before it acts, clicks once, and refuses what a frame or another element covers. Files behind an Ask rule ask you first, and files on another computer stay closed. Web pages can no longer open local files or your browser by themselves. Site rules treat different spellings of one address as the same site.
+- **Permission rules** see through more spellings of a file name on Windows. Joining threads with a test command now follows your rules for that command, and "always allow" is not offered for it.
+- **Instructions and memory.** A project's instruction files cannot bring in or overwrite files outside the project. Shared memory that came with a repository is marked as not written by you, and pictures from the web are not loaded in its preview.
+- **Git.** Nova no longer runs helper programs a repository names for its status, does not follow a `.git` file to another computer, and takes a folder for a worktree only when the main repository says so too.
+- A chat's text cannot pass for a message from Nova, and only what you wrote yourself attaches pictures and PDFs.
+- If Nova's settings file cannot be read, new chats ask for permission instead of starting in Auto.
+- On Linux and macOS, scratch folders moved from the shared temporary folder to your own cache folder.
+- Messages to a closed chat count against the limits on open chats and strands.
+
+**Fixed**
+
+- **Projects.** The combined branch follows the project's folder and holds only the threads you asked for. Projects with similar names get branches of their own. Files a test leaves behind are removed.
+- **Cleaning up worktrees** checks again at the moment you press Remove, names or counts every ignored file that goes, and keeps work that main took back.
+- **Builder and checker.** Rounds go on counting after a pause, what was not checked or needs you reaches the coordinator, new files that were never added count as uncommitted, and resolving a thread tells the coordinator which tasks are ready.
+- **The queue for heavy commands** gives a chat its whole time from the moment it is told, and a place survives a restart of the chat.
+- Warnings between chats are repeated if they were never delivered, and idle chats are no longer woken over files they changed long ago.
+- **Shared memory.** "Did not pass", "3 tests fail - see log" and "not checked: no Mac" are read as open, lasting facts stay, and the fill of the context is right straight after compaction.
+- **Notes.** A note on a drive without a recycle bin is not deleted. One large file no longer hides the others, unreadable folders are reported, headings like `C#` are found, names with a colon work on macOS and Linux, and a slow proposal no longer replaces the one you opened.
+- A chat can start in a new repository that has no commit yet.
+
 ## [0.8.10] - 2026-12-31
 
 - Nova's code is tidier inside: the two largest files are split into one file per card, menu and job, and repeated helpers are merged. Nothing looks or works differently.

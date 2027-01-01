@@ -306,6 +306,7 @@ pub fn save(path: &Path, v: &Value) -> Result<(), String> {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let tmp = path.with_extension("json.tmp");
+    _ = fs::remove_file(&tmp);
     fs::write(&tmp, text).and_then(|_| fs::rename(&tmp, path)).map_err(|e| format!("Could not save {}: {e}", path.display()))
 }
 

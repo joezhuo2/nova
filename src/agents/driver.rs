@@ -330,9 +330,13 @@ impl Driver {
     }
 
     /// Sends a message under a uuid of our own, which the transcript keeps, so it can be rewound to; returns that uuid.
-    pub fn prompt(&mut self, text: &str) -> io::Result<String> {
+    pub fn prompt(&mut self, text: &str, typed: bool) -> io::Result<String> {
         let id = uuid();
-        self.send(json!({"type": "user", "message": {"role": "user", "content": text}, "uuid": id, "parent_tool_use_id": null, "session_id": ""}))?;
+        let mut line = json!({"type": "user", "message": {"role": "user", "content": text}, "uuid": id, "parent_tool_use_id": null, "session_id": ""});
+        if !typed {
+            line[super::attach::QUOTED] = true.into();
+        }
+        self.send(line)?;
         self.sent.push(id.clone());
         Ok(id)
     }
@@ -435,7 +439,7 @@ mod tests {
             _ = wait.recv();
             Ok((sleeper(), Box::new(move || lines.iter().for_each(|l| _ = got.send(l)))))
         });
-        let prompt = d.prompt("first").unwrap();
+        let prompt = d.prompt("first", true).unwrap();
         d.set_mode("plan").unwrap();
         d.set_model("opus").unwrap();
         d.interrupt().unwrap();
@@ -478,7 +482,7 @@ mod tests {
             let ((tx, heard), (ran, before)) = (channel(), channel());
             let mut d = Driver::spawn("new".into(), &launch(model, None, false), move || ran.send(()).unwrap(), move |id, line| _ = tx.send((id.to_string(), line)));
             assert_eq!(d.id, "new");
-            assert!(d.prompt("hello").is_ok() || before.recv_timeout(SOON).is_ok());
+            assert!(d.prompt("hello", true).is_ok() || before.recv_timeout(SOON).is_ok());
             let (id, line) = heard.recv_timeout(SOON).unwrap();
             let line = line.expect("a failure, not an exit");
             assert!(id == "new" && line["type"] == FAILED && !line["said"].as_str().unwrap().is_empty(), "{line}");

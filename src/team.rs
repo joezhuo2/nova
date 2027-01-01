@@ -18,6 +18,8 @@ const TITLE_CHARS: usize = 60;
 const NAME_CHARS: usize = 120;
 const MOST_RESULTS: usize = 300;
 const MOST_TASKS: usize = 200;
+const MOST_CALLED: usize = 2000;
+const TASK_FIELDS: [&str; 6] = ["action", "task", "name", "after", "thread", "done"];
 const BRIEF_CHARS: usize = 4_000;
 const LONG_SHARE: f64 = 0.6;
 const FEW: usize = 20;
@@ -97,6 +99,8 @@ pub struct Loop {
     pub checker: String,
     pub title: String,
     pub round: u32,
+    pub most: u32,
+    pub stale: bool,
     pub turn: Turn,
     pub state: State,
     pub first: String,
@@ -112,6 +116,7 @@ pub struct Look {
     pub commits: Vec<String>,
     pub files: Vec<String>,
     pub dirty: bool,
+    pub known: bool,
 }
 
 pub enum End<'a> {
@@ -148,6 +153,7 @@ pub struct Team {
     pub results: HashMap<String, Outcome>,
     pub loops: Vec<Loop>,
     pub tasks: BTreeMap<String, Vec<Task>>,
+    pub called: Vec<(String, String)>,
     pub forms: HashMap<String, Form>,
     pub looking: HashSet<String>,
     pub held: HashMap<String, Hold>,
@@ -242,7 +248,7 @@ impl Outcome {
         let asked = format!("{}^{{commit}}", self.commit);
         let found = git::output(folder, "git", &["rev-parse", "--verify", "--quiet", "--end-of-options", &asked]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         self.commit = found.ok_or_else(|| format!("There is no commit {} in {}: commit your work first, or give an empty commit if you changed nothing", self.commit, folder.display()))?;
-        self.dirty = git::output(folder, "git", &["status", "--porcelain", "-uno"]).is_ok_and(|s| !s.trim().is_empty());
+        self.dirty = git::output(folder, "git", &["status", "--porcelain"]).is_ok_and(|s| !s.trim().is_empty());
         Ok(self)
     }
 
@@ -255,8 +261,9 @@ impl Outcome {
     pub fn line(&self, title: &str) -> String {
         let dirty = self.dirty.then(|| "with uncommitted changes".to_string());
         let faults = (!self.faults.is_empty()).then(|| count(self.faults.len(), "fault"));
-        let open = (!self.not_checked.is_empty()).then(|| format!("not checked: {}", self.not_checked.join(", ")));
-        let parts: Vec<String> = dirty.into_iter().chain(self.ran(false)).chain(self.ran(true)).chain(faults).chain(open).collect();
+        let open = |what: &str, list: &[String], most| (!list.is_empty()).then(|| format!("{what}: {}", clip(&list.join(", "), most)));
+        let left = [open("not checked", &self.not_checked, 90), open("needs the user", &self.needs_user, 70)];
+        let parts: Vec<String> = dirty.into_iter().chain(faults).chain(left.into_iter().flatten()).chain(self.ran(false)).chain(self.ran(true)).collect();
         format!("{}{}: {}", entry(title), if self.commit.is_empty() { "none" } else { short(&self.commit) }, if parts.is_empty() { "no tests ran".into() } else { parts.join("; ") })
     }
 
@@ -267,12 +274,12 @@ impl Outcome {
         if !self.faults.is_empty() {
             text += &format!("\nFaults:\n{}", bullets(&self.faults));
         }
-        for (what, list) in [("Not checked", &self.not_checked), ("Needs the user", &self.needs_user)] {
-            if !list.is_empty() {
-                text += &format!("\n{what}: {}", list.join("; "));
-            }
-        }
-        text
+        text + &self.left()
+    }
+
+    fn left(&self) -> String {
+        let row = |(what, list): (&str, &Vec<String>)| (!list.is_empty()).then(|| format!("\n{what}: {}", list.join("; ")));
+        [("Not checked", &self.not_checked), ("Needs the user", &self.needs_user)].into_iter().filter_map(row).collect()
     }
 }
 
@@ -294,20 +301,22 @@ pub fn record(dir: &Path, title: &str, o: &Outcome, model: &str, now: u64) {
 pub fn look(folder: &Path, since: &str) -> Look {
     let git = |args: &[&str]| git::output(folder, "git", args).unwrap_or_default();
     let lines = |text: String| text.lines().map(squash).filter(|l| !l.is_empty()).collect::<Vec<_>>();
-    let (head, dirty) = (git(&["rev-parse", "HEAD"]).trim().to_string(), !git(&["status", "--porcelain", "-uno"]).trim().is_empty());
+    let (head, dirty) = (git(&["rev-parse", "HEAD"]).trim().to_string(), !git(&["status", "--porcelain"]).trim().is_empty());
     if since.is_empty() || head.is_empty() {
         return Look { head, dirty, ..Look::default() };
     }
-    Look { commits: lines(git(&["log", "--oneline", "--no-decorate", "-n", "200", &format!("{since}..HEAD")])), files: lines(git(&["diff", "--name-only", since, "--"])), head, dirty }
+    Look { commits: lines(git(&["log", "--oneline", "--no-decorate", "-n", "200", &format!("{since}..HEAD")])), files: lines(git(&["diff", "--name-only", since, "--"])), head, dirty, known: true }
 }
 
 impl Look {
     fn none(&self) -> bool {
-        self.commits.is_empty() && self.files.is_empty()
+        self.known && self.commits.is_empty() && self.files.is_empty()
     }
 
     fn said(&self) -> String {
         match self.none() {
+            _ if !self.known => "not known, git has no commit here to compare with".into(),
+            true if self.dirty => "no commit, but the folder has files that are not committed".into(),
             true => "nothing changed".into(),
             false => {
                 let commits = if self.commits.is_empty() { "no commit".into() } else { format!("{}: {}", count(self.commits.len(), "commit"), few(&self.commits, "; ")) };
@@ -320,7 +329,7 @@ impl Look {
 impl Loop {
     pub fn new(caller: &str, builder: &str, checker: &str, title: &str) -> Loop {
         let title = crate::agents::relay::clean(title, TITLE_CHARS);
-        Loop { caller: caller.into(), builder: builder.into(), checker: checker.into(), title, round: 0, turn: Turn::Checking, state: State::On, first: String::new(), base: String::new(), faults: Vec::new(), brief: String::new(), said: Vec::new() }
+        Loop { caller: caller.into(), builder: builder.into(), checker: checker.into(), title, round: 0, most: MOST_ROUNDS, stale: false, turn: Turn::Checking, state: State::On, first: String::new(), base: String::new(), faults: Vec::new(), brief: String::new(), said: Vec::new() }
     }
 
     pub fn at_work(&self) -> &str {
@@ -357,7 +366,7 @@ impl Loop {
                 n => format!("No faults left after {}", count(n as usize, "fix round")),
             };
             let fixes = if self.round > 0 { format!("\nFixes: {}", first.said()) } else { String::new() };
-            let built = built.map_or(String::new(), |b| format!("\n## Builder {}\n{}", self.builder, b.said()));
+            let built = built.filter(|_| !self.stale).map_or(String::new(), |b| format!("\n## Builder {}\n{}", self.builder, b.said()));
             let body = format!("{rounds}. Last check on commit {}.{fixes}\nSince the last check: {}\n## Checker {}\n{}{built}", if self.base.is_empty() { "none" } else { short(&self.base) }, last.said(), self.checker, o.said());
             let open = if o.not_checked.is_empty() { "" } else { ", but some of it was not checked" };
             self.state = State::Over;
@@ -365,14 +374,14 @@ impl Loop {
         }
         self.faults.clone_from(&o.faults);
         let n = count(self.faults.len(), "fault");
-        if self.round >= MOST_ROUNDS {
-            let body = format!("{} rounds are done and {n} left:\n{}\nFixes so far: {}\nDecide: send_message to the builder {} lets the loop go on for up to {MOST_ROUNDS} more rounds, or tell the user what is left.", self.round, bullets(&self.faults), first.said(), self.builder);
-            (self.state, self.turn, self.round) = (State::Halted, Turn::Fixing, 0);
+        if self.round >= self.most {
+            let body = format!("{} rounds are done and {n} left:\n{}{}\nFixes so far: {}\nDecide: send_message to the builder {} lets the loop go on for up to {MOST_ROUNDS} more rounds, or tell the user what is left.", self.round, bullets(&self.faults), o.left(), first.said(), self.builder);
+            (self.state, self.turn, self.most) = (State::Halted, Turn::Fixing, self.most + MOST_ROUNDS);
             return self.tell(format!("paused with {n} left"), body);
         }
         self.round += 1;
         self.turn = Turn::Faults;
-        self.tell(format!("round {} of {MOST_ROUNDS}, {n} went to the builder", self.round), String::new());
+        self.tell(format!("round {} of {}, {n} went to the builder", self.round, self.most), o.left().trim_start().into());
     }
 
     pub fn fixed(&mut self, end: End, last: &Look) {
@@ -387,6 +396,7 @@ impl Loop {
             }
             return;
         }
+        self.stale = matches!(end, End::Free(_));
         let said = match end {
             End::Form(o) => format!("The builder's result:\n{}", o.said()),
             End::Free(text) => format!("The builder gave no result form. Its last reply:\n{}", clip(text.trim(), BRIEF_CHARS)),
@@ -417,11 +427,11 @@ impl Loop {
     }
 
     pub fn fix_prompt(&self) -> String {
-        format!("{}round {} of {MOST_ROUNDS}, {} to fix\n{QUOTED}\nThe chat that checked your work found the faults below. Fixing them is part of your job, also where your first prompt did not name them. Commit the fixes. Leave a fault only if it is wrong. Then call thread_result again: say in not_checked which fault you left and why. The fix is checked again.\n\n{}", HEADS[1], self.round, count(self.faults.len(), "fault"), bullets(&self.faults))
+        format!("{}round {} of {}, {} to fix\n{QUOTED}\nThe chat that checked your work found the faults below. Fixing them is part of your job, also where your first prompt did not name them. Commit the fixes. Leave a fault only if it is wrong. Then call thread_result again: say in not_checked which fault you left and why. The fix is checked again.\n\n{}", HEADS[1], self.round, self.most, count(self.faults.len(), "fault"), bullets(&self.faults))
     }
 
     pub fn check_prompt(&self) -> String {
-        format!("{}round {} of {MOST_ROUNDS}, check it again\n{QUOTED}\nCheck that each fault you found is gone and that the fixes broke nothing. Change nothing. Then call thread_result again, with only the faults that are still there or new.\n\nYour last faults:\n{}\n\n{}", HEADS[2], self.round, bullets(&self.faults), self.brief)
+        format!("{}round {} of {}, check it again\n{QUOTED}\nCheck that each fault you found is gone and that the fixes broke nothing. Change nothing. Then call thread_result again, with only the faults that are still there or new.\n\nYour last faults:\n{}\n\n{}", HEADS[2], self.round, self.most, bullets(&self.faults), self.brief)
     }
 
     pub fn fresh_prompt(&self, job: &str, result: Option<&Outcome>) -> String {
@@ -432,13 +442,13 @@ impl Loop {
     pub fn note(&self) -> String {
         match self.round {
             0 => "being checked".into(),
-            n => format!("fix round {n} of {MOST_ROUNDS}"),
+            n => format!("fix round {n} of {}", self.most),
         }
     }
 
     fn save(&self) -> Value {
         let turn = TURNS.iter().find(|t| t.0 == self.turn).map_or("", |t| t.1);
-        json!({"caller": self.caller, "builder": self.builder, "checker": self.checker, "title": self.title, "round": self.round, "turn": turn, "on": self.state == State::On, "over": self.state == State::Over, "first": self.first, "base": self.base, "faults": self.faults, "brief": self.brief, "said": self.said})
+        json!({"caller": self.caller, "builder": self.builder, "checker": self.checker, "title": self.title, "round": self.round, "most": self.most, "stale": self.stale, "turn": turn, "on": self.state == State::On, "over": self.state == State::Over, "first": self.first, "base": self.base, "faults": self.faults, "brief": self.brief, "said": self.said})
     }
 
     fn load(v: &Value) -> Option<Loop> {
@@ -446,7 +456,8 @@ impl Loop {
         let full = |k: &str| Some(s(k)).filter(|t| !t.is_empty());
         let mut l = Loop::new(&full("caller")?, &full("builder")?, &full("checker")?, &s("title"));
         l.turn = TURNS.iter().find(|t| v["turn"] == t.1)?.0;
-        (l.round, l.first, l.base, l.brief) = (v["round"].as_u64().map_or(MOST_ROUNDS, |n| n.min(MOST_ROUNDS as u64) as u32), s("first"), s("base"), s("brief"));
+        (l.most, l.stale) = (number(&v["most"]).unwrap_or(MOST_ROUNDS).clamp(MOST_ROUNDS, 1_000), v["stale"] == true);
+        (l.round, l.first, l.base, l.brief) = (number(&v["round"]).map_or(l.most, |n| n.min(l.most)), s("first"), s("base"), s("brief"));
         l.faults = strings(&v["faults"]);
         l.said = v["said"].as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_str()?.into(), p[1].as_str()?.into()))).collect();
         l.state = if v["over"] == true { State::Over } else if v["on"] == true { State::On } else { State::Halted };
@@ -474,7 +485,10 @@ pub fn job(a: &Agent) -> String {
 }
 
 pub fn harmless(tool: &str, input: &Value) -> bool {
-    tool == TASKS || input.as_object().is_some_and(|o| o.keys().all(|k| FIELDS.contains(&k.as_str())))
+    input.as_object().is_some_and(|o| match tool == TASKS {
+        true => o.contains_key("action") && o.keys().all(|k| TASK_FIELDS.contains(&k.as_str())),
+        false => o.keys().all(|k| FIELDS.contains(&k.as_str())),
+    })
 }
 
 pub fn tools() -> Vec<Value> {
@@ -625,14 +639,22 @@ impl Team {
         let results = map("results").into_iter().filter_map(|(id, v)| Some((id, Outcome::read(&v, v["at"].as_u64().unwrap_or(0)).ok()?))).collect();
         let task = |v: &Value| Some(Task { id: number(&v["id"])?, name: v["name"].as_str()?.into(), after: v["after"].as_array().into_iter().flatten().filter_map(number).collect(), thread: v["thread"].as_str().unwrap_or_default().into(), done: v["done"] == true, news: v["news"] == true });
         let tasks = map("tasks").into_iter().map(|(folder, v)| (folder, v.as_array().into_iter().flatten().filter_map(task).collect())).collect();
-        Team { results, tasks, loops: v["loops"].as_array().into_iter().flatten().filter_map(Loop::load).collect(), ..Team::default() }
+        let called = v["called"].as_array().into_iter().flatten().filter_map(|c| Some((c[0].as_str()?.into(), c[1].as_str()?.into()))).collect();
+        Team { results, tasks, called, loops: v["loops"].as_array().into_iter().flatten().filter_map(Loop::load).collect(), ..Team::default() }
     }
 
     pub fn state(&self) -> Value {
         let results: serde_json::Map<String, Value> = self.results.iter().map(|(id, o)| (id.clone(), o.save())).collect();
         let task = |t: &Task| json!({"id": t.id, "name": t.name, "after": t.after, "thread": t.thread, "done": t.done, "news": t.news});
         let tasks: serde_json::Map<String, Value> = self.tasks.iter().filter(|t| !t.1.is_empty()).map(|(folder, list)| (folder.clone(), list.iter().map(task).collect())).collect();
-        json!({"results": results, "loops": self.loops.iter().map(Loop::save).collect::<Vec<_>>(), "tasks": tasks})
+        json!({"results": results, "loops": self.loops.iter().map(Loop::save).collect::<Vec<_>>(), "tasks": tasks, "called": self.called})
+    }
+
+    pub fn started(&mut self, chat: &str, by: &str) {
+        self.called.retain(|c| c.0 != chat);
+        self.called.push((chat.into(), by.into()));
+        let over = self.called.len().saturating_sub(MOST_CALLED);
+        self.called.drain(..over);
     }
 
     pub fn save(&self) {
@@ -709,6 +731,9 @@ impl Team {
 
     pub fn resume(&mut self, chat: &str) -> bool {
         let Some(l) = self.loops.iter_mut().rev().find(|l| l.state == State::Halted && l.at_work() == chat) else { return false };
+        if l.turn == Turn::Fixing && l.round + MOST_ROUNDS == l.most {
+            l.round += 1;
+        }
         l.state = State::On;
         true
     }
@@ -777,6 +802,10 @@ impl Team {
             [&mut l.caller, &mut l.builder, &mut l.checker].into_iter().filter(|id| *id == from).for_each(|id| *id = to.into());
         }
         self.tasks.values_mut().flatten().filter(|t| t.thread == from).for_each(|t| t.thread = to.into());
+        if let Some(by) = self.called.iter().find(|c| c.0 == from).map(|c| c.1.clone()) {
+            self.started(to, &by);
+        }
+        self.called.iter_mut().filter(|c| c.1 == from).for_each(|c| c.1 = to.into());
         if let Some(o) = self.results.get(from).cloned() {
             self.results.entry(to.into()).or_insert(o);
         }
@@ -793,8 +822,16 @@ impl Team {
         self.forms.remove(id);
         self.held.remove(id);
         self.ahead.remove(id);
+        for l in self.loops.iter_mut().filter(|l| l.caller == id) {
+            l.said.clear();
+            l.state = State::Over;
+        }
+        let loops = self.loops.len();
+        self.loops.retain(|l| l.caller != id);
         let freed = self.tasks.values_mut().flatten().filter(|t| t.thread == id).map(|t| t.thread.clear()).count();
-        self.end(id, "its {who} was deleted", false) | self.results.remove(id).is_some() | (freed > 0)
+        let known = self.called.len();
+        self.called.retain(|c| c.0 != id);
+        self.end(id, "its {who} was deleted", false) | (self.loops.len() < loops) | (self.called.len() < known) | self.results.remove(id).is_some() | (freed > 0)
     }
 
     pub fn finish(&mut self, thread: &str) -> bool {
@@ -811,12 +848,17 @@ impl Team {
         any
     }
 
-    pub fn fresh(&mut self, folder: &Path) -> String {
-        let Some(all) = self.tasks.get_mut(&key(folder)) else { return String::new() };
+    pub fn news(&self, folder: &Path) -> String {
+        let all = self.of(folder);
         let open = ready(all);
         let news: Vec<u32> = all.iter().filter(|t| t.news && open.contains(&t.id)).map(|t| t.id).collect();
-        all.iter_mut().for_each(|t| t.news = false);
         if news.is_empty() { String::new() } else { format!("Tasks ready now: {}.", named(all, &news)) }
+    }
+
+    pub fn fresh(&mut self, folder: &Path) -> String {
+        let said = self.news(folder);
+        self.tasks.get_mut(&key(folder)).into_iter().flatten().for_each(|t| t.news = false);
+        said
     }
 
     pub fn of(&self, folder: &Path) -> &[Task] {
@@ -876,7 +918,11 @@ mod tests {
     }
 
     fn seen(commit: &str) -> Look {
-        Look { head: commit.repeat(40), commits: vec![format!("{commit} fix")], files: vec!["src/login.rs".into()], dirty: false }
+        Look { head: commit.repeat(40), commits: vec![format!("{commit} fix")], files: vec!["src/login.rs".into()], dirty: false, known: true }
+    }
+
+    fn still() -> Look {
+        Look { known: true, ..Look::default() }
     }
 
     fn begun() -> Team {
@@ -887,7 +933,7 @@ mod tests {
     }
 
     fn check(t: &mut Team, faults: &[&str]) {
-        t.working("check").unwrap().checked(End::Form(&form(faults)), &seen("b"), &Look::default(), Some(&form(&[])));
+        t.working("check").unwrap().checked(End::Form(&form(faults)), &seen("b"), &still(), Some(&form(&[])));
     }
 
     fn fix(t: &mut Team, commit: &str) {
@@ -926,6 +972,7 @@ mod tests {
         t.sent("build");
         assert_eq!(t.loops[0].base, "c".repeat(40));
         check(&mut t, &[]);
+        assert!(!t.notes("lead")[0].1.contains("## Builder"), "a form from before the last fix is not quoted as current");
         assert!(t.notes("lead")[0].1.contains("No faults left after 1 fix round. Last check on commit cccccccc.\nFixes: 1 commit: b fix\nChanged files: src/login.rs"), "{:?}", t.notes("lead"));
     }
 
@@ -942,7 +989,15 @@ mod tests {
         assert_eq!((t.loops[0].state, t.due().len(), t.live("build").is_some()), (State::Halted, 0, false));
         assert!(t.notes("lead")[0].1.contains("2 rounds are done and 1 fault left:\n1. still broken"), "{:?}", t.notes("lead"));
         assert!(!t.resume("check") && t.resume("build") && t.working("build").is_some(), "a message to the builder goes on");
+        assert_eq!(t.loops[0].note(), "fix round 3 of 4");
         t.halt("build", "x");
+        let mut again = Team::load(&t.state());
+        assert!(again.resume("build") && again.loops[0].round == 3, "only the message after the pause starts a round");
+        again.working("build").unwrap().fixed(End::Form(&form(&[])), &seen("e"));
+        again.sent("build");
+        again.told("lead");
+        check(&mut again, &[]);
+        assert!(again.notes("lead")[0].1.contains("No faults left after 3 fix rounds") && again.notes("lead")[0].1.contains("## Builder"));
         t.begin(Loop::new("lead", "build", "other", "Login page"));
         t.told("lead");
         t.begin(Loop::new("lead", "build", "third", "Login page"));
@@ -958,8 +1013,32 @@ mod tests {
         check(&mut t, &["wrong colour"]);
         t.sent("build");
         let asks = Outcome { needs_user: vec!["which colour?".into()], ..form(&[]) };
-        t.working("build").unwrap().fixed(End::Form(&asks), &Look::default());
+        t.working("build").unwrap().fixed(End::Form(&asks), &still());
         assert!(t.notes("lead").last().unwrap().1.contains("needs the user.\nFaults of the last check:\n1. wrong colour\nsend_message to build lets it go on.\nIt asks: which colour?") && t.due().is_empty());
+    }
+
+    #[test]
+    fn what_was_not_checked_or_needs_the_user_reaches_the_coordinator_and_an_unknown_change_is_not_none() {
+        let mut t = begun();
+        let found = Outcome { not_checked: vec!["macOS".into()], needs_user: vec!["the colour".into()], ..form(&["cut"]) };
+        t.working("check").unwrap().checked(End::Form(&found), &seen("b"), &still(), None);
+        assert_eq!(t.notes("lead")[0].1, "# Check of Login page\nNot checked: macOS\nNeeds the user: the colour");
+        t.sent("build");
+        let asks = Outcome { needs_user: vec!["which colour?".into()], ..form(&[]) };
+        t.working("build").unwrap().fixed(End::Form(&asks), &Look::default());
+        assert!(t.loops[0].state == State::On && t.due()[0].check_prompt().contains("not known"), "without git nobody knows that nothing changed");
+    }
+
+    #[test]
+    fn a_deleted_coordinator_ends_its_loops() {
+        let mut t = begun();
+        t.started("build", "lead");
+        t.halt("build", "x");
+        assert!(t.forget("lead") && t.loops.is_empty() && t.waiting().is_empty());
+        let mut back = Team::load(&t.state());
+        assert_eq!(back.called, [("build".to_string(), "lead".to_string())]);
+        assert!(back.relink("lead", "lead2") && back.relink("build", "b2") && back.called.contains(&("b2".into(), "lead2".into())));
+        assert!(back.forget("b2") && !back.called.iter().any(|c| c.0 == "b2"));
     }
 
     #[test]
@@ -1001,7 +1080,10 @@ mod tests {
         let mut o = Outcome::read(&good, 9).unwrap();
         assert_eq!((o.faults[0].as_str(), o.tests[0].name.as_str(), o.tests[1].system.as_str()), ("a b", "cargo test", std::env::consts::OS));
         (o.commit, o.tests[1].system) = ("1234567890".into(), "linux".into());
-        assert_eq!(o.line("Login\npage"), "Result of Login page @12345678: failed on linux: clippy; passed on windows: cargo test; 1 fault; not checked: dark theme");
+        assert_eq!(o.line("Login\npage"), "Result of Login page @12345678: 1 fault; not checked: dark theme; failed on linux: clippy; passed on windows: cargo test");
+        let long = Outcome { faults: Vec::new(), needs_user: vec!["the colour".into()], not_checked: vec!["x".repeat(300)], tests: vec![Test { name: "y".repeat(300), passed: true, system: "linux".into() }], ..o.clone() };
+        let cut: String = long.line("Login").chars().take(279).collect();
+        assert!(cut.contains("not checked: xx") && cut.contains("needs the user: the colour") && cut.contains("passed on linux"), "{cut}");
         assert_eq!(o.said(), "Commit: 12345678\nTests: failed on linux: clippy; passed on windows: cargo test\nFaults:\n1. a b\nNot checked: dark theme");
         let with = |k: &str, v: Value| {
             let mut bad = good.clone();
@@ -1011,6 +1093,7 @@ mod tests {
         assert!(with("commit", "--all".into()).is_err() && with("commit", "main; rm".into()).is_err() && with("commit", "".into()).is_ok());
         assert!(with("faults", Value::Null).is_err() && with("faults", "none".into()).is_err() && with("faults", json!([1])).is_err(), "a missing list is not a clean check");
         assert!(with("tests", json!([{"name": "x", "result": "maybe"}])).is_err());
+        assert!(harmless(TASKS, &json!({"action": "add", "name": "x", "after": [1]})) && !harmless(TASKS, &json!({"action": "add", "command": "x"})) && !harmless(TASKS, &json!({})));
         assert!(harmless(RESULT, &good) && !harmless(RESULT, &json!({"command": "x"})));
         let names = |lead, thread| tools_for(lead, thread).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!((names(false, false).len(), names(false, true), names(true, false)), (0, vec![RESULT.to_string()], vec![TASKS.to_string()]));
@@ -1027,7 +1110,10 @@ mod tests {
         git(&["add", "a.txt"]);
         git(&["commit", "-q", "-m", "one"]);
         let first = look(&dir, "");
-        assert_eq!((first.head.len(), first.none(), first.dirty), (40, true, false));
+        assert_eq!((first.head.len(), first.none(), first.dirty), (40, false, false));
+        std::fs::write(dir.join("new.txt"), "1").unwrap();
+        assert!(look(&dir, "").dirty && Outcome { commit: "HEAD".into(), ..Outcome::default() }.verify(&dir).unwrap().dirty, "a new file that was never added counts");
+        std::fs::remove_file(dir.join("new.txt")).unwrap();
         std::fs::write(dir.join("a.txt"), "2").unwrap();
         let o = Outcome { commit: "HEAD".into(), ..Outcome::default() }.verify(&dir).unwrap();
         assert_eq!((o.commit.as_str(), o.dirty), (first.head.as_str(), true), "tests on uncommitted changes are marked");
@@ -1158,7 +1244,7 @@ mod tests {
         assert_eq!((team.of(at).len(), team.of(at)[0].name.as_str()), (3, "Limiter"), "a refused change leaves the list alone");
         assert_eq!(act(&mut team, json!({"action": "update", "task": 1, "thread": "t"})).unwrap(), "#1 Limiter: taken by t (Limiter)");
         assert!(team.finish("t") && !team.finish("t"));
-        assert_eq!(team.fresh(at), "Tasks ready now: #2 Docs.");
+        assert_eq!((team.news(at), team.fresh(at)), ("Tasks ready now: #2 Docs.".into(), "Tasks ready now: #2 Docs.".into()));
         assert_eq!(team.fresh(at), "", "told once");
         assert_eq!(act(&mut team, json!({"action": "update", "task": 2, "done": true})).unwrap(), "#2 Docs: done\nReady now: #3 Release");
     }

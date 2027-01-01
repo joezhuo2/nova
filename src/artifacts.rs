@@ -12,7 +12,7 @@ const MAX_FILE: u64 = 200 << 20;
 const COLUMNS: usize = 200;
 const STYLE: &str = "body{font:14px/1.5 'Segoe UI',system-ui,sans-serif;margin:24px 32px;color:#1d1d1f;background:#fff}table{border-collapse:collapse;margin:8px 0 20px}td{border:1px solid #d0d0d0;padding:3px 8px;vertical-align:top}h2.sheet{font-size:15px;margin:16px 0 4px}section{border:1px solid #ddd;border-radius:8px;padding:12px 18px;margin:0 0 16px}.n{font-size:12px;color:#777;margin:0 0 6px}.cut{color:#a15c00}";
 pub const ONLINE: &str = "claude.ai";
-const LINKED: &str = "https://nova-file";
+pub const LINKED: &str = "https://nova-file";
 const DARK: &str = "html{color-scheme:dark}body{color:#e6e8ee;background:#0f1115;margin:0}article{max-width:820px;margin:0 auto;padding:20px 28px}a{color:#aad2ff}h1,h2{border-bottom:1px solid #2a2d35;padding-bottom:6px}td,th{border:1px solid #2f333c;padding:4px 10px}blockquote{margin:0;padding:0 14px;border-left:3px solid #3a3f4a;color:#b4b8c2}blockquote[class]{color:inherit;border-color:var(--c);margin:14px 0;padding:8px 14px}blockquote[class]>p{margin:6px 0}blockquote[class]::before{content:var(--t);color:var(--c);font-weight:600}.markdown-alert-note{--c:#4c9aff;--t:\"Note\"}.markdown-alert-tip{--c:#4fc27a;--t:\"Tip\"}.markdown-alert-important{--c:#b48cff;--t:\"Important\"}.markdown-alert-warning{--c:#e0a53a;--t:\"Warning\"}.markdown-alert-caution{--c:#ff6b64;--t:\"Caution\"}hr{border:0;border-top:1px solid #2a2d35}code{font:13px Consolas,monospace;background:#1c1f26;border-radius:4px;padding:1px 5px}article pre{background:#1c1f26;border-radius:8px;padding:12px 14px;overflow:auto}article pre code{padding:0}body>pre{font:13px/1.55 Consolas,monospace;margin:0;padding:10px 0;tab-size:4}body>pre div{padding-right:16px;min-height:1.55em;width:max-content;min-width:100%;box-sizing:border-box}body>pre i{display:inline-block;width:48px;margin-right:16px;text-align:right;font-style:normal;color:#5c6270;user-select:none}body>pre b{font-weight:400}.hit{background:#2a3550;outline:0}pre .c{color:#7d828e}pre .q{color:#b0e0a8}pre .n{color:#ffc8a0}pre .k{color:#c4aaff}";
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -190,10 +190,15 @@ fn text(path: &Path, name: &str, data: &[u8], line: u32) -> Option<String> {
     let ext = path.extension().map_or(String::new(), |e| e.to_string_lossy().to_ascii_lowercase());
     let mut body = format!("<style>{DARK}</style>");
     if matches!(ext.as_str(), "md" | "markdown") && src.len() < MAX_HTML / 2 {
-        use pulldown_cmark::{Options, Parser, html};
+        use pulldown_cmark::{Event, Options, Parser, html};
         let folder = file_url(path.parent().unwrap_or(path)).replacen("file://", LINKED, 1);
         _ = write!(body, "<base href=\"{folder}/\"><article>");
-        html::push_html(&mut body, Parser::new_ext(&src, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_GFM));
+        let parts = Parser::new_ext(&src, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_GFM);
+        html::push_html(&mut body, parts.map(|e| match e {
+            Event::Html(h) => Event::Html(still(&h).into()),
+            Event::InlineHtml(h) => Event::InlineHtml(still(&h).into()),
+            e => e,
+        }));
         body.push_str("</article>");
         return Some(page(name, &body));
     }
@@ -226,6 +231,16 @@ fn text(path: &Path, name: &str, data: &[u8], line: u32) -> Option<String> {
     }
     body.push_str("</div></pre>");
     Some(page(name, &body))
+}
+
+fn still(html: &str) -> String {
+    let (lower, mut out, mut at) = (html.to_ascii_lowercase(), String::with_capacity(html.len()), 0);
+    for (i, _) in lower.match_indices("<meta") {
+        out += &html[at..i];
+        out += "&lt;";
+        at = i + 1;
+    }
+    out + &html[at..]
 }
 
 fn page(title: &str, body: &str) -> String {
@@ -621,6 +636,9 @@ mod tests {
         for share in ["///host/share/a.md", "%5C%5Chost%5Cshare%5Ca.md"] {
             assert_eq!(linked(&format!("{LINKED}{share}")).is_none(), cfg!(windows), "{share}");
         }
+        let md = made("b.md", b"Hi <MeTa http-equiv=refresh content='0;url=https://x.dev'> there\n\n<div>\n<meta http-equiv=\"refresh\" content=\"0;url=//host/a\">\n<b>kept</b>\n</div>\n", 0).unwrap();
+        assert!(md.contains("&lt;MeTa http") && md.contains("&lt;meta http") && md.contains("<b>kept</b>"), "{md}");
+        assert_eq!(md.to_ascii_lowercase().matches("<meta").count(), 2, "only the page's own: {md}");
         let rs = made("a.rs", b"fn a() {}\r\nlet x = \"<b>\";\n", 2).unwrap();
         assert!(rs.contains("<div><i>1</i><b class=\"k\">fn</b>"), "{rs}");
         assert!(rs.contains("autofocus><i>2</i><b class=\"k\">let</b>") && rs.contains("&lt;b&gt;") && !rs.contains('\r'), "{rs}");

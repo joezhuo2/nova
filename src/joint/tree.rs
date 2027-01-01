@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 const TAIL: usize = 4_000;
 const MOST_TEST: Duration = Duration::from_secs(60 * 60);
 static FROM: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> = LazyLock::new(Default::default);
+const JOINED: &str = "Join ";
 static JOINING: Mutex<()> = Mutex::new(());
 
 pub fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -50,7 +51,7 @@ pub fn name(path: &Path) -> String {
 }
 
 pub fn plan(folder: &Path, title: &str) -> Option<PathBuf> {
-    if crate::remote::split(folder).is_some() || !folder.join(".git").exists() {
+    if crate::remote::split(folder).is_some() || !folder.join(".git").exists() || run(folder, &["rev-parse", "-q", "--verify", "HEAD"]).is_err() {
         return None;
     }
     let id: String = crate::agents::driver::uuid().chars().take(4).collect();
@@ -112,16 +113,23 @@ pub struct Joined {
     pub head: String,
     pub joined: Vec<String>,
     pub had: Vec<String>,
+    pub more: Vec<String>,
     pub conflicts: Vec<(String, Vec<String>)>,
     pub left: Vec<(String, String)>,
     pub test: Option<(bool, String, String)>,
 }
 
 pub fn joined_at(root: &Path, project: &str) -> PathBuf {
+    let slug = slug(project);
+    let own = if slug == project { String::new() } else { format!("-{}", &crate::agents::undo::sha256(project.as_bytes())[..8]) };
+    trees(root).join(format!("nova-joined-{slug}{own}"))
+}
+
+pub fn joined_before(root: &Path, project: &str) -> PathBuf {
     trees(root).join(format!("nova-joined-{}", slug(project)))
 }
 
-fn open(root: &Path, from: &Path, path: &Path, branch: &str) -> Result<(), String> {
+fn open(root: &Path, from: &Path, path: &Path, branch: &str, me: &[&str], tips: &[String]) -> Result<Vec<String>, String> {
     let base = run(from, &["rev-parse", "--verify", "HEAD"]).map_err(|_| "The project's folder is not a git repository with a commit".to_string())?;
     if path.exists() {
         if !linked(path) || run(path, &["symbolic-ref", "--short", "HEAD"]).as_deref() != Ok(branch) {
@@ -141,17 +149,41 @@ fn open(root: &Path, from: &Path, path: &Path, branch: &str) -> Result<(), Strin
     }
     if ancestor(path, "HEAD", &base) {
         run(path, &["merge", "--ff-only", &base])?;
+        return Ok(Vec::new());
     }
-    Ok(())
+    let made = run(path, &["log", "--first-parent", "--format=%H%x09%P%x09%s", &format!("{base}..HEAD")])?;
+    let rows: Vec<(&str, Vec<&str>, &str)> = made.lines().filter_map(|l| {
+        let mut row = l.splitn(3, '\t');
+        Some((row.next()?, row.next()?.split(' ').collect(), row.next()?))
+    }).collect();
+    let (ours, others): (Vec<_>, Vec<_>) = rows.iter().partition(|(_, from, note)| from.len() == 2 && note.starts_with(JOINED));
+    let fresh = ancestor(path, &base, "HEAD");
+    let kept = ours.iter().all(|(_, from, _)| from[1] == base || tips.iter().any(|t| ancestor(path, from[1], t)));
+    if others.is_empty() {
+        if !fresh || !kept {
+            run(path, &["reset", "--hard", &base])?;
+        }
+        return Ok(Vec::new());
+    }
+    if !fresh {
+        let note = format!("{JOINED}the project's folder");
+        if let Err(e) = run(path, &[me, &["merge", "--no-ff", "--no-edit", "-m", &note, &base]].concat()) {
+            _ = run(path, &["merge", "--abort"]);
+            return Err(format!("The combined branch in {} has commits of its own and does not merge with what the project's folder has now: {}. Merge it there first", path.display(), said(&e)));
+        }
+    }
+    let gone = ours.iter().filter(|(_, from, _)| !ancestor(path, from[1], &base) && !tips.iter().any(|t| ancestor(path, from[1], t)));
+    Ok(others.iter().map(|(sha, _, note)| format!("{} @{}", clean(note, 60), short(sha))).chain(gone.map(|(_, from, note)| format!("{} @{}", clean(note.trim_start_matches(JOINED), 60), short(from[1])))).collect())
 }
 
 pub fn join(root: &Path, from: &Path, project: &str, parts: &[Part], test: Option<&str>, turn: impl FnOnce()) -> Result<Joined, String> {
     let _one = lock(&JOINING);
     let path = joined_at(root, project);
     let branch = name(&path);
-    open(root, from, &path, &branch)?;
-    let me: &[&str] = if run(&path, &["var", "GIT_COMMITTER_IDENT"]).is_ok() { &[] } else { &["-c", "user.name=Nova", "-c", "user.email=nova@localhost"] };
-    let mut out = Joined { branch, ..Joined::default() };
+    let me: &[&str] = if run(from, &["var", "GIT_COMMITTER_IDENT"]).is_ok() { &[] } else { &["-c", "user.name=Nova", "-c", "user.email=nova@localhost"] };
+    let tips: Vec<String> = parts.iter().filter(|p| linked(&p.folder)).filter_map(|p| run(&p.folder, &["rev-parse", "HEAD"]).ok()).collect();
+    let more = open(root, from, &path, &branch, me, &tips)?;
+    let mut out = Joined { branch, more, ..Joined::default() };
     for p in parts {
         let title = clean(&p.title, 60);
         if !linked(&p.folder) {
@@ -169,7 +201,7 @@ pub fn join(root: &Path, from: &Path, project: &str, parts: &[Part], test: Optio
             continue;
         }
         let before = run(&path, &["rev-parse", "HEAD"])?;
-        let note = format!("Join {title}");
+        let note = format!("{JOINED}{title}");
         let Err(e) = run(&path, &[me, &["merge", "--no-ff", "--no-edit", "-m", &note, &sha]].concat()) else {
             out.joined.push(told);
             continue;
@@ -187,15 +219,27 @@ pub fn join(root: &Path, from: &Path, project: &str, parts: &[Part], test: Optio
     }
     if let Some(command) = test {
         turn();
+        let before = untracked(&path);
         let (ok, text) = shell(&path, command, MOST_TEST);
         if git::output(&path, "git", &["status", "--porcelain", "--untracked-files=no"]).is_ok_and(|s| !s.is_empty()) {
             _ = run(&path, &["checkout", "--", "."]);
+        }
+        if let (Some(before), Some(after)) = (before, untracked(&path)) {
+            let made: Vec<&str> = after.iter().filter(|f| !before.contains(f)).map(String::as_str).collect();
+            for some in made.chunks(50) {
+                _ = run(&path, &[&["--literal-pathspecs", "clean", "-f", "-q", "--"][..], some].concat());
+            }
         }
         out.test = Some((ok, command.into(), text));
     }
     out.head = run(&path, &["rev-parse", "HEAD"])?;
     out.path = path;
     Ok(out)
+}
+
+fn untracked(path: &Path) -> Option<Vec<String>> {
+    let all = git::output(path, "git", &["ls-files", "-z", "--others", "--exclude-standard"]).ok()?;
+    Some(all.split('\0').filter(|f| !f.is_empty()).map(String::from).collect())
 }
 
 impl Joined {
@@ -208,6 +252,7 @@ impl Joined {
         };
         list("Joined", self.joined.clone());
         list("Already in it", self.had.clone());
+        list("Also in it, from commits made in the combined worktree itself or joined before them", self.more.clone());
         list("Conflicts (each merge was undone, the branch is clean)", self.conflicts.iter().map(|(t, f)| format!("{t}: {}", f.iter().map(|f| clean(f, 200)).collect::<Vec<_>>().join(", "))).collect());
         list("Left out", self.left.iter().map(|(t, why)| format!("{t}: {why}")).collect());
         match &self.test {
@@ -300,11 +345,16 @@ fn within(root: &Path, main: &str, tip: &str) -> bool {
         return true;
     }
     let picked = |tip: &str| run(root, &["cherry", main, tip]).is_ok_and(|s| !s.is_empty() && s.lines().all(|l| l.starts_with('-')));
+    let Ok(base) = run(root, &["merge-base", main, tip]) else { return false };
+    let moved = |to: &str| git::output(root, "git", &["diff", "--name-only", "--no-renames", "-z", &base, to]).map(|s| s.split('\0').map(String::from).collect::<std::collections::HashSet<_>>());
+    let (Ok(work), Ok(there)) = (moved(tip), moved(main)) else { return false };
+    if !work.is_subset(&there) {
+        return false;
+    }
     let straight = run(root, &["rev-list", "--count", "--merges", &format!("{main}..{tip}")]).as_deref() == Ok("0");
     if straight && picked(tip) {
         return true;
     }
-    let Ok(base) = run(root, &["merge-base", main, tip]) else { return false };
     let as_one = ["-c", "user.name=Nova", "-c", "user.email=nova@localhost", "-c", "commit.gpgSign=false", "commit-tree", &format!("{tip}^{{tree}}"), "-p", &base, "-m", "squashed"];
     if run(root, &as_one).is_ok_and(|one| picked(&one)) {
         return true;

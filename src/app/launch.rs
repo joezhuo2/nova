@@ -298,7 +298,7 @@ impl State {
             }
         };
         let mut driver = Driver::spawn(id.clone(), launch, before, on_line);
-        let uuid = (!prompt.is_empty()).then(|| driver.prompt(prompt).ok()).flatten();
+        let uuid = (!prompt.is_empty()).then(|| driver.prompt(prompt, !self.quoted).ok()).flatten();
         self.drivers.push(driver);
         self.starts.insert(id.clone(), Start { launch: launch.clone(), token: token.cloned(), lead: None, from: None, sent: Vec::new(), reply: None, run: None, at: Instant::now() });
         Some((id, uuid))
@@ -488,12 +488,19 @@ impl State {
         }
     }
 
+    pub(crate) fn quoting<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let was = std::mem::replace(&mut self.quoted, true);
+        let done = run(self);
+        self.quoted = was;
+        done
+    }
+
     pub(crate) fn task(&mut self, folder: PathBuf, prompt: &str, act: workflows::Act) {
         let rule = workflows::routed(&self.shell.config, act, prompt).cloned();
         let here = remote::split(&folder).is_some() || folder.is_dir();
         let role = std::mem::take(&mut self.shell.next_role);
         let c = Config { folder: here.then_some(folder), role, ..self.shell.config.clone() };
-        if let Some(id) = self.launch_ruled(c, prompt, rule) {
+        if let Some(id) = self.quoting(|s| s.launch_ruled(c, prompt, rule)) {
             self.scene.sync(&self.store);
             self.shell.open_aimed_with(&mut self.ui, id, "");
         }
@@ -512,13 +519,13 @@ impl State {
             self.noticed(id, "ci", &format!("The pull request's checks failed. {text}"));
         }
         let Some(a) = self.store.get(id).cloned() else { return };
-        let Some(r) = workflows::routed(&self.shell.config, act, text).filter(|r| r.model != a.model.trim_end_matches("[1m]") && !self.shell.config.paused(id)).cloned() else { return self.send(id, text) };
+        let Some(r) = workflows::routed(&self.shell.config, act, text).filter(|r| r.model != a.model.trim_end_matches("[1m]") && !self.shell.config.paused(id)).cloned() else { return self.quoting(|s| s.send(id, text)) };
         let c = &self.shell.config;
         let config = Config { folder: Some(config::carried_to(&a.folder, &a.home)), worktree: false, effort: a.effort.clone().unwrap_or_else(|| c.effort.clone()), mode: if a.mode.is_empty() { c.mode.clone() } else { a.mode.clone() }, ..c.clone() };
         let prompt = workflows::prompt_for(&r.model, text);
         let new = match self.demo {
             true => Some(self.pretend(workflows::apply(config, Some(&r)), &prompt)),
-            false => self.launch_ruled(config, &prompt, Some(r.clone())),
+            false => self.quoting(|s| s.launch_ruled(config, &prompt, Some(r.clone()))),
         };
         let Some(new) = new else { return };
         let title = format!("{}: {}", workflows::act_name(act), a.title);

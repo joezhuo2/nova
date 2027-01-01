@@ -96,13 +96,33 @@ pub fn repo_root(folder: &Path) -> PathBuf {
         if git.is_dir() {
             return dir.to_path_buf();
         }
-        if let Ok(text) = std::fs::read_to_string(&git) {
-            let linked = text.trim().strip_prefix("gitdir:").map(|g| dir.join(g.trim()));
+        if git.is_file() {
             // a linked worktree's gitdir is <main>/.git/worktrees/<name>, and every worktree shares the main one's memory
+            let linked = gitdir(&git).filter(|g| points_back(g, &git));
             return linked.as_deref().and_then(|g| g.parent().filter(|w| w.ends_with("worktrees"))?.parent()?.parent().map(Path::to_path_buf)).unwrap_or_else(|| dir.to_path_buf());
         }
     }
     folder.to_path_buf()
+}
+
+pub fn gitdir(dot: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(dot).ok()?;
+    let to = near(dot.parent()?, text.trim().strip_prefix("gitdir:")?)?;
+    match std::fs::read_to_string(to.join("commondir")) {
+        Ok(common) => near(&to, &common).map(|_| to),
+        Err(_) => Some(to),
+    }
+}
+
+fn near(from: &Path, to: &str) -> Option<PathBuf> {
+    let path = from.join(to.trim());
+    let far = crate::ui::media::far(&path.to_string_lossy(), from) && path.components().next() != from.components().next();
+    (!far).then_some(path)
+}
+
+fn points_back(gitdir: &Path, dot: &Path) -> bool {
+    let back = std::fs::read_to_string(gitdir.join("gitdir")).ok().and_then(|t| near(gitdir, &t)?.canonicalize().ok());
+    back.is_some() && back == dot.canonicalize().ok()
 }
 
 pub fn auto_dir(r: &Roots, project: &Path) -> PathBuf {
@@ -166,6 +186,9 @@ pub fn imports(text: &str, file: &Path) -> Vec<PathBuf> {
                 },
                 None => base.join(rel),
             };
+            if crate::ui::media::far(&path.to_string_lossy(), base) {
+                continue;
+            }
             if found.len() < MOST_IMPORTS && path != file && !found.contains(&path) && path.is_file() {
                 found.push(path);
             }
@@ -361,6 +384,8 @@ mod tests {
         assert_eq!(names("Auto memory"), [("MEMORY.md".into(), true, Kind::Note), ("topic.md".into(), true, Kind::Note)]);
         let worktree = dir.join("wt");
         put(worktree.join(".git"), &format!("gitdir: {}\n", project.join(".git").join("worktrees").join("wt").display()));
+        assert_ne!(auto_dir(&r, &worktree.join("src")), auto, "a folder that only says it is a worktree of the project gets nothing of it");
+        put(project.join(".git").join("worktrees").join("wt").join("gitdir"), &format!("{}\n", worktree.join(".git").display()));
         assert_eq!(auto_dir(&r, &worktree.join("src")), auto, "worktrees and subfolders share the repository's auto memory");
         put(project.join(".claude").join("settings.json"), &format!("{{\"autoMemoryDirectory\": {:?}}}", dir.join("elsewhere").display().to_string()));
         assert_eq!(auto_dir(&r, &project), dir.join("elsewhere"), "autoMemoryDirectory moves it");

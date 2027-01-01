@@ -284,6 +284,7 @@ pub enum AgentEvent {
     Browsed { call: String, page: Option<(String, String)>, shot: Option<std::sync::Arc<str>>, at: u64 },
     ContextCap(u64),
     ContextMax(u64),
+    Compacted(u64),
     Kind(String),
     Suggest(Option<String>),
     AgentId(String),
@@ -606,6 +607,7 @@ impl Agent {
             AgentEvent::Title(t) => self.title = t,
             AgentEvent::Named => self.named = !self.title.is_empty(),
             AgentEvent::Status(s) => self.set_status(s),
+            AgentEvent::Compacted(left) => self.context_tokens = left,
             AgentEvent::Message { id, context, output } => {
                 self.context_tokens = context;
                 if id != self.last_message {

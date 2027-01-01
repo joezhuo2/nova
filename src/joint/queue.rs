@@ -22,6 +22,10 @@ impl Place {
         self.began + self.limit
     }
 
+    pub fn minutes_left(&self, now: u64) -> u64 {
+        self.until().saturating_sub(now).div_ceil(60)
+    }
+
     fn save(&self) -> Value {
         json!({"window": self.window, "chat": self.chat, "title": self.title, "what": self.what, "limit": self.limit, "asked": self.asked, "began": self.began})
     }
@@ -106,6 +110,19 @@ impl Queue {
         self.with(places, now, add).map(|r| r.1)
     }
 
+    pub fn renew(&self, chat: &str, places: usize, now: u64) -> Result<(Option<Place>, Vec<Place>), String> {
+        let again = |list: &mut Vec<Place>| {
+            let mine = list.iter_mut().find(|p| p.window == self.window && p.chat == chat && p.began > 0)?;
+            mine.began = now;
+            Some(mine.clone())
+        };
+        self.with(places, now, again)
+    }
+
+    pub fn rename(&self, from: &str, to: &str, places: usize, now: u64) -> Result<((), Vec<Place>), String> {
+        self.with(places, now, |list| list.iter_mut().filter(|p| p.window == self.window && p.chat == from).for_each(|p| p.chat = to.into()))
+    }
+
     pub fn free(&self, chats: &[String], places: usize, now: u64) -> Result<(bool, Vec<Place>), String> {
         let drop = |list: &mut Vec<Place>| {
             let before = list.len();
@@ -140,6 +157,12 @@ mod tests {
         assert_eq!(order(&two.with(1, 120, |_| ()).unwrap().1), is(&[("b", true)]), "a window that ended without a word");
         let list = two.take("c", "C", "npm test", 20, 1, 130).unwrap();
         assert_eq!(ahead(&list, "c"), Some(1));
+        assert_eq!(list[0].minutes_left(120 + 18 * 60), 2, "asking again does not start the time again");
+        assert!(two.renew("c", 1, 131).unwrap().0.is_none(), "it still waits");
+        assert_eq!(two.renew("b", 1, 121).unwrap().0.unwrap().until(), 121 + 20 * 60, "told late, it has its whole time");
+        two.rename("b", "b2", 1, 120).unwrap();
+        two.rename("b2", "b", 1, 120).unwrap();
+        two.renew("b", 1, 120).unwrap();
         assert_eq!(order(&two.with(1, 120 + 20 * 60, |_| ()).unwrap().1), is(&[("c", true)]), "its time ran out");
         two.take("d", "D", "x", 20, 1, 1330).unwrap();
         assert_eq!(order(&two.free(&["c".into()], 1, 1340).unwrap().1), is(&[("d", true)]));

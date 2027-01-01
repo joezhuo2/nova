@@ -8,6 +8,8 @@ async function (op, input) {
   ].join();
   const BOXES = { nav: "navigation", main: "main", header: "header", footer: "footer", aside: "aside", form: "form", fieldset: "group", dialog: "dialog", table: "table" };
   const BOX_ROLES = ["navigation", "main", "banner", "contentinfo", "complementary", "form", "group", "dialog", "alertdialog", "alert", "status", "tablist", "tabpanel", "menu", "listbox", "region", "search", "table", "grid", "tree", "toolbar"];
+  const ROLES = [...BOX_ROLES, "button", "link", "checkbox", "radio", "switch", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "combobox", "textbox", "searchbox", "slider", "spinbutton", "treeitem", "img", "heading", "list", "listitem", "article", "figure", "row", "cell", "gridcell", "columnheader", "rowheader", "radiogroup", "menubar", "treegrid", "progressbar", "scrollbar", "separator", "tooltip"];
+  const FRAMES = "iframe,frame,fencedframe,embed";
   const nova = (globalThis.nova ??= { next: 0, refs: new Map(), ids: new WeakMap() });
 
   const fail = (why) => { throw { why }; };
@@ -41,15 +43,16 @@ async function (op, input) {
     const press = ["button", "submit", "reset"].includes(type(el)) ? el.value || type(el) : "";
     return squash(by) || squash(el.getAttribute("aria-label")) || own || press || squash(el.placeholder) || squash(el.getAttribute("alt")) || squash(el.title) || squash(el.name);
   };
+  const roled = (el) => ROLES.find((r) => r === squash(el.getAttribute("role")).split(" ")[0].toLowerCase()) ?? null;
   const what = (el) => {
-    const role = el.getAttribute("role");
+    const role = roled(el);
     if (el.localName === "input") {
       if (secret(el)) return "password field";
       if (ticks(el)) return role === "switch" ? role : el.type;
       if (["button", "submit", "reset", "image"].includes(el.type)) return "button";
       return el.type === "text" ? role ?? "textbox" : `${el.type} field`;
     }
-    if (role && role !== "presentation" && role !== "none") return role;
+    if (role) return role;
     if (labels(el)) return `label of a ${el.control.type ?? "field"}`;
     return { a: "link", button: "button", select: "select", textarea: "textbox", summary: "summary" }[el.localName] ?? (el.isContentEditable ? "editor" : "clickable");
   };
@@ -73,7 +76,7 @@ async function (op, input) {
     if (el.required) all.push("required");
     for (const k of ["checked", "expanded", "selected", "pressed", "current", "invalid"]) {
       const v = el.getAttribute(`aria-${k}`);
-      if (v && (v !== "false" || k === "expanded" || k === "checked")) all.push(`${k}: ${short(v, 20)}`);
+      if (/^(true|false|mixed|page|step|location|date|time|grammar|spelling)$/.test(v ?? "") && (v !== "false" || k === "expanded" || k === "checked")) all.push(`${k}: ${v}`);
     }
     return all.map((s) => ` ${s}`).join(";");
   };
@@ -104,10 +107,18 @@ async function (op, input) {
     if (!all.length) fail(`Nothing on the page matches ${short(String(args.selector))}`);
     return all.find(visible) ?? all[0];
   };
+  const attr = (el, k) => (el ? Element.prototype.getAttribute.call(el, k) : null);
+  const seal = (el) => {
+    const on = labels(el) ? el.control : el;
+    const form = on.form ?? on.closest("form");
+    return JSON.stringify([ref(on), type(on), ...["type", "href", "target", "formaction", "formmethod", "onclick", "form", "for"].map((k) => attr(el, k)), ...["action", "method", "target", "onsubmit"].map((k) => attr(form, k))]);
+  };
   const usable = (el) => {
+    if (el.matches(FRAMES)) fail(`The ${told(el)} is a frame: what it shows is out of reach of a click on it`);
     if (!visible(el)) fail(`The ${told(el)} is hidden: something on the page must show it first`);
     if (off(el)) fail(`The ${told(el)} is disabled`);
     if (args.expect !== undefined && told(el) !== args.expect) fail(`The user agreed to the ${args.expect}, but it is now the ${told(el)}: nothing was done`);
+    if (typeof args.seal === "string" && seal(el) !== args.seal) fail(`The ${told(el)} changed after the user agreed: nothing was done`);
   };
   const mark = (el, ms = 5000) => {
     nova.mark?.remove();
@@ -124,16 +135,16 @@ async function (op, input) {
     return ["http:", "https:"].includes(to.protocol) && to.host === location.host && !(here && el.getAttribute("href").includes("#"));
   };
   const folds = (el) => {
-    if (el.querySelector(CONTROL) || el.closest("a[href]") || el.hasAttribute("aria-pressed") || el.hasAttribute("aria-checked")) return false;
+    if (el.querySelector(CONTROL) || el.closest("a[href],label") || el.hasAttribute("aria-pressed") || el.hasAttribute("aria-checked")) return false;
     if (el.localName === "summary") return el.parentElement?.localName === "details";
-    return el.matches("button,[role=button]") && el.hasAttribute("aria-expanded") && !(el.form && el.type !== "button");
+    return el.matches("button,[role=button]") && ["true", "false"].includes(el.getAttribute("aria-expanded")) && (el.localName === "button" && el.type === "button" ? true : !el.form && !el.closest("form"));
   };
   const look = (el) => {
     usable(el);
     el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
     mark(el, 180000);
     const click = args.act === "click";
-    return { label: told(el), go: click && plain(el) ? el.href : null, fold: click && folds(el) };
+    return { label: told(el), ref: ref(el), seal: seal(el), go: click && plain(el) ? el.href : null, fold: click && folds(el) };
   };
 
   const read = (root) => {
@@ -236,6 +247,20 @@ async function (op, input) {
     return lines.join("\n");
   };
 
+  const over = (root, x, y) => {
+    let hit = root.elementFromPoint(x, y);
+    for (let inner = hit?.shadowRoot; inner; ) {
+      const next = inner.elementFromPoint(x, y);
+      if (!next || !inner.contains(next)) break;
+      [hit, inner] = [next, next.shadowRoot];
+    }
+    return hit;
+  };
+  const lift = (f, x, y) => {
+    const [at, s] = [f.getBoundingClientRect(), styled(f)];
+    const side = (from, edge, pad, v, size, whole) => from + (edge + (parseFloat(pad) || 0) + v) * (whole ? size / whole : 1);
+    return [side(at.left, f.clientLeft, s.paddingLeft, x, at.width, f.offsetWidth), side(at.top, f.clientTop, s.paddingTop, y, at.height, f.offsetHeight)];
+  };
   const aim = (el) => {
     if (el.localName === "select" || el.localName === "option") fail(`Choose an option of the ${told(el.closest("select") ?? el)} with preview_fill`);
     if (type(el) === "file") fail(`Only the user can pick a file for the ${told(el)}`);
@@ -250,19 +275,29 @@ async function (op, input) {
     const hit = el.getRootNode().elementFromPoint(x, y);
     if (!hit) fail(`The ${told(el)} is outside the page's visible area and cannot be scrolled to`);
     if (!el.contains(hit) && (args.site || !hit.contains(el)) && hit.closest("label")?.control !== el) fail(`The ${told(el)} is covered by ${short(`<${hit.localName}${hit.id ? ` id=${hit.id}` : ""}> ${words(hit)}`)}`);
+    if (over(el.getRootNode(), x, y)?.matches(FRAMES)) fail(`The middle of the ${told(el)} is a frame, out of reach of a click on it`);
+    const views = [[view, x, y]];
+    for (let f = view.frameElement; f; f = views.at(-1)[0].frameElement) {
+      [x, y] = lift(f, x, y);
+      if (f.getRootNode().elementFromPoint(x, y) !== f) fail(`The ${told(el)} is in a frame that is covered or out of view there`);
+      views.push([f.ownerDocument.defaultView, x, y]);
+    }
     mark(el);
+    nova.stop?.abort();
+    nova.stop = new AbortController();
     [nova.hit, nova.missed] = [false, false];
-    const land = (e) => {
-      nova.hit = true;
-      if (!args.site || [el, ...(el.labels ?? [])].some((t) => e.composedPath().includes(t))) return;
-      nova.missed = true;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-    };
-    for (const k of ["pointerdown", "mousedown", "mouseup", "click"]) view.addEventListener(k, land, { capture: true, once: true });
-    for (let f = view.frameElement; f; f = f.ownerDocument.defaultView.frameElement) {
-      const at = f.getBoundingClientRect();
-      (x += at.left + f.clientLeft), (y += at.top + f.clientTop);
+    for (const [v, vx, vy] of views) {
+      const land = (e) => {
+        const moves = e.type.endsWith("move");
+        if (moves && (Math.abs(e.clientX - vx) > 2 || Math.abs(e.clientY - vy) > 2)) return;
+        nova.hit = true;
+        if (v === view && ((!args.site && views.length === 1) || [el, ...(el.labels ?? [])].some((t) => e.composedPath().includes(t)))) return;
+        nova.missed = true;
+        if (moves) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      };
+      for (const k of ["pointermove", "mousemove", "pointerdown", "mousedown", "mouseup", "click"]) v.addEventListener(k, land, { capture: true, signal: nova.stop.signal });
     }
     return { x, y, said: `Clicked the ${told(el)}` };
   };
@@ -370,7 +405,15 @@ async function (op, input) {
     if (op === "aim") return aim(find());
     if (op === "fill") return await fill(find());
     if (op === "insert") return await insert();
+    if (op === "heard") {
+      for (let i = 0; i < 15 && !nova.hit; i++) await new Promise((done) => setTimeout(done, 10));
+      const heard = { hit: nova.hit, missed: nova.missed };
+      if (!heard.hit || heard.missed) nova.stop?.abort();
+      nova.hit = false;
+      return heard;
+    }
     await new Promise((done) => setTimeout(done, 150));
+    nova.stop?.abort();
     return { hit: nova.hit, missed: nova.missed };
   } catch (e) {
     return { why: e?.why ?? String(e) };

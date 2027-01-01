@@ -266,7 +266,10 @@ impl State {
             Some(Action::Lead(folder, prompt)) => self.lead(&folder, &prompt),
             Some(Action::Promote(id)) => self.promote(&id),
             Some(Action::Pause(folder)) => self.pause(&folder),
-            Some(Action::Resolve(id, on)) => self.resolve(&id, on),
+            Some(Action::Resolve(id, on)) => {
+                self.resolve(&id, on);
+                self.deliver();
+            }
             Some(Action::ProjectParent) => {
                 if let Some(dir) = stall::aside(|| rfd::FileDialog::new().set_parent(&*self.window).pick_folder()) {
                     (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("New projects are made in {}", privacy::place(&dir))));

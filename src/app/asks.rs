@@ -21,6 +21,9 @@ impl State {
             self.noticed(id, "denied", &format!("The user denied {}: {}{why}", permission.tool, what.chars().take(300).collect::<String>()));
         }
         let root = root_of(&self.store, id);
+        if response["behavior"] == "allow" {
+            self.shell.joint.approve(id, &permission.tool, response.get("updatedInput").unwrap_or(&permission.input));
+        }
         let folder = self.store.get(id).map(|a| a.folder.clone()).unwrap_or_default();
         if rules::keep(&mut self.shell.rules, &response, &folder) {
             rules::save(&self.shell.rules);

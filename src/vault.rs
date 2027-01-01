@@ -159,6 +159,7 @@ pub struct Hub {
     pub sky: Found,
     pub touched: Vec<(PathBuf, String)>,
     pub look: Option<Look>,
+    wanted: String,
 }
 
 pub type Shared = Arc<Mutex<Hub>>;
@@ -214,7 +215,7 @@ fn device(name: &str) -> bool {
 
 fn clean(asked: &str) -> Result<Vec<&str>, String> {
     let asked = asked.trim();
-    if asked.is_empty() || asked.starts_with(['/', '\\']) || asked.contains(|c: char| c == ':' || c.is_control()) {
+    if asked.is_empty() || asked.starts_with(['/', '\\']) || asked.contains(|c: char| (cfg!(windows) && c == ':') || c.is_control()) {
         return Err("Give a path inside the notes folder, like projects/nova.md".into());
     }
     let mut parts = Vec::new();
@@ -359,7 +360,9 @@ fn sections(text: &str) -> Vec<Section> {
         if fence.is_some() || ticks.is_some() || !(1..=6).contains(&level) || !said[level..].starts_with([' ', '\t']) {
             continue;
         }
-        let name = said[level..].trim().trim_end_matches('#').trim_end().to_string();
+        let named = said[level..].trim();
+        let open = named.trim_end_matches('#');
+        let name = if open.is_empty() || open.ends_with([' ', '\t']) { open.trim_end() } else { named }.to_string();
         above.retain(|a| a.0 < level);
         above.push((level, name.clone()));
         let trail = above.iter().map(|a| a.1.as_str()).collect::<Vec<_>>().join(" > ");
@@ -493,7 +496,15 @@ impl Book {
             if never.contains(&dir) {
                 continue;
             }
-            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let all = match std::fs::read_dir(&dir) {
+                Ok(all) => all,
+                Err(e) if rel.is_empty() => return Err(format!("Nova could not read the notes folder {}: {e}", crate::privacy::place(&place.root))),
+                Err(_) => {
+                    self.left += 1;
+                    continue;
+                }
+            };
+            for e in all.flatten() {
                 let Ok(name) = e.file_name().into_string() else { continue };
                 let Some(kind) = e.file_type().ok().filter(|t| !t.is_symlink() && !name.starts_with('.')) else { continue };
                 let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
@@ -501,15 +512,19 @@ impl Book {
                     dirs.push((e.path(), path));
                     continue;
                 }
-                if !kind.is_file() || !markdown(&path) || clean(&path).is_err() {
+                if !kind.is_file() || !markdown(&path) {
                     continue;
                 }
-                let Ok(m) = e.metadata() else { continue };
-                bytes += m.len();
-                if m.len() > NOTE_BYTES || bytes > ALL_BYTES || kept.len() + fresh.len() >= MOST_NOTES {
+                if clean(&path).is_err() {
                     self.left += 1;
                     continue;
                 }
+                let Ok(m) = e.metadata() else { continue };
+                if m.len() > NOTE_BYTES || bytes + m.len() > ALL_BYTES || kept.len() + fresh.len() >= MOST_NOTES {
+                    self.left += 1;
+                    continue;
+                }
+                bytes += m.len();
                 match self.notes.remove(&path).filter(|n| n.len == m.len() && n.at.is_some() && n.at == m.modified().ok()) {
                     Some(n) => _ = kept.insert(path, n),
                     None => fresh.push((path, e.path(), m.len(), m.modified().ok())),
@@ -799,11 +814,15 @@ fn look(place: Option<&Place>, p: &Proposal) -> Look {
 }
 
 pub fn show(hub: &Shared, place: Option<Place>, mut p: Proposal) {
+    lock(hub).wanted.clone_from(&p.id);
     let hub = hub.clone();
     std::thread::spawn(move || {
         loop {
             let seen = look(place.as_ref(), &p);
             let mut h = lock(&hub);
+            if h.wanted != p.id {
+                return;
+            }
             match h.waiting.iter().find(|now| now.id == p.id && **now != p).cloned() {
                 Some(now) => p = now,
                 None => return h.look = Some(seen),
@@ -820,7 +839,7 @@ pub fn accept(hub: &Shared, place: &Place, id: &str, seen: &str, bin: impl Fn(&P
     }
     let said = if p.kind == Kind::Outdated {
         if !bin(&plain(&resolve(place, &p.path)?)) {
-            return Err(format!("Could not move {} to the recycle bin", p.path));
+            return Err(format!("{} could not be moved to a recycle bin, so it is still there. A shared or removable drive has none: delete the note yourself", p.path));
         }
         format!("Moved {} to the recycle bin", p.path)
     } else {
@@ -927,11 +946,14 @@ mod tests {
         }
         let full = base.join("outside.md").display().to_string();
         let bad = [
-            "", "..", "../outside.md", "work/../../outside.md", "..\\outside.md", "/etc/x.md", "\\\\server\\share\\x.md", "\\\\?\\C:\\x.md", "C:\\x.md", "C:x.md", "a.md:hidden.md", "a.md::$DATA", "file:///x.md", "CON.md", "nul.md", "work/COM1.md", "lpt9.notes.md",
-            "aux .md", "com¹.md", "conout$.md", "a.md.", "a.md ./b.md", ".git/x.md", ".trash/x.md", ".obsidian/d.md", "private/c.md", "private/new.md", "e.txt", "work", ".md", "a\0.md", "a\n.md", full.as_str(),
+            "", "..", "../outside.md", "work/../../outside.md", "..\\outside.md", "/etc/x.md", "\\\\server\\share\\x.md", "\\\\?\\C:\\x.md", "CON.md", "nul.md", "work/COM1.md", "lpt9.notes.md",
+            "aux .md", "com¹.md", "conout$.md", "a.md.", "a.md ./b.md", ".git/x.md", ".trash/x.md", ".obsidian/d.md", "private/c.md", "private/new.md", "e.txt", "work", ".md", "a\0.md", "a\n.md", "a.md::$DATA", full.as_str(),
         ];
         for asked in bad {
             assert!(resolve(&place, asked).is_err(), "{asked:?} is refused");
+        }
+        for asked in ["C:\\x.md", "C:x.md", "a.md:hidden.md", "file:///x.md"] {
+            assert!(resolve(&place, asked).map_or(cfg!(windows), |p| !cfg!(windows) && p.starts_with(&root)), "{asked:?} is refused on Windows and a plain name elsewhere");
         }
         if link(&base, &place.root.join("way")) {
             assert!(resolve(&place, "way/outside.md").is_err() && resolve(&place, "way/new.md").is_err(), "a linked folder does not lead out");
@@ -945,6 +967,41 @@ mod tests {
         let hub = open(None);
         let (hits, _) = search(&hub, &place, &Mask::default(), "").unwrap();
         assert_eq!(hits.iter().map(|h| h.path.as_str()).collect::<Vec<_>>(), ["a.md", "work/b.md"], "the search sees only what may be read");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_counted_and_a_large_export_hides_nothing_else() {
+        let (base, place) = folder("left");
+        for (path, text) in [("a.md", "x"), ("b.md", "## C#\nsharp\n## C ##\nplain\n")] {
+            put(&place, path, text);
+        }
+        std::fs::File::create(place.root.join("0 export.md")).unwrap().set_len(ALL_BYTES + 1).unwrap();
+        #[cfg(unix)]
+        put(&place, "12:30 call.md", "x");
+        let hub = open(None);
+        let (hits, left) = search(&hub, &place, &Mask::default(), "").unwrap();
+        let names: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
+        assert!(names.contains(&"a.md") && names.contains(&"b.md") && names.contains(&"12:30 call.md") == cfg!(unix) && left >= 1, "{names:?} {left}");
+        let text = got(&place, "b.md");
+        assert_eq!((&text[heading(&text, "C#").unwrap()], &text[heading(&text, "## C").unwrap()]), ("## C#\nsharp\n", "## C ##\nplain\n"));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_late_answer_for_another_proposal_is_dropped() {
+        let (base, place) = folder("late");
+        put(&place, "a.md", "x");
+        let hub = open(None);
+        let of = |id: &str| Proposal { id: id.into(), path: "a.md".into(), kind: Kind::Outdated, root: place.root.clone(), heading: String::new(), find: String::new(), text: String::new(), why: String::new(), chat: String::new(), by: String::new(), at: 0, base: String::new() };
+        lock(&hub).waiting = vec![of("a"), of("b")];
+        for _ in 0..20 {
+            show(&hub, Some(place.clone()), of("a"));
+            show(&hub, Some(place.clone()), of("b"));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(lock(&hub).look.as_ref().map(|l| l.id.clone()).as_deref(), Some("b"));
         std::fs::remove_dir_all(base).unwrap();
     }
 

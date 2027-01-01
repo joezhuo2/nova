@@ -121,7 +121,7 @@ pub fn stopped(key: &str, until: u64) -> String {
     format!("{} {}", login_label(key), if until == u64::MAX { "reached the spend cap" } else { "reached its usage limit" })
 }
 
-fn handed(text: &str) -> Option<(String, &str)> {
+pub(super) fn handed(text: &str) -> Option<(String, &str)> {
     let (before, rest) = text.split_once(EARLIER)?;
     let (earlier, new) = match rest.split_once(MESSAGES) {
         Some((_, body)) => body.rsplit_once(NEW)?,

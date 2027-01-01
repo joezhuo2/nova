@@ -25,6 +25,10 @@ fn quiet(cmd: &mut Command) -> bool {
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
+pub fn has_bin(_: &Path) -> bool {
+    true
+}
+
 pub fn recycle(path: &Path) -> bool {
     if cfg!(target_os = "macos") {
         let Ok(full) = std::path::absolute(path) else { return false };

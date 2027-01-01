@@ -457,6 +457,7 @@ struct State {
     reports: Vec<calls::Report>,
     team: (Sender<team::News>, Receiver<team::News>),
     ours: bool,
+    quoted: bool,
     owed: HashSet<String>,
     starts: HashMap<String, Start>,
     calling: VecDeque<calls::Call>,
@@ -683,6 +684,7 @@ impl ApplicationHandler<UserEvent> for App {
             reports: Vec::new(),
             team: channel(),
             ours: false,
+            quoted: false,
             owed: HashSet::new(),
             starts: HashMap::new(),
             calling: VecDeque::new(),
@@ -726,6 +728,9 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             s.store.called = s.shell.config.projects.iter().filter(|p| !p.coordinator.is_empty()).flat_map(|p| p.threads.iter().map(|t| (t.id.clone(), p.coordinator.clone()))).collect();
+            for (id, by) in &s.shell.team.called {
+                s.store.called.entry(id.clone()).or_insert_with(|| by.clone());
+            }
             for l in &s.shell.team.loops {
                 for id in [&l.builder, &l.checker] {
                     s.store.called.entry(id.clone()).or_insert_with(|| l.caller.clone());
