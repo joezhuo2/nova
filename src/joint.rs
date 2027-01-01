@@ -25,6 +25,8 @@ const KEPT: usize = 2_000;
 const PLAN_SECS: u64 = 60 * 60;
 const LOOK_EVERY: Duration = Duration::from_secs(3);
 const ENOUGH: f64 = 0.2;
+const MOST_ALSO: usize = 200;
+const BUILT: [&str; 14] = ["target", "node_modules", "dist", "build", "out", "coverage", "__pycache__", ".venv", "venv", ".next", ".turbo", ".cache", ".gradle", ".pytest_cache"];
 
 pub fn tools(lead: bool) -> Vec<Value> {
     let text = |what: &str| json!({"type": "string", "description": what});
@@ -56,7 +58,7 @@ pub fn tools(lead: bool) -> Vec<Value> {
         }));
         all.push(json!({
             "name": CLEAN,
-            "description": "Remove the worktrees, branches and ignored build and test folders of your resolved threads whose work is merged into the main branch. Without confirm it only lists what would go and what stays, with the reason.",
+            "description": "Remove the worktrees with every file git ignores in them, such as builds, test folders and .env files, and the branches of your resolved threads whose work is merged into the main branch. Without confirm it only lists what would go and what stays, with the reason.",
             "inputSchema": {"type": "object", "properties": {"confirm": texts("Exactly the ids the dry run listed as ready")}}
         }));
         all.push(json!({
@@ -146,15 +148,18 @@ impl Told {
         }
     }
 
-    fn first(&mut self, key: String) -> bool {
-        if self.seen.contains(&key) {
-            return false;
+    fn has(&self, chat: &str, key: &str) -> bool {
+        self.seen.iter().any(|s| s == key || s.strip_suffix(chat).and_then(|s| s.strip_suffix('>')) == Some(key))
+    }
+
+    fn mark(&mut self, chat: &str, keys: &[String]) {
+        if keys.is_empty() {
+            return;
         }
-        self.seen.push(key);
+        self.seen.extend(keys.iter().map(|k| format!("{k}>{chat}")));
         let over = self.seen.len().saturating_sub(KEPT);
         self.seen.drain(..over);
         self.save();
-        true
     }
 }
 
@@ -167,6 +172,7 @@ pub struct Shared {
     waiting: Mutex<(HashSet<String>, bool)>,
     places: AtomicUsize,
     news: Mutex<Vec<(String, String)>>,
+    turns: Mutex<HashSet<String>>,
     found: Mutex<Vec<Hits>>,
 }
 
@@ -198,6 +204,7 @@ impl Shared {
 
     fn free(&self, chats: &[String]) -> Result<bool, String> {
         lock(&self.waiting).0.retain(|c| !chats.contains(c));
+        lock(&self.turns).retain(|c| !chats.contains(c));
         self.with(|q, places, now| q.free(chats, places, now)).map(|r| r.0)
     }
 
@@ -212,17 +219,20 @@ impl Shared {
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(2));
-                let seen = me.with(|q, places, now| q.with(places, now, |_| ()));
                 let mut w = lock(&me.waiting);
+                let seen = me.with(|q, places, now| q.with(places, now, |_| ()));
                 if let Ok((_, list)) = seen {
                     let had = w.0.len();
                     w.0.retain(|c| match queue::ahead(&list, c) {
                         Some(0) => {
-                            let p = list.iter().find(|p| p.chat == *c);
-                            lock(&me.news).push((c.clone(), format!("It is your turn for: {}. The place frees itself in {} minutes; free it with heavy when the command ends.", p.map_or("your command", |p| &p.what), p.map_or(0, |p| p.limit / 60))));
+                            lock(&me.turns).insert(c.clone());
                             false
                         }
-                        ahead => ahead.is_some(),
+                        Some(_) => true,
+                        None => {
+                            lock(&me.turns).insert(c.clone());
+                            false
+                        }
                     });
                     if w.0.len() < had {
                         wake();
@@ -236,9 +246,29 @@ impl Shared {
         });
     }
 
+    fn turn(&self, chat: &str) {
+        let said = match self.with(|q, places, now| q.renew(chat, places, now)) {
+            Ok((Some(p), _)) => format!("It is your turn for: {}. The place frees itself in {} minutes; free it with heavy when the command ends.", p.what, p.limit / 60),
+            _ => "Your place in the heavy queue ran out before you could be told. Take a new one if you still need it.".into(),
+        };
+        lock(&self.news).push((chat.into(), said));
+    }
+
+    fn rename(&self, from: &str, to: &str) {
+        let mut waiting = lock(&self.waiting);
+        _ = self.with(|q, places, now| q.rename(from, to, places, now));
+        if waiting.0.remove(from) {
+            waiting.0.insert(to.into());
+        }
+        let mut turns = lock(&self.turns);
+        if turns.remove(from) {
+            turns.insert(to.into());
+        }
+    }
+
     fn hold(&self, chat: &str, title: &str, what: &str) -> Option<String> {
         let key = format!("{chat}#join");
-        let had = self.with(|q, places, now| q.with(places, now, |l| l.iter().any(|p| p.chat == chat))).is_ok_and(|r| r.0);
+        let had = self.with(|q, places, now| q.with(places, now, |l| l.iter().any(|p| p.chat == chat && p.began > 0))).is_ok_and(|r| r.0);
         if had || self.with(|q, places, now| q.take(&key, title, what, queue::MOST_MINUTES, places, now).map(|l| ((), l))).is_err() {
             return None;
         }
@@ -262,9 +292,16 @@ pub struct Joint {
     pub shared: Arc<Shared>,
     told: Option<Told>,
     plans: Vec<Plan>,
-    notes: Vec<(String, String)>,
+    notes: Vec<Note>,
+    approved: HashSet<(String, String)>,
     asked: HashSet<String>,
     steps: HashMap<String, (u32, bool, usize)>,
+}
+
+struct Note {
+    chat: String,
+    text: String,
+    keys: Vec<String>,
 }
 
 pub struct Gate {
@@ -319,7 +356,10 @@ impl Crew {
 pub fn told(items: &[Item]) -> String {
     let (keep, go): (Vec<&Item>, Vec<&Item>) = items.iter().partition(|i| i.keep.is_some());
     let row = |i: &&Item| {
-        let also = if i.also.is_empty() { String::new() } else { format!(", with its ignored {}", i.also.iter().take(20).map(|f| clean(f, 80)).collect::<Vec<_>>().join(", ")) };
+        let (made, own): (Vec<&String>, Vec<&String>) = i.also.iter().partition(|f| BUILT.iter().any(|b| f.rsplit('/').next() == Some(b)));
+        let shown: Vec<String> = own.into_iter().chain(made).take(MOST_ALSO).map(|f| clean(f, 200)).collect();
+        let more = i.also.len() - shown.len();
+        let also = if shown.is_empty() { String::new() } else { format!(", with its ignored {}{}", shown.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() }) };
         format!("- {} ({}): worktree{}{also}", i.key(), clean(&i.ask.title, 60), i.branch.as_ref().map_or(String::new(), |b| format!(" and branch {b}")))
     };
     let kept = |i: &&Item| format!("- {} ({}): {}", tree::name(&i.ask.path), clean(&i.ask.title, 60), i.keep.as_deref().unwrap_or_default());
@@ -352,8 +392,18 @@ impl Joint {
         self.told.get_or_insert_with(|| Told::load(dir().map(|d| d.join("told.json"))))
     }
 
-    fn note(&mut self, chat: &str, text: String) {
-        self.notes.push((chat.into(), text));
+    fn note(&mut self, chat: &str, text: String, keys: Vec<String>) {
+        self.notes.push(Note { chat: chat.into(), text, keys });
+    }
+
+    fn untold(&mut self, chat: &str, key: &str) -> bool {
+        !self.notes.iter().any(|n| n.chat == chat && n.keys.iter().any(|k| k == key)) && !self.told().has(chat, key)
+    }
+
+    pub fn approve(&mut self, chat: &str, tool: &str, input: &Value) {
+        if let Some(test) = input["test"].as_str().filter(|_| tool.strip_prefix("mcp__").and_then(|t| t.strip_prefix(crate::calls::NAME)).and_then(|t| t.strip_prefix("__")) == Some(JOIN)) {
+            self.approved.insert((chat.into(), test.trim().into()));
+        }
     }
 
     pub fn remember(&mut self, id: &str, folder: &Path) {
@@ -366,7 +416,12 @@ impl Joint {
 
     pub fn follow(&mut self, from: &str, to: &str) {
         self.plans.iter_mut().filter(|p| p.chat == from).for_each(|p| p.chat = to.into());
-        self.notes.iter_mut().filter(|n| n.0 == from).for_each(|n| n.0 = to.into());
+        self.notes.iter_mut().filter(|n| n.chat == from).for_each(|n| n.chat = to.into());
+        if self.asked.remove(from) {
+            self.asked.insert(to.into());
+            let (shared, from, to) = (self.shared.clone(), from.to_string(), to.to_string());
+            std::thread::spawn(move || shared.rename(&from, &to));
+        }
         let told = self.told();
         if let Some(path) = told.trees.remove(from) {
             told.trees.insert(to.into(), path);
@@ -386,6 +441,10 @@ impl Joint {
             if !p.threads.is_empty() {
                 out.threads.push((tree::joined_at(&root, &p.name), format!("Combined branch of {}", if lead.is_some() { p.name.clone() } else { crate::privacy::project(&p.name).into_owned() }), p.threads.iter().all(|t| t.resolved)));
             }
+            let before = tree::joined_before(&root, &p.name);
+            if !p.threads.is_empty() && !c.projects.iter().any(|o| tree::joined_at(&root, &o.name) == before || (o.name != p.name && tree::joined_before(&root, &o.name) == before)) {
+                out.threads.push((before, format!("Older combined branch of {}", if lead.is_some() { p.name.clone() } else { crate::privacy::project(&p.name).into_owned() }), p.threads.iter().all(|t| t.resolved)));
+            }
             if !out.roots.contains(&root) {
                 out.roots.push(root);
             }
@@ -404,6 +463,8 @@ fn listed(args: &Value, key: &str) -> Vec<String> {
     args[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect()
 }
 
+type Joining = (PathBuf, PathBuf, String, Vec<tree::Part>, Vec<(String, String)>);
+
 impl crate::State {
     fn waker(&self) -> impl Fn() + Send + 'static {
         let proxy = self.proxy.clone();
@@ -417,6 +478,12 @@ impl crate::State {
             crate::rules::Screen::Deny(rule, _) => Some(format!("Denied by the Nova rule {rule}.")),
             _ => None,
         });
+        let agreed = ran.as_ref().is_some_and(|t| self.shell.joint.approved.remove(&(c.caller.clone(), t.clone())));
+        let asks = ran.as_ref().filter(|_| !agreed).and_then(|t| {
+            let (verdict, rule) = crate::rules::decide(&self.shell.rules, &crate::rules::request("Bash", &json!({"command": t}), None, &folder)?, &folder)?;
+            (verdict == crate::rules::Verdict::Ask).then(|| format!("The Nova rule {} asks the user before this test runs, and nobody was asked: join without a test and run it in the combined worktree yourself.", rule.pattern))
+        });
+        let screened = screened.or(asks);
         let lead = self.shell.config.projects.iter().position(|p| p.coordinator == c.caller);
         let refused = self.denied(&c).or(screened).or_else(|| match (open(&c.tool), lead) {
             _ if self.demo => Some("The demo runs no commands and changes no files".into()),
@@ -430,13 +497,16 @@ impl crate::State {
         let said = match c.tool.as_str() {
             HEAVY => return self.heavy(c),
             JOIN => match self.parts(&c, lead.unwrap_or_default()) {
-                Ok((root, from, project, parts)) => {
+                Ok((root, from, project, parts, left)) => {
                     let (shared, wake, title) = (self.shell.joint.shared.clone(), self.waker(), format!("Combined branch of {project}"));
                     std::thread::spawn(move || {
                         let mut held = None;
                         let done = tree::join(&root, &from, &project, &parts, ran.as_deref(), || held = shared.hold(&c.caller, &title, ran.as_deref().unwrap_or_default()));
                         held.into_iter().for_each(|h| _ = shared.free(&[h]));
-                        let told = done.map(|d| d.told());
+                        let told = done.map(|mut d| {
+                            d.left.extend(left);
+                            d.told()
+                        });
                         let late = told.clone().unwrap_or_else(|e| format!("Joining the threads failed: {e}"));
                         if c.reply.send(told).is_err() {
                             lock(&shared.news).push((c.caller, late));
@@ -490,7 +560,10 @@ impl crate::State {
             let row = |p: &Place| format!("- {} ({}): {}", clean(&p.title, 60), p.what, if p.began > 0 { "running" } else { "waiting" });
             let said = match act.as_str() {
                 "take" => shared.with(|q, places, now| q.take(&c.caller, &title, &what, minutes, places, now).map(|l| ((), l))).map(|(_, list)| match queue::ahead(&list, &c.caller) {
-                    Some(0) => format!("Go: you hold a place for {} minutes at most. Free it as soon as the command ends.", list.iter().find(|p| p.chat == c.caller).map_or(0, |p| p.limit / 60)),
+                    Some(0) => {
+                        lock(&shared.turns).remove(&c.caller);
+                        format!("Go: you hold a place for {} minutes at most. Free it as soon as the command ends.", list.iter().find(|p| p.chat == c.caller).map_or(0, |p| p.minutes_left(crate::util::now())))
+                    }
                     at => {
                         shared.watch(&c.caller, wake);
                         format!("Wait: you are number {} in line. Do other work or end your turn: Nova messages you when it is your turn, so do not poll.", at.unwrap_or(1))
@@ -503,12 +576,12 @@ impl crate::State {
         });
     }
 
-    fn parts(&self, c: &crate::calls::Call, lead: usize) -> Result<(PathBuf, PathBuf, String, Vec<tree::Part>), String> {
+    fn parts(&self, c: &crate::calls::Call, lead: usize) -> Result<Joining, String> {
         let p = &self.shell.config.projects[lead];
         let from = overlap::top(&p.folder).filter(|_| crate::remote::split(&p.folder).is_none()).ok_or("The project's folder is not a git repository on this PC")?;
         let root = crate::config::home_of(&from);
         let named = listed(&c.args, "chats");
-        let mut parts: Vec<tree::Part> = Vec::new();
+        let (mut parts, mut left): (Vec<tree::Part>, Vec<(String, String)>) = Default::default();
         if let Some(id) = named.iter().find(|id| !p.threads.iter().any(|t| t.id == **id)) {
             return Err(format!("{id} is not a thread of your project"));
         }
@@ -524,9 +597,11 @@ impl crate::State {
             }
             if let Some(folder) = worktree_chat(a).filter(|f| !a.busy() && *f != root && !parts.iter().any(|p| p.folder == *f)) {
                 parts.push(tree::Part { title: t.title.clone(), folder });
+            } else if !named.is_empty() {
+                left.push((clean(&t.title, 60), "it has no worktree of its own".into()));
             }
         }
-        if parts.is_empty() { Err("None of your threads has finished work in a worktree of its own".into()) } else { Ok((root, from, p.name.clone(), parts)) }
+        if parts.is_empty() { Err("None of your threads has finished work in a worktree of its own".into()) } else { Ok((root, from, p.name.clone(), parts, left)) }
     }
 
     fn mates(&self, a: &Agent, root: &Path) -> Vec<(String, PathBuf)> {
@@ -546,9 +621,10 @@ impl crate::State {
     }
 
     fn warn_editor(&mut self, chat: &str, other: &str, file: &str) {
-        if self.led(chat) && self.shell.joint.told().first(format!("edit:{chat}:{other}:{file}")) {
+        let key = format!("edit:{chat}:{other}:{file}");
+        if self.led(chat) && self.store.get(chat).is_some_and(Agent::busy) && self.shell.joint.untold(chat, &key) {
             let text = format!("\"{}\" is about to edit {file}, which you edit too. Nothing is locked: keep your change to that file small, or agree through the coordinator.", self.named(other));
-            self.shell.joint.note(chat, text);
+            self.shell.joint.note(chat, text, vec![key]);
         }
     }
 
@@ -612,7 +688,7 @@ impl crate::State {
     pub fn joint_tend(&mut self) {
         let shared = self.shell.joint.shared.clone();
         shared.places.store(self.shell.config.heavy_places.max(1) as usize, Ordering::Relaxed);
-        let gone: Vec<String> = self.shell.joint.asked.iter().filter(|id| !self.drivers.iter().any(|d| d.id == **id)).cloned().collect();
+        let gone: Vec<String> = self.shell.joint.asked.iter().filter(|id| !self.drivers.iter().any(|d| d.id == **id) && !self.restarts.contains(id)).cloned().collect();
         if !gone.is_empty() {
             self.shell.joint.asked.retain(|id| !gone.contains(id));
             let shared = shared.clone();
@@ -645,7 +721,17 @@ impl crate::State {
             let hits: Vec<(String, String)> = self.shell.joint.plans.iter().filter(|p| p.chat != id && p.root == root && now < p.at + PLAN_SECS && files.contains(&p.file)).map(|p| (p.chat.clone(), p.file.clone())).collect();
             hits.iter().for_each(|(by, f)| self.warn_editor(&id, by, f));
         }
-        self.shell.joint.notes.append(&mut lock(&shared.news));
+        let news = std::mem::take(&mut *lock(&shared.news));
+        self.shell.joint.notes.extend(news.into_iter().map(|(chat, text)| Note { chat, text, keys: Vec::new() }));
+        let ready: Vec<String> = lock(&shared.turns).iter().filter(|c| self.free(c)).cloned().collect();
+        for chat in ready {
+            lock(&shared.turns).remove(&chat);
+            let (shared, wake) = (shared.clone(), self.waker());
+            std::thread::spawn(move || {
+                shared.turn(&chat);
+                wake();
+            });
+        }
         let found = std::mem::take(&mut *lock(&shared.found));
         for (a, b, hits) in found {
             self.warn_overlap(&a, &b, hits);
@@ -654,42 +740,47 @@ impl crate::State {
 
     fn warn_overlap(&mut self, a: &str, b: &str, hits: Vec<(String, String)>) {
         let pair = if a < b { format!("{a}:{b}") } else { format!("{b}:{a}") };
-        let new: Vec<String> = hits.into_iter().filter(|(f, name)| self.shell.joint.told().first(format!("same:{pair}:{f}:{name}"))).map(|(f, name)| format!("- {f}: {}", if name.is_empty() { "the same lines" } else { &name })).collect();
-        if new.is_empty() {
-            return;
-        }
-        let (one, two, list) = (self.named(a), self.named(b), new.join("\n"));
+        let (one, two) = (self.named(a), self.named(b));
+        let new = |joint: &mut Joint, chat: &str| {
+            let fresh: Vec<(String, String)> = hits.iter().map(|(f, name)| (format!("same:{pair}:{f}:{name}"), format!("- {f}: {}", if name.is_empty() { "the same lines" } else { name }))).filter(|(key, _)| joint.untold(chat, key)).collect();
+            let (keys, rows): (Vec<String>, Vec<String>) = fresh.into_iter().unzip();
+            (!keys.is_empty()).then(|| (keys, rows.join("\n")))
+        };
         for (chat, other) in [(a, &two), (b, &one)] {
-            if self.led(chat) {
-                self.shell.joint.note(chat, format!("\"{other}\" changed the same code in another worktree, so joining both may conflict:\n{list}\nIf your work is done, one line is enough as an answer."));
+            if let Some((keys, list)) = self.led(chat).then(|| new(&mut self.shell.joint, chat)).flatten() {
+                self.shell.joint.note(chat, format!("\"{other}\" changed the same code in another worktree, so joining both may conflict:\n{list}\nIf your work is done, one line is enough as an answer."), keys);
             }
         }
         let leads: HashSet<String> = [a, b].iter().filter_map(|id| self.shell.config.project_of(id).map(|p| p.coordinator.clone())).filter(|l| !l.is_empty() && l != a && l != b).collect();
         for lead in leads {
-            self.shell.joint.note(&lead, format!("\"{one}\" and \"{two}\" changed the same code in two worktrees:\n{list}\nBoth were told."));
+            let Some((keys, list)) = new(&mut self.shell.joint, &lead) else { continue };
+            self.shell.joint.note(&lead, format!("\"{one}\" and \"{two}\" changed the same code in two worktrees:\n{list}\nBoth were told."), keys);
         }
     }
 
     pub fn joint_notes(&mut self) {
-        let mut due: Vec<(String, Vec<String>)> = Vec::new();
-        for (chat, text) in std::mem::take(&mut self.shell.joint.notes) {
-            if self.store.get(&chat).is_none() {
+        let mut due: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+        for n in std::mem::take(&mut self.shell.joint.notes) {
+            if self.store.get(&n.chat).is_none() {
                 continue;
             }
-            if !self.free(&chat) {
-                self.shell.joint.notes.push((chat, text));
-            } else if let Some(d) = due.iter_mut().find(|d| d.0 == chat) {
-                d.1.push(text);
+            if !self.free(&n.chat) {
+                self.shell.joint.notes.push(n);
+            } else if let Some(d) = due.iter_mut().find(|d| d.0 == n.chat) {
+                d.1.push(n.text);
+                d.2.extend(n.keys);
             } else {
-                due.push((chat, vec![text]));
+                due.push((n.chat, vec![n.text], n.keys));
             }
         }
-        for (chat, texts) in due {
-            _ = self.send_own(&chat, &format!("{}{}", crate::agents::relay::NOTE, texts.join("\n\n")), true);
+        for (chat, texts, keys) in due {
+            if self.send_own(&chat, &format!("{}{}", crate::agents::relay::NOTE, texts.join("\n\n")), true).is_some() {
+                self.shell.joint.told().mark(&chat, &keys);
+            }
         }
         let live = |id: &str| self.drivers.iter().any(|d| d.id == id);
         let config = &self.shell.config;
-        self.shell.joint.notes.retain(|n| live(&n.0) || config.project_of(&n.0).is_some_and(|p| p.coordinator == n.0));
+        self.shell.joint.notes.retain(|n| live(&n.chat) || config.project_of(&n.chat).is_some_and(|p| p.coordinator == n.chat));
     }
 
     pub fn gates(&mut self) -> Vec<Gate> {
@@ -718,9 +809,10 @@ impl crate::State {
         }).collect();
         for (lead, id, folder) in led {
             let Some((pr, branch)) = self.shell.repos.get(&folder).and_then(|r| Some((r.pr?, r.branch))) else { continue };
-            if crate::pr::passed(&pr, &branch) && self.shell.joint.told().first(format!("pass:{lead}:{}:{}", pr.number, pr.sha)) {
+            let key = format!("pass:{lead}:{}:{}", pr.number, pr.sha);
+            if crate::pr::passed(&pr, &branch) && self.shell.joint.untold(&lead, &key) {
                 let whose = if id == lead { String::new() } else { format!(" (\"{}\")", self.named(&id)) };
-                self.shell.joint.note(&lead, format!("All checks passed on pull request #{}{whose} at commit {}.", pr.number, tree::short(&pr.sha)));
+                self.shell.joint.note(&lead, format!("All checks passed on pull request #{}{whose} at commit {}.", pr.number, tree::short(&pr.sha)), vec![key]);
             }
         }
     }
@@ -730,7 +822,7 @@ impl crate::State {
         let ours = self.shell.config.project_of(id).map(|p| p.coordinator.clone());
         let near = || self.shell.config.projects.iter().find(|p| !p.coordinator.is_empty() && self.store.get(&p.coordinator).is_some_and(|a| a.home == home)).map(|p| p.coordinator.clone());
         if let Some(lead) = ours.filter(|l| !l.is_empty()).or_else(near) {
-            self.shell.joint.note(&lead, format!("Auto-merge of pull request #{n} at commit {} waits for your OK, because these are not finished: {}. Once you are sure, call {ALLOW} with this pull request and commit, or resolve them.", tree::short(sha), waits.iter().map(|w| clean(w, 60)).collect::<Vec<_>>().join(", ")));
+            self.shell.joint.note(&lead, format!("Auto-merge of pull request #{n} at commit {} waits for your OK, because these are not finished: {}. Once you are sure, call {ALLOW} with this pull request and commit, or resolve them.", tree::short(sha), waits.iter().map(|w| clean(w, 60)).collect::<Vec<_>>().join(", ")), Vec::new());
         }
     }
 
@@ -776,11 +868,58 @@ mod tests {
         let file = std::env::temp_dir().join(format!("nova-told-{}.json", crate::agents::driver::uuid()));
         let mut told = Told::load(Some(file.clone()));
         told.trees.insert("a".into(), "/w/x".into());
-        assert!(told.first("same:a:b:src/a.rs:fn x".into()) && !told.first("same:a:b:src/a.rs:fn x".into()));
+        let (x, y) = ("same:a:b:src/a.rs:fn x", "same:a:b:src/a.rs:fn y");
+        told.seen.push("old".into());
+        assert!(!told.has("a", x));
+        told.mark("a", &[x.into()]);
+        assert!(told.has("a", x) && !told.has("b", x) && told.has("b", "old"), "each chat is told for itself");
         crate::config::finish_saves();
         let mut again = Told::load(Some(file.clone()));
-        assert!(!again.first("same:a:b:src/a.rs:fn x".into()) && again.first("same:a:b:src/a.rs:fn y".into()) && again.trees.len() == 1);
+        assert!(again.has("a", x) && !again.has("a", y) && again.trees.len() == 1);
+        again.mark("a", &[]);
         _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn a_note_waits_unmarked_until_it_is_sent_and_is_not_queued_twice() {
+        let mut j = Joint { told: Some(Told::default()), ..Joint::default() };
+        assert!(j.untold("a", "k"));
+        j.note("a", "text".into(), vec!["k".into()]);
+        assert!(!j.untold("a", "k") && j.untold("b", "k"));
+        j.notes.clear();
+        assert!(j.untold("a", "k"), "a note that was never sent is made again");
+        j.approve("a", "mcp__nova__join_threads", &json!({"test": " cargo test "}));
+        j.approve("a", "Bash", &json!({"test": "x"}));
+        assert_eq!(j.approved, HashSet::from([("a".to_string(), "cargo test".to_string())]));
+    }
+
+    #[test]
+    fn a_turn_is_told_with_its_whole_time_and_a_lost_place_is_not_promised() {
+        let dir = std::env::temp_dir().join(format!("nova-turn-{}", crate::agents::driver::uuid()));
+        let shared = Shared { queue: Mutex::new(Some(Queue::open(&dir).unwrap())), places: AtomicUsize::new(1), ..Shared::default() };
+        let now = crate::util::now();
+        shared.with(|q, places, _| q.take("old", "A", "cargo test", 20, places, now - 19 * 60).map(|l| ((), l))).unwrap();
+        lock(&shared.turns).insert("old".into());
+        shared.rename("old", "new");
+        assert!(lock(&shared.turns).contains("new"));
+        shared.turn("new");
+        shared.turn("gone");
+        let news = std::mem::take(&mut *lock(&shared.news));
+        assert!(news[0].1.contains("your turn for: cargo test") && news[0].1.contains("20 minutes") && news[1].1.contains("ran out"), "{news:?}");
+        assert!(lock(&shared.list).0.iter().all(|p| p.minutes_left(now) >= 20));
+        drop(shared);
+        _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn every_ignored_file_that_would_go_is_named_or_counted() {
+        let ask = Ask { root: "/r".into(), path: "/r/w".into(), title: "T".into(), held: None };
+        let also = ["target", "web/node_modules"].into_iter().map(String::from).chain((0..250).map(|i| format!("f{i}"))).chain([".env".into()]).collect();
+        let item = Item { ask, branch: None, sha: "abcdef01".into(), also, keep: None };
+        let said = told(&[item.clone()]);
+        assert!(said.contains("f0, f1") && said.contains("f199 and 53 more") && !said.contains("target"), "{said}");
+        let said = told(&[Item { also: vec!["target".into(), ".env".into()], ..item }]);
+        assert!(said.contains(".env, target"), "{said}");
     }
 
     #[test]

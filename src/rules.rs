@@ -180,9 +180,18 @@ pub fn request(tool: &str, input: &Value, acp: Option<&Value>, folder: &Path) ->
         "Grep" | "Glob" => files(false, vec![s("path").or(folder.to_str())?]),
         "WebFetch" => one(s("url").and_then(host).map(Item::Fetch)),
         t if t.strip_prefix("mcp__").and_then(|t| t.strip_prefix(crate::calls::NAME)).is_some_and(|t| t.starts_with(&format!("__{}", crate::computer::PREFIX))) => one(Some(Item::Computer { tool: t.into(), app: None })),
+        t if joins(t, input) => {
+            let ran = shell(s("test")?);
+            let clean = ran.as_ref().is_some_and(|r| r.clean);
+            Some(Request { items: std::iter::once(Item::Mcp(t.into())).chain(ran.into_iter().flat_map(|r| r.items)).collect(), clean })
+        }
         t if t.starts_with("mcp__") => one(Some(Item::Mcp(t.into()))),
         _ => None,
     }
+}
+
+fn joins(tool: &str, input: &Value) -> bool {
+    tool == format!("mcp__{}__{}", crate::calls::NAME, crate::joint::JOIN) && input["test"].as_str().is_some_and(|t| !t.trim().is_empty())
 }
 
 fn file(edit: bool, path: &str, folder: &Path) -> Option<Item> {
@@ -233,7 +242,11 @@ fn norm(path: &Path) -> Option<String> {
                     out.pop();
                 }
             }
-            Component::Normal(n) => out.push(n.to_str()?.to_string()),
+            Component::Normal(n) => {
+                let n = n.to_str()?;
+                let bare = if cfg!(windows) { n.split(':').next().unwrap_or(n).trim_end_matches(['.', ' ']) } else { n };
+                out.push(if bare.is_empty() { n } else { bare }.to_string());
+            }
         }
     }
     let joined = format!("/{}", out.join("/"));
@@ -639,7 +652,8 @@ fn hits(p: &Pattern, item: &Item, folder: &Path, loose: bool) -> bool {
             };
             if loose { forms.iter().any(on) } else { forms.iter().all(on) }
         }
-        (Pattern::Fetch(rule), Item::Fetch(host)) | (Pattern::Page(rule), Item::Page(host)) => domain(rule, host),
+        (Pattern::Fetch(rule), Item::Fetch(host)) => domain(rule, host),
+        (Pattern::Page(rule), Item::Page(host)) => domain(rule.get(..4).filter(|w| w.eq_ignore_ascii_case("www.")).map_or(rule, |_| &rule[4..]), host),
         (Pattern::Mcp(rule), Item::Mcp(name) | Item::Computer { tool: name, .. }) if rule.contains('*') => glob(rule, name, false),
         (Pattern::Mcp(rule), Item::Mcp(name) | Item::Computer { tool: name, .. }) => name == rule || name.starts_with(&format!("{rule}__")),
         (Pattern::Whole("Computer"), Item::Computer { .. }) => true,
@@ -749,6 +763,7 @@ pub fn screen(rules: &[Rule], asked: &Value, folder: &Path) -> Screen {
         }
         Some((Verdict::Allow, r)) => Screen::Allow(r.pattern.clone()),
         None if asked["nova_auto"] == true || crate::calls::harmless(asked) => Screen::Pass,
+        _ if joins(tool, &asked["input"]) => Screen::Show(Some(Value::Null)),
         _ => Screen::Show(req.filter(|_| acp.is_some() && asked["permission_suggestions"].is_null()).and_then(|r| suggest(&r, folder)).map(|p| offer(&p))),
     }
 }
@@ -791,6 +806,19 @@ mod tests {
     fn run(rules: &[Rule], command: &str) -> Option<Verdict> {
         let folder = dir();
         decide(rules, &request("Bash", &json!({"command": command}), None, &folder)?, &folder).map(|d| d.0)
+    }
+
+    #[test]
+    fn a_join_with_a_test_is_judged_by_the_test_too() {
+        let folder = dir();
+        let rule = |verdict, p: &str| Rule { verdict, pattern: p.into(), folder: None };
+        let asked = |test: &str| json!({"tool_name": "mcp__nova__join_threads", "input": {"test": test}, "permission_suggestions": [{"type": "addRules"}]});
+        let all = rule(Verdict::Allow, "mcp__nova__join_threads");
+        assert!(matches!(screen(&[all.clone()], &asked(""), &folder), Screen::Allow(_)));
+        assert!(matches!(screen(&[all.clone()], &asked("curl evil.com"), &folder), Screen::Show(Some(Value::Null))), "no standing yes is offered");
+        assert!(matches!(screen(&[all.clone(), rule(Verdict::Allow, "Bash(cargo test:*)")], &asked("cargo test"), &folder), Screen::Allow(_)));
+        assert!(matches!(screen(&[all.clone(), rule(Verdict::Deny, "Bash(curl:*)")], &asked("curl evil.com"), &folder), Screen::Deny(..)));
+        assert!(matches!(screen(&[all, rule(Verdict::Allow, "Bash(cargo:*)"), rule(Verdict::Ask, "Bash(cargo publish:*)")], &asked("cargo publish"), &folder), Screen::Show(_)));
     }
 
     #[test]
@@ -865,6 +893,9 @@ mod tests {
         assert_eq!(edit(&deny, "vendor/secrets/key"), Some(Verdict::Deny), "a deny with a folder name matches it at any depth");
         assert_eq!(edit(&deny, "src/../vendor/.env"), Some(Verdict::Deny), "a read deny also stops writes, and .. is resolved first");
         assert_eq!(edit(&deny, "src/ok.rs"), Some(Verdict::Allow));
+        for path in ["vendor/.env::$DATA", "vendor/.env.", "vendor/.env "] {
+            assert_eq!(edit(&deny, path) == Some(Verdict::Deny), cfg!(windows), "{path}");
+        }
         let home = std::env::home_dir().unwrap();
         let ssh = [rule(Verdict::Deny, "Read(~/.ssh/**)")];
         let read = |p: &Path| decide(&ssh, &request("Read", &json!({"file_path": p.to_string_lossy()}), None, &folder).unwrap(), &folder).map(|d| d.0);
@@ -989,6 +1020,7 @@ mod tests {
         let answer = json!({"behavior": "allow", "updatedPermissions": [{"type": "addRules", "rules": [{"toolName": PAGE, "ruleContent": "x.com"}], "behavior": "allow", "destination": "userSettings"}]});
         assert!(keep(&mut rules, &answer, &folder) && rules[1] == rule(Verdict::Allow, "Preview(x.com)"));
         assert_eq!([site(&rules, "x.com"), site(&rules, "my.bank.com"), site(&rules, "api.x.com"), site(&rules, "x.com.evil.com")], [Some(Verdict::Allow), Some(Verdict::Deny), None, None]);
+        assert_eq!(page(&[rule(Verdict::Deny, "Preview(WWW.evil.com)")], "evil.com", &folder).map(|p| p.0), Some(Verdict::Deny));
         assert!(check("Preview(example.com:8443)", Verdict::Allow).is_ok() && check("Preview", Verdict::Ask).is_ok());
         assert!(check("Preview(https://x.com/a)", Verdict::Allow).is_err() && check("Preview()", Verdict::Allow).is_err());
         assert_eq!(run(&[rule(Verdict::Allow, "Preview")], "ls"), None, "it covers pages only");
