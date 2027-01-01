@@ -609,6 +609,12 @@ pub fn finish_saves() {
     drop(changed.wait_timeout_while(lock(saves), std::time::Duration::from_secs(20), busy));
 }
 
+fn kept(text: Option<&str>) -> Config {
+    let lost = text.is_some_and(|t| t.trim().is_empty() || t.parse::<Table>().is_err());
+    let c = parse(text.unwrap_or_default());
+    if lost { Config { mode: "default".into(), ..c } } else { c }
+}
+
 fn parse(text: &str) -> Config {
     let mut c = Config::default();
     let Ok(t) = text.parse::<Table>() else { return c };
@@ -1037,8 +1043,8 @@ impl Config {
     pub fn load() -> Config {
         let text = config_path().and_then(|p| read_kept(&p, |t| t.parse::<Table>().is_ok()));
         let first_run = text.is_none() && !cfg!(test);
+        let mut c = Config { first_run, ..kept(text.as_deref()) };
         let text = text.unwrap_or_default();
-        let mut c = Config { first_run, ..parse(&text) };
         // until the switch is first saved, keep what the user chose with /chrome in the CLI
         if !text.parse::<Table>().is_ok_and(|t| t.contains_key("chrome")) {
             let claude = std::env::home_dir().and_then(|h| std::fs::read_to_string(h.join(".claude.json")).ok());
@@ -1721,11 +1727,23 @@ pub fn folder_name(folder: &Path) -> Option<String> {
     Some(crate::remote::name(folder).map_or(name.clone(), |r| format!("{name} ({r})")))
 }
 
+pub fn cache_dir() -> PathBuf {
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = std::env::home_dir().map(|h| h.join("Library").join("Caches"));
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|d| d.is_absolute()).or_else(|| Some(std::env::home_dir()?.join(".cache")));
+    base.unwrap_or_else(std::env::temp_dir).join("nova")
+}
+
 pub fn scratch_dir() -> std::io::Result<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let dir = base.join("nova").join("scratch").join(format!("{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
+    let dir = cache_dir().join("scratch").join(format!("{}-{nanos}", std::process::id()));
+    let mut make = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    make.recursive(true).create(&dir)?;
     Ok(dir)
 }
 
@@ -1952,6 +1970,7 @@ bad line
         for (tree, link) in [(&near, "../../../.git/worktrees/fix".to_string()), (&far, api.join(".git").join("worktrees").join("far").display().to_string())] {
             std::fs::create_dir_all(api.join(".git").join("worktrees").join(tree.file_name().unwrap())).unwrap();
             std::fs::write(tree.join(".git"), format!("gitdir: {link}\n")).unwrap();
+            std::fs::write(api.join(".git").join("worktrees").join(tree.file_name().unwrap()).join("gitdir"), tree.join(".git").display().to_string()).unwrap();
         }
         assert_eq!([&near, &far, &gone, &near.join("new"), &api].map(|f| home_of(f)), [(); 5].map(|_| api.clone()), "a removed worktree and a folder only the worktree has count as the main folder");
         assert_eq!(home_of(&near).as_os_str(), api.as_os_str());
@@ -1983,6 +2002,7 @@ bad line
             std::fs::create_dir_all(d).unwrap();
         }
         std::fs::write(tree.join(".git"), format!("gitdir: {}\n", link.display())).unwrap();
+        std::fs::write(link.join("gitdir"), tree.join(".git").display().to_string()).unwrap();
         let places = [api.clone(), api.join("src"), other.clone(), tree.clone(), tree.join("src")];
         let on = |c: &Config| places.each_ref().map(|p| c.remote_in(p));
         let mut c = Config { remote_folders: vec![api.clone()], ..Config::default() };
@@ -2323,6 +2343,16 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
         assert_eq!(c.recent.len(), 8);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn scratch_folders_are_the_users_own() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch_dir().unwrap();
+        assert!(!dir.starts_with("/tmp") && folder_name(&dir).is_none(), "{}", dir.display());
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
     #[test]
     fn a_damaged_settings_file_is_kept_aside_and_an_unreadable_one_is_never_written() {
         let dir = std::env::temp_dir().join(format!("nova-kept-{}", std::process::id()));
@@ -2334,6 +2364,7 @@ haiku = \"blue\"").strand_colors, c.strand_colors, "bad colours are dropped");
         assert_eq!(read_kept(&path, whole).as_deref(), Some("a = 1"));
         assert!(!dir.join("config.toml.bad").exists());
         std::fs::write(&path, b"a = \xff").unwrap();
+        assert_eq!([None, Some(""), Some("a = \u{fffd}"), Some("a = 1"), Some("mode = \"plan\"")].map(|t| kept(t).mode), ["auto", "default", "default", "auto", "plan"]);
         assert!(read_kept(&path, whole).is_some());
         write_whole(&path, "a = 2").unwrap();
         assert_eq!(std::fs::read(dir.join("config.toml.bad")).unwrap(), b"a = \xff");
