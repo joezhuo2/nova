@@ -113,7 +113,8 @@ src/
   scene/     camera, strand simulation, stars, nucleus, picking
   ui/        glass panels, text, lists, popups, bars, hover card
   platform/  window chrome, tray, toasts, taskbar flash, paths
-  main.rs    event loop, app state, frame pacing
+  main.rs    event loop, app state
+  app/       what the window does, one file per topic
   privacy.rs what privacy mode hides, and the stand-in names
 docs/        features, hotkeys, privacy, design, architecture
 assets/fonts Inter and Literata (SIL OFL), Nova Icons (a subset of Fluent UI System Icons, MIT); licences beside them
