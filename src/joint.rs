@@ -208,6 +208,10 @@ impl Shared {
         self.with(|q, places, now| q.free(chats, places, now)).map(|r| r.0)
     }
 
+    pub fn in_line(&self, chat: &str) -> bool {
+        self.waiting.try_lock().map_or(true, |w| w.0.contains(chat)) || lock(&self.turns).contains(chat)
+    }
+
     fn watch(self: &Arc<Self>, chat: &str, wake: impl Fn() + Send + 'static) {
         let mut w = lock(&self.waiting);
         w.0.insert(chat.into());
@@ -899,9 +903,12 @@ mod tests {
         let shared = Shared { queue: Mutex::new(Some(Queue::open(&dir).unwrap())), places: AtomicUsize::new(1), ..Shared::default() };
         let now = crate::util::now();
         shared.with(|q, places, _| q.take("old", "A", "cargo test", 20, places, now - 19 * 60).map(|l| ((), l))).unwrap();
+        lock(&shared.waiting).0.insert("old".into());
+        assert!(shared.in_line("old") && !shared.in_line("new"));
+        lock(&shared.waiting).0.clear();
         lock(&shared.turns).insert("old".into());
         shared.rename("old", "new");
-        assert!(lock(&shared.turns).contains("new"));
+        assert!(shared.in_line("new") && !shared.in_line("old"));
         shared.turn("new");
         shared.turn("gone");
         let news = std::mem::take(&mut *lock(&shared.news));

@@ -163,7 +163,8 @@ impl State {
             && !self.shell.team.loops.iter().any(|l| l.state == team::State::On && [&l.caller, &l.builder, &l.checker].into_iter().any(|c| c == id))
             && !self.reports.iter().any(|r| r.caller == id || r.chat == id)
             && !self.owed.contains(id)
-            && !self.store.called.iter().any(|(chat, by)| (chat == id && live(by)) || (by == id && self.store.get(chat).is_some_and(Agent::busy)))
+            && !self.shell.joint.shared.in_line(id)
+            && !self.store.called.iter().any(|(chat, by)| (chat == id && live(by)) || (by == id && self.store.get(chat).is_some_and(|a| owes(a, live(chat), self.owed.contains(chat)))))
             && !self.store.agents.iter().any(|a| a.id != id && a.busy() && root_of(&self.store, &a.id) == id)
             && self.unresumable(id).is_none()
     }

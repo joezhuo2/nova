@@ -110,6 +110,7 @@ impl State {
             match news {
                 team::News::Filed(chat, outcome, said, reply) => {
                     self.shell.team.file(&chat, outcome);
+                    self.owed.insert(chat);
                     _ = reply.send(Ok(said));
                 }
                 team::News::Begun(chat, head) => {

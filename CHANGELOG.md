@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.12] - 2027-01-01
+
+**Fixed**
+
+- **"Tell me when it needs me."** A coordinator was closed as idle while a thread it waited for still watched something in the background, such as a release, so the thread's report reached nobody until you wrote again. The coordinator now stays open until the thread is done.
+- A chat that waits for its turn to run a heavy command is no longer closed as idle, which lost its place.
+- A thread that waits for your approval is told to report it at once. Before, its report could be held back for 10 minutes.
+
 ## [0.8.11] - 2027-01-01
 
 Fixes only: a pass over every known fault and weak spot.

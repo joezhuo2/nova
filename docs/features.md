@@ -1850,10 +1850,11 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
   that long, with the MCP servers it started, which frees their memory. The chat stays
   where it is, and your next message resumes it, a few seconds slower. A chat stays
   open while it works, waits for you, has background tasks, a goal, a review loop, a
-  queued message or a wake-up it set itself, while a chat it started works, or when you
-  turned Remote control on for it by hand. A chat that is remote only by default does
-  end, and leaves the phone until you write to it in Nova. Dispatch from phone keeps
-  running.
+  queued message, a place in the line for heavy commands or a wake-up it set itself,
+  while a chat it started works, has background tasks or still owes it a report, or
+  when you turned Remote control on for it by hand. A chat that is remote only by
+  default does end, and leaves the phone until you write to it in Nova. Dispatch
+  from phone keeps running.
 - **Settings > New agents > CPU limit for agents** (Windows, 0 at first, which is no
   limit, `cpu_limit`) caps the processor all agents and what they start, builds
   included, use together, as a percent of the whole computer. A change applies at once.
@@ -1878,8 +1879,9 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
   after a compaction or a restart. If the form is missing, Nova asks for it once,
   then passes on the last reply and says it had no form. While a thread's own
   background command or subagent still runs, Nova waits first: 10 minutes at most
-  for a command, so a dev server holds nothing up for good. Agents skip a test that
-  already passed on the same commit and system with nothing uncommitted; tests
+  for a command, so a dev server holds nothing up for good. A thread
+  that needs you, such as to approve a release, gives its form at once and again
+  when the job is done. Agents skip a test that already passed on the same commit and system with nothing uncommitted; tests
   before a release always run.
 - **Check loop.** Nova sends a checker's faults to the thread that built it and the
   fix back to the checker, whichever providers they run on, so the last fix is
