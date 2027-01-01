@@ -100,13 +100,19 @@ fn check(hub: &Hub, crew: Crew) {
     });
 }
 
-fn sweep(hub: &Hub, items: Vec<Item>) {
+fn again(now: &[Item], item: &Item) -> Result<Item, String> {
+    let same = now.iter().find(|n| n.ask.path == item.ask.path).ok_or("its thread is open again")?;
+    Ok(Item { ask: same.ask.clone(), ..item.clone() })
+}
+
+fn sweep(hub: &Hub, items: Vec<Item>, crew: Crew) {
     lock(hub).tidy = Tidy::Removing(items.clone());
     let hub = hub.clone();
     std::thread::spawn(move || {
         let (mut gone, mut failed) = (Vec::new(), Vec::new());
+        let now = crew.check();
         for i in items.iter().filter(|i| i.keep.is_none()) {
-            match tree::remove(i) {
+            match again(&now, i).and_then(|i| tree::remove(&i)) {
                 Ok(()) => gone.push(i.ask.path.clone()),
                 Err(e) => failed.push(format!("{}: {}", crate::privacy::dir(&i.ask.path), crate::pr::clean(&e, 200))),
             }
@@ -182,7 +188,10 @@ impl Shell {
                 lock(&hub).tidy = Tidy::Off;
                 (self.notice_ok, self.notice) = (true, Some("The demo opens and removes nothing".into()));
             }
-            Tidy::Ready(items) if hit => sweep(&hub, items),
+            Tidy::Ready(items) if hit => {
+                let crew = self.joint.crew(&self.config, v.store, v.live, None);
+                sweep(&hub, items, crew);
+            }
             _ => {}
         }
         left
@@ -282,5 +291,18 @@ impl Shell {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_worktree_whose_chat_came_back_after_the_list_was_made_stays() {
+        let ask = |held: Option<&str>| crate::joint::tree::Ask { root: "/r".into(), path: "/r/w".into(), title: "T".into(), held: held.map(String::from) };
+        let item = |held| Item { ask: ask(held), branch: None, sha: "a".into(), also: Vec::new(), keep: None };
+        assert!(again(&[], &item(None)).is_err(), "its thread was opened again");
+        assert_eq!(again(&[item(Some("a chat still works there"))], &item(None)).unwrap().ask.held.as_deref(), Some("a chat still works there"));
     }
 }
