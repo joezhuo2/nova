@@ -59,6 +59,14 @@ pub fn recycle(path: &std::path::Path) -> bool {
     unsafe { SHFileOperationW(&mut op) == 0 }
 }
 
+pub fn has_bin(path: &std::path::Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumePathNameW};
+    const FIXED: u32 = 3;
+    let mut root = [0u16; 1024];
+    let from = wide(&path.to_string_lossy());
+    unsafe { GetVolumePathNameW(from.as_ptr(), root.as_mut_ptr(), root.len() as u32) != 0 && GetDriveTypeW(root.as_ptr()) == FIXED }
+}
+
 /// Opens a web page in the default browser, or an image file in the system viewer. `explorer URL` opens the Documents folder instead when the address has a query.
 pub fn browse(url: &str) {
     let image = |p: &std::path::Path| p.is_file() && p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "gif", "webp", "bmp"].contains(&e.to_ascii_lowercase().as_str()));

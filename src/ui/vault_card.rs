@@ -289,7 +289,7 @@ impl Shell {
             Some(Did::Hit(i)) => {
                 if let Some(x) = &place {
                     let path = hits[i].path.split('/').fold(x.root.clone(), |d, n| d.join(n));
-                    self.vault_view.open = None;
+                    (self.vault_view.open, self.vault_view.chip) = (None, None);
                     self.memory_show(ui, p, Some((path, false)));
                     p.file.iter_mut().for_each(|f| f.at = Some(hits[i].line).filter(|l| *l > 1));
                 }
@@ -526,7 +526,7 @@ impl Shell {
         }
         let hub = self.vault.clone();
         std::thread::spawn(move || {
-            let bin = |path: &Path| if cfg!(test) { std::fs::remove_file(path).is_ok() } else { crate::platform::recycle(path) };
+            let bin = |path: &Path| if cfg!(test) { std::fs::remove_file(path).is_ok() } else { crate::platform::has_bin(path) && crate::platform::recycle(path) };
             let done = vault::accept(&hub, &place, &id, &seen, bin);
             let mut h = lock(&hub);
             h.busy.remove(&id);
