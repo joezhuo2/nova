@@ -128,6 +128,28 @@ pub struct Message {
     pub unread: bool,
     pub note: bool,
     pub draft: bool,
+    #[serde(default)]
+    pub by: By,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum By {
+    #[default]
+    User,
+    Nova,
+    Subagent,
+    Chat,
+    Task,
+}
+
+impl Message {
+    pub fn typed(&self) -> bool {
+        self.user && self.by == By::User
+    }
+
+    pub fn aside(&self) -> bool {
+        self.thinking || self.note || self.by != By::User
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

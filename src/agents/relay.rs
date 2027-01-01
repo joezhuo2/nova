@@ -1,9 +1,11 @@
-use super::{Agent, Source, Store};
+use super::{Agent, By, Source, Store, handoff};
 
 pub const NAME: usize = 60;
 pub const KIND: usize = 40;
 const BREAK: char = '\u{C}';
 const LEAD: &str = "Relay this to your subagent \"";
+pub const NOTE: &str = "Note from Nova, not from the user: ";
+const OWN: [&str; 6] = [handoff::PROMPT, handoff::CARRY_ON, handoff::RESET, handoff::CLOSED, crate::modes::CARRY_ON, crate::modes::CHECK];
 
 pub fn clean(text: &str, max: usize) -> String {
     let hidden = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
@@ -90,7 +92,18 @@ fn parts(prompt: &str) -> Option<(&str, String)> {
 }
 
 pub fn shown(prompt: &str) -> Option<String> {
-    parts(prompt).map(|(name, said)| format!("to {name}: {said}")).or_else(|| crate::calls::reported(prompt)).or_else(|| crate::goal::shown(prompt)).or_else(|| crate::team::shown(prompt))
+    parts(prompt).map(|(name, said)| format!("to {name}: {said}")).or_else(|| crate::calls::reported(prompt)).or_else(|| crate::goal::shown(prompt)).or_else(|| crate::team::shown(prompt)).or_else(|| crate::ping::shown(prompt))
+}
+
+pub fn by(prompt: &str) -> By {
+    let shown_too = prompt.lines().count() < 2 && [crate::calls::REPORT].iter().chain(&crate::team::HEADS).any(|h| prompt.starts_with(h));
+    match prompt {
+        p if p.starts_with("Another Claude session sent a message:") => if p.contains("<agent-message ") { By::Subagent } else { By::Chat },
+        p if p.contains("<task-notification>") => if p.contains("<summary>Agent ") || p.contains("<summary>The agent ") { By::Subagent } else { By::Task },
+        p if shown_too || crate::goal::ours(p) || crate::goal::is(p) && crate::goal::of(p).is_none() || crate::calls::reported(p).is_some() || crate::team::shown(p).is_some() => By::Nova,
+        p if crate::pr::ours(p) || p.starts_with(crate::ping::LEAD) || p.starts_with(NOTE) || OWN.contains(&p.trim()) => By::Nova,
+        _ => By::User,
+    }
 }
 
 pub fn typed(prompt: &str) -> Option<String> {
@@ -133,6 +146,17 @@ pub fn typed_only(queue: &str, runs: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_nova_a_subagent_or_a_task_wrote_is_told_from_what_the_user_typed() {
+        let note = |s: &str| format!("<task-notification>\n<status>completed</status>\n<summary>{s}</summary>\n</task-notification>");
+        assert_eq!(by(&note("Agent \"Map the code\" finished")), By::Subagent);
+        assert_eq!(by(&note("Background command \"Watch CI\" completed (exit code 0)")), By::Task);
+        assert_eq!(by("Another Claude session sent a message:\n<agent-message from=\"a1\">\nhi\n</agent-message>"), By::Subagent);
+        assert_eq!(by("Another Claude session sent a message:\n<cross-session-message from=\"x\">\nhi\n</cross-session-message>"), By::Chat);
+        assert_eq!([handoff::CLOSED, handoff::RESET, "Note from Nova, not from the user: \"api\" merged", &crate::team::ask(), "Report from Nova: api has finished its turn"].map(by), [By::Nova; 5]);
+        assert_eq!(["fix the login page", "why did Nova close?", &crate::goal::start("tests pass"), "/goal tests pass"].map(by), [By::User; 4]);
+    }
     use crate::agents::AgentEvent;
 
     fn store() -> Store {

@@ -687,7 +687,7 @@ impl crate::State {
             }
         }
         for (chat, texts) in due {
-            _ = self.send_own(&chat, &format!("Note from Nova, not from the user: {}", texts.join("\n\n")), true);
+            _ = self.send_own(&chat, &format!("{}{}", crate::agents::relay::NOTE, texts.join("\n\n")), true);
         }
         let live = |id: &str| self.drivers.iter().any(|d| d.id == id);
         let config = &self.shell.config;

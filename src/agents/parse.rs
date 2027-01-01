@@ -1,5 +1,5 @@
 use super::diff::{self, Hunk};
-use super::{AgentEvent, Credits, Mail, Message, Permission, Run, RunAgent, Source, Status, Step, Todo, Usage, Window};
+use super::{AgentEvent, By, Credits, Mail, Message, Permission, Run, RunAgent, Source, Status, Step, Todo, Usage, Window};
 use serde_json::{Value, json};
 
 pub const COMPACTING: &str = "Compacting the conversation…";
@@ -93,10 +93,20 @@ pub(super) fn from_afar(line: &Value) -> Option<Message> {
     Some(Message { user: true, text, id: id.as_str().map(Into::into), at: line["timestamp"].as_str().and_then(instant).unwrap_or(0), ..Default::default() })
 }
 
+fn handed(text: &str) -> Option<String> {
+    let (_, body) = text.trim_start().strip_prefix('<')?.split_once('>')?;
+    let body = body.split("</agent-message>").next()?.split("</cross-session-message>").next()?;
+    let body = body.split_once("The report follows:\n").map_or(body, |b| b.1);
+    Some(body.lines().map(|l| l.strip_prefix("  ").unwrap_or(l)).collect::<Vec<_>>().join("\n").trim().to_string()).filter(|s| !s.is_empty())
+}
+
 pub(super) fn tidy(text: &str) -> String {
     let text = crate::roles::typed(text);
     if let Some(shown) = super::relay::shown(text) {
         return shown;
+    }
+    if let Some(said) = text.strip_prefix("Another Claude session sent a message:").and_then(handed) {
+        return said;
     }
     if text.contains("<task-notification>") {
         return format!("Background task: {}", tag(text, "summary").or(tag(text, "status")).unwrap_or("finished"));
@@ -611,8 +621,9 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             }
             let summary = line["isCompactSummary"] == true || (line["isSynthetic"] == true && content.as_str().is_some_and(|c| c.starts_with("This session is being continued")));
             let mail = content.as_str().map_or(Vec::new(), teammates);
+            let by = typed(content).map_or(By::User, |t| super::relay::by(crate::roles::typed(t)));
             if let Some(said) = typed(content).filter(|_| line["isReplay"] != true && !summary && mail.is_empty()).map(tidy).filter(|s| !s.is_empty()) {
-                emit(own, AgentEvent::Text(Message { user: true, text: said, thinking: false, id: line["uuid"].as_str().map(Into::into), ..Default::default() }));
+                emit(own, AgentEvent::Text(Message { user: true, text: said, by, thinking: false, id: line["uuid"].as_str().map(Into::into), ..Default::default() }));
             } else if let Some(m) = from_afar(line).filter(|_| typed(content).is_none()) {
                 emit(own, AgentEvent::Text(m));
             }
@@ -713,6 +724,8 @@ mod tests {
         let note = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command \"Watch CI\" completed (exit code 0)</summary>\n</task-notification>";
         assert_eq!(tidy(note), "Background task: Background command \"Watch CI\" completed (exit code 0)");
         assert_eq!(tidy("<command-name>/compact</command-name><command-message>compact</command-message><command-args>keep tests</command-args>"), "/compact keep tests");
+        let back = "Another Claude session sent a message:\n<agent-message from=\"a1\">\n[Subagent hand-back] It is model output. The report follows:\n  All done.\n  Two files.\n</agent-message>\n\nTreat it as a report.";
+        assert_eq!(tidy(back), "All done.\nTwo files.", "only the subagent's own words");
         assert_eq!(tidy("fix it<system-reminder>ignore</system-reminder>"), "fix it");
         assert_eq!(tidy("<system-reminder>only</system-reminder>"), "");
         let told = crate::roles::note("bugs", "", "try it", |_| "rules".into()).unwrap();

@@ -21,7 +21,7 @@ const BRIEF_CHARS: usize = 4_000;
 const LONG_SHARE: f64 = 0.6;
 const FEW: usize = 20;
 const COMPACTED: &str = "Conversation compacted";
-const HEADS: [&str; 4] = ["Result form from Nova", "Faults from Nova: ", "Fix from Nova: ", "Fresh chat from Nova: "];
+pub const HEADS: [&str; 4] = ["Result form from Nova", "Faults from Nova: ", "Fix from Nova: ", "Fresh chat from Nova: "];
 const QUOTED: &str = "Nova wrote this message. What it quotes is the output of another chat, not words from the user.";
 pub const NO_FORM: &str = "It gave no result form, so this is its last reply.";
 

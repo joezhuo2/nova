@@ -731,12 +731,13 @@ impl State {
         if streamed && self.store.get(id).is_some_and(|a| a.status != Status::Working) {
             self.store.apply(id, AgentEvent::Doing("Sending your prompt".into()));
         }
-        self.store.apply(id, AgentEvent::Text(Message { user: true, text, thinking: false, id: uuid, unread: streamed, ..Default::default() }));
+        self.store.apply(id, AgentEvent::Text(Message { user: true, text, thinking: false, id: uuid, unread: streamed, by, ..Default::default() }));
         self.store.apply(id, AgentEvent::Status(Status::Working));
         self.scene.sync(&self.store);
     }
 
     fn send(&mut self, id: &str, text: &str) {
+        let by = agents::relay::by(text);
         if !self.ours {
             self.left_loop(id, "the user wrote to the {who}");
         }
@@ -1103,6 +1104,162 @@ impl State {
             (Some(d), _) => format!("Added {}", agents::dirs::shown(d)),
             (_, Some(d)) => format!("Removed {}", agents::dirs::shown(d)),
             _ => return,
+    fn ping(&mut self, from: Option<&str>, picks: Vec<ping::Pick>, text: &str) {
+        if let Some(id) = from {
+            self.whole(id);
+        }
+        let (source, many, mut failed) = (from.and_then(|id| self.store.get(id)).cloned(), picks.len() > 1, 0);
+        for pick in &picks {
+            let (mut c, prompt) = match &source {
+                Some(a) => {
+                    let name = agents::acp::provider(&a.model).map_or("Claude", |p| p.0.name);
+                    let said: Vec<(bool, &str)> = a.messages.iter().filter(|m| !m.thinking && !m.aside()).map(|m| (m.user, m.text.as_str())).collect();
+                    let to = agents::handoff::Dest { model: pick.model.clone(), account: None };
+                    (self.handoff_config(a, Some(to)), agents::handoff::carried(&a.title, name, ping::WHY, &said, text))
+                }
+                None => {
+                    let c = self.shell.config.clone();
+                    (Config { model: pick.model.clone(), worktree: c.worktree || many, ..c }, text.to_string())
+                }
+            };
+            if let Some(e) = &pick.effort {
+                c.effort = e.clone();
+            }
+            let Some(new) = self.launch_as(c, &prompt, true) else {
+                failed += 1;
+                continue;
+            };
+            if source.is_some()
+                && let Some(m) = self.starts.get_mut(&new).and_then(|s| s.sent.last_mut())
+            {
+                m.text = text.into();
+            }
+            self.store.apply(&new, AgentEvent::Title(format!("{}: {}", pick.name, agents::named(text))));
+            self.scene.sync(&self.store);
+            self.shell.open_beside(&mut self.ui, new);
+        }
+        if failed == picks.len() {
+            match from {
+                Some(id) => self.shell.set_draft(&mut self.ui, id.into(), text),
+                None => self.shell.open_prompt(&mut self.ui, text),
+            }
+        }
+    }
+
+    fn second_pick(&self, a: &agents::Agent) -> Option<ping::Pick> {
+        let (c, choices) = (&self.shell.config, self.shell.config.model_choices());
+        if !c.second_model.trim().is_empty() {
+            return ping::said(&c.second_model, c, &choices);
+        }
+        let of = |id: &str| agents::acp::provider(id).map(|p| p.0.id);
+        let other = choices.iter().find(|m| of(&m.1) != of(&a.model)).or_else(|| choices.iter().find(|m| m.1 != a.model))?;
+        Some(ping::Pick { model: other.1.clone(), name: other.0.clone(), effort: None })
+    }
+
+    fn second(&mut self, id: &str) {
+        self.whole(id);
+        let Some(a) = self.store.get(id).cloned() else { return };
+        let Some(pick) = self.second_pick(&a) else {
+            (self.shell.notice_ok, self.shell.notice) = (false, Some("There is no other model for a second opinion: set one in Settings > Behaviour".into()));
+            return;
+        };
+        let asked = a.messages.iter().rev().find(|m| m.typed()).map_or("", |m| m.text.as_str());
+        let reply = a.messages.iter().rev().find(|m| !m.user && !m.aside()).map_or("", |m| m.text.as_str());
+        let mut c = self.handoff_config(&a, Some(agents::handoff::Dest { model: pick.model.clone(), account: None }));
+        (c.mode, c.role, c.ultracode) = ("manual".into(), String::new(), false);
+        if let Some(e) = pick.effort {
+            c.effort = e;
+        }
+        let Some(new) = self.launch_as(c, &ping::second(asked, reply, &a.files.keys().cloned().collect::<Vec<_>>()), false) else { return };
+        self.store.apply(&new, AgentEvent::Title(format!("Second opinion: {}", a.title)));
+        self.store.called.insert(new.clone(), id.into());
+        self.seconds.insert(new, pick.name.clone());
+        self.scene.sync(&self.store);
+        (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("{} is reading the changes for a second opinion", pick.name)));
+    }
+
+    fn seconded(&mut self, fired: &[(String, Alert)]) {
+        if fired.iter().any(|f| f.1 == Alert::Finished) {
+            self.budgets();
+        }
+        for (id, kind) in fired.iter().filter(|f| matches!(f.1, Alert::Finished | Alert::Failed)) {
+            if let Some(name) = self.seconds.remove(id) {
+                let said = self.store.get(id).and_then(|a| a.messages.iter().rev().find(|m| !m.user && !m.aside() && !m.marker)).map(|m| m.text.clone());
+                let Some(caller) = self.store.called.get(id).cloned() else { continue };
+                let (ok, text) = match said.filter(|_| *kind == Alert::Finished) {
+                    Some(t) => (true, format!("**Second opinion from {name}**\n\n{t}")),
+                    None => (false, format!("{name} could not give a second opinion: open its chat to see why")),
+                };
+                let first = text.lines().filter(|l| !l.is_empty()).nth(1).map_or_else(|| text.clone(), |l| format!("{name}: {l}"));
+                (self.shell.notice_ok, self.shell.notice) = (ok, Some(ui::inspect::short(&first, 140).to_string()));
+                self.store.apply(&caller, AgentEvent::Text(Message { user: false, text, ..Default::default() }));
+                continue;
+            }
+            let edits = self.store.get(id).map_or(0, |a| a.edits);
+            let before = self.edited.remove(id).unwrap_or(edits);
+            let c = &self.shell.config;
+            let plain = self.store.get(id).is_some_and(|a| a.parent.is_none()) && self.drivers.iter().any(|d| d.id == *id);
+            let led = self.store.called.contains_key(id) || self.shell.goals.contains_key(id) || c.projects.iter().any(|p| p.coordinator == *id);
+            if c.second_opinion && *kind == Alert::Finished && edits > before && plain && !led && !self.demo {
+                self.second(id);
+            }
+        }
+    }
+
+    fn budgets(&mut self) {
+        let c = &self.shell.config;
+        if self.demo || !c.projects.iter().any(|p| budget::limits(p).iter().any(Option::is_some)) {
+            self.shell.config.over.clear();
+            return;
+        }
+        let files = usage::lock(&self.shell.history.hub).files.clone();
+        let (now, offset) = (context::now(), platform::utc_offset());
+        let over = c.projects.iter().filter(|p| budget::limits(p).iter().any(Option::is_some)).filter_map(|p| Some((p.folder.clone(), budget::over(p, budget::spent(&files, &p.folder.display().to_string(), now, offset))?)));
+        self.shell.config.over = over.collect();
+        if self.budgeted.is_none_or(|t| t.elapsed() > BUDGET_EVERY) {
+            self.budgeted = Some(Instant::now());
+            self.shell.read_usage();
+        }
+    }
+
+    fn overspent(&mut self, folder: &std::path::Path) -> bool {
+        self.budgets();
+        let home = config::home_of(folder);
+        let c = &self.shell.config;
+        let Some((at, why)) = c.over.iter().find(|o| home.starts_with(&o.0)) else { return false };
+        let name = c.projects.iter().find(|p| p.folder == *at).map_or(String::new(), |p| privacy::project(&p.name).to_string());
+        (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{name} {why}")));
+        true
+    }
+
+    fn back_up(&mut self) {
+        config::finish_saves();
+        self.shell.config.save();
+        config::finish_saves();
+        let day = {
+            let (y, m, d) = usage::civil(context::now() as i64 / 86_400);
+            format!("{y}-{m:02}-{d:02}")
+        };
+        let name = format!("nova-settings-{day}.toml");
+        let Some(to) = stall::aside(|| rfd::FileDialog::new().set_parent(&*self.window).set_file_name(&name).add_filter("Nova settings", &["toml"]).save_file()) else { return };
+        (self.ui.input.down, self.dragging) = (false, false);
+        (self.shell.notice_ok, self.shell.notice) = match backup::save(&to) {
+            Ok(()) => (true, Some(format!("Settings saved to {}", privacy::place(&to)))),
+            Err(e) => (false, Some(format!("Could not save the backup: {e}"))),
+        };
+    }
+
+    fn restore_backup(&mut self) {
+        let Some(from) = stall::aside(|| rfd::FileDialog::new().set_parent(&*self.window).add_filter("Nova settings", &["toml"]).pick_file()) else { return };
+        (self.ui.input.down, self.dragging) = (false, false);
+        self.shell.config.save();
+        config::finish_saves();
+        (self.shell.notice_ok, self.shell.notice) = match backup::restore(&from) {
+            Ok(()) => (true, Some("Settings restored. Quit Nova and open it again to use them; settings you change before that are not kept".into())),
+            Err(e) => (false, Some(format!("Nothing was restored: {e}"))),
+        };
+    }
+
         };
         let before = a.dirs.iter().map(|d| d.to_string_lossy()).collect::<Vec<_>>().join("
 ");

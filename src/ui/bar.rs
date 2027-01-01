@@ -1933,9 +1933,9 @@ fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect) -> 
     let pins = ui.pins.clone();
     for (i, m) in a.messages.iter().enumerate().rev().filter(|m| !query.is_empty() && !m.1.marker) {
         let text = inspect::shown_text(m, &pins);
-        let sent = if m.user { ui.attached(text) } else { None };
+        let sent = if m.typed() { ui.attached(text) } else { None };
         let text = sent.as_ref().map_or(text, |s| &s.0);
-        let (quotes, text) = if m.user && !m.thinking { quote::parts(text) } else { (Vec::new(), text) };
+        let (quotes, text) = if m.typed() { quote::parts(text) } else { (Vec::new(), text) };
         let n = quotes.iter().map(|(quote, q)| ui.occurrences(q, *quote)).sum::<usize>() + ui.occurrences(text, !m.user && !m.thinking);
         found.extend((0..n).rev().map(|k| (false, i, k)));
     }
@@ -9109,7 +9109,7 @@ impl Shell {
             let recalled = p.recall.filter(|&i| self.prompts.get(i) == Some(&text));
             if found.is_empty() && blocked.is_none() && (text.is_empty() || recalled.is_some()) && ui.key(NamedKey::ArrowUp) {
                 if let Some(a) = agent.filter(|_| recalled.is_none()) {
-                    let mut said: Vec<String> = a.messages.iter().filter(|m| m.user && !self.prompts.contains(&m.text)).map(|m| m.text.clone()).collect();
+                    let mut said: Vec<String> = a.messages.iter().filter(|m| m.typed() && !self.prompts.contains(&m.text)).map(|m| m.text.clone()).collect();
                     said.dedup();
                     self.prompts.splice(0..0, said);
                     let over = self.prompts.len().saturating_sub(PROMPTS);
