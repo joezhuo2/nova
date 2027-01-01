@@ -202,7 +202,7 @@ fn web(src: &str) -> bool {
     src.starts_with("https://") || src.starts_with("http://")
 }
 
-fn unescape(s: &str) -> String {
+pub fn unescape(s: &str) -> String {
     let b = s.as_bytes();
     let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
     while i < b.len() {
@@ -219,10 +219,18 @@ pub fn locate(src: &str, folder: &std::path::Path) -> String {
     if web(src) {
         return src.into();
     }
-    // a Windows file URL has a slash before its drive letter; a Unix one keeps it as the root
-    let bare = if cfg!(windows) { src.strip_prefix("file:///").or(src.strip_prefix("file://")) } else { src.strip_prefix("file://") };
-    let path = unescape(bare.unwrap_or(src));
-    folder.join(path).to_string_lossy().into()
+    let Some(url) = src.get(..5).filter(|s| s.eq_ignore_ascii_case("file:")).map(|_| unescape(&src[5..])) else { return folder.join(unescape(src)).to_string_lossy().into() };
+    let here = |p: &str| p.get(..10).is_some_and(|h| h[..9].eq_ignore_ascii_case("localhost") && h.ends_with(['/', '\\']));
+    if cfg!(windows) {
+        let bare = url.trim_start_matches(['/', '\\']);
+        let bare = if here(bare) { bare[9..].trim_start_matches(['/', '\\']) } else { bare };
+        return match bare.as_bytes() {
+            [d, b':' | b'|', rest @ ..] if d.is_ascii_alphabetic() => format!("{}:{}", &bare[..1], &bare[bare.len() - rest.len()..]),
+            _ => format!("//{bare}"),
+        };
+    }
+    let bare = url.strip_prefix("//").unwrap_or(&url);
+    folder.join(if here(bare) { &bare[9..] } else { bare }).to_string_lossy().into()
 }
 
 pub fn far(path: &str, folder: &std::path::Path) -> bool {
@@ -277,7 +285,7 @@ impl Ui {
 
     pub fn named(&mut self, src: &str) -> (String, Look) {
         let target = locate(src, self.folder.as_deref().unwrap_or(std::path::Path::new("")));
-        if self.far(&target) { (target, Look::Failed) } else { self.picture(src) }
+        if self.far(&target) || (self.offline && web(&target)) { (target, Look::Failed) } else { self.picture(src) }
     }
 
     /// The image a message names, read or downloaded and decoded off the UI thread, with where it lives.
@@ -498,12 +506,24 @@ mod tests {
     }
 
     #[test]
+    fn a_memory_preview_asks_no_web_site_for_a_picture() {
+        let mut ui = Ui::new();
+        ui.offline = true;
+        assert_eq!(ui.named("https://x.invalid/a.png").1, Look::Failed);
+        ui.offline = false;
+        assert_ne!(ui.named("https://x.invalid/a.png").1, Look::Failed);
+    }
+
+    #[test]
     fn another_computers_share_is_far_unless_the_folder_is_on_it() {
         let path = std::path::Path::new;
         for share in [r"\\host\share\a.png", "//host/share/a.png", r"\\?\UNC\host\share\a.png"] {
             assert_eq!(far(share, path("")), cfg!(windows), "{share}");
             assert_eq!(far(&locate(share, path(r"C:\app")), path(r"C:\app")), cfg!(windows), "{share}");
             assert_eq!(far(share, path(r"\\other\share")), cfg!(windows), "{share}");
+        }
+        for share in ["file://host/share/a.png", "file:////host/share/a.png", "FILE:///%5c%5chost/share/a.png", "file:///share/a.png"] {
+            assert_eq!(far(&locate(share, path(r"C:\app")), path(r"C:\app")), cfg!(windows), "{share}");
         }
         assert_eq!(far(r"\??\UNC\host\share\a.png", path("")), cfg!(windows));
         assert!(!far(r"\\host\share\app\a.png", path(r"\\host\share\app")) && !far("C:/app/a.png", path("")) && !far("/srv/a.png", path("")));

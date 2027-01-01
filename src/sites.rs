@@ -2,11 +2,11 @@ use std::net::Ipv4Addr;
 
 pub fn host(url: &str) -> Option<String> {
     let url = url.trim().to_ascii_lowercase();
-    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let rest = url.strip_prefix("https:").or_else(|| url.strip_prefix("http:"))?.trim_start_matches(['/', '\\']);
     let site = &rest[..rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len())];
     let port = if url.starts_with("https") { ":443" } else { ":80" };
-    let host = site.rsplit('@').next().unwrap_or_default();
-    Some(host.strip_suffix(port).unwrap_or(host).into())
+    let host = crate::ui::media::unescape(site.rsplit('@').next().unwrap_or_default()).to_ascii_lowercase();
+    Some(host.strip_suffix(port).unwrap_or(&host).into())
 }
 
 fn name(host: &str) -> &str {
@@ -16,16 +16,21 @@ fn name(host: &str) -> &str {
     }
 }
 
+pub fn file(url: &str) -> bool {
+    url.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:"))
+}
+
 pub fn site(url: &str) -> Option<String> {
     let url = url.trim();
-    if url.is_empty() || url.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
+    if url.is_empty() || file(url) {
         return None;
     }
     let Some(host) = host(url) else { return Some(url.split(':').next().unwrap_or_default().to_ascii_lowercase()) };
-    let name = name(&host);
+    let (name, port) = host.split_at(name(&host).len());
+    let name = name.trim_end_matches('.');
     let here = name.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified());
     let local = here || name == "localhost" || name.ends_with(".localhost") || name == "[::1]";
-    (!local).then(|| host.strip_prefix("www.").unwrap_or(&host).into())
+    (!local).then(|| format!("{}{port}", name.strip_prefix("www.").unwrap_or(name)))
 }
 
 pub fn claude(url: &str) -> bool {
@@ -40,7 +45,7 @@ mod tests {
 
     #[test]
     fn only_this_computer_and_its_files_count_as_local() {
-        for url in ["", "http://localhost:5173/a", "https://app.localhost", "http://127.0.0.1:3000", "http://127.8.0.1/", "http://[::1]:9000/", "http://0.0.0.0:80", "file:///w/a.md", "FILE:///w/a.md"] {
+        for url in ["", "http://localhost:5173/a", "https://app.localhost", "http://127.0.0.1:3000", "http://127.8.0.1/", "http://[::1]:9000/", "http://0.0.0.0:80", "http://localhost.:5173/", "file:///w/a.md", "FILE:///w/a.md"] {
             assert_eq!(site(url), None, "{url}");
         }
         for (url, is) in [
@@ -54,6 +59,11 @@ mod tests {
             ("https://localhost.evil.com", "localhost.evil.com"),
             ("http://192.168.0.1/admin", "192.168.0.1"),
             ("http://[2001:db8::1]:80/", "[2001:db8::1]"),
+            ("https:////evil.com/a", "evil.com"),
+            ("https:/\\/evil.com", "evil.com"),
+            ("https://www.bank.com./a", "bank.com"),
+            ("https://bank.com.:8443/", "bank.com:8443"),
+            ("https://ev%69l.com/", "evil.com"),
             ("about:blank", "about"),
             ("blob:https://x.com/1", "blob"),
         ] {

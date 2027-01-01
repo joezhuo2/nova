@@ -428,6 +428,7 @@ pub struct Ui {
     /// The picture a click enlarged, shown over everything.
     pub viewer: Option<media::Viewer>,
     pub folder: Option<std::path::PathBuf>,
+    pub offline: bool,
     /// The pinned-file mentions Nova put before the first prompt of the chat being drawn, left out of its messages.
     pub pins: String,
     pub steps_shut: bool,
@@ -697,6 +698,7 @@ impl Ui {
             text_room: f32::INFINITY,
             viewer: None,
             folder: None,
+            offline: false,
             pins: String::new(),
             steps_shut: false,
             files: HashMap::new(),

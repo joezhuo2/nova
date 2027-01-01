@@ -338,9 +338,11 @@ impl FileView {
         }
         if let Some((cells, what)) = self.cells.as_ref().map(|c| (c, "notebook cells")).or(self.preview.as_ref().map(|p| (p, "preview"))) {
             let (inset, wrap) = (ui.px(8.0), body.w - ui.px(16.0));
+            ui.offline = self.path.ancestors().any(|d| d.ends_with(".nova"));
             let total = ui.markdown_height(cells, size, wrap) + inset;
             let top = ui.scroll_top(&mut self.scroll, body, total);
             ui.markdown(cells, Vec2::new(body.x + inset, top + ui.px(2.0)), size, TEXT, wrap, body);
+            ui.offline = false;
             ui.scroll_cue(self.scroll.pos, self.scroll.content, body);
             ui.describe("file-text", Role::Document, format!("{title}, {what}"), body);
             return event;
