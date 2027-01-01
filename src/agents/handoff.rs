@@ -130,6 +130,10 @@ fn handed(text: &str) -> Option<(String, &str)> {
     Some((if mentions(before) { earlier.into() } else { format!("User: {}\n\n{earlier}", before.trim()) }, new))
 }
 
+pub fn newest(text: &str) -> Option<String> {
+    text.starts_with(EARLIER).then(|| text.rsplit_once(NEW).map(|t| t.1.to_string())).flatten()
+}
+
 fn mentions(text: &str) -> bool {
     let mut rest = text.trim_start();
     while let Some(name) = rest.strip_prefix('@') {

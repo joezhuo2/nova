@@ -16,6 +16,7 @@ pub mod simulator_view;
 pub mod media;
 pub mod render;
 mod nest;
+mod pace;
 pub mod run_box;
 mod sessions;
 pub use app_view::{Embed, Slot};
@@ -448,6 +449,8 @@ pub struct Ui {
     pub drafts: draft_card::Drafts,
     pub preview: Option<(std::path::PathBuf, u32)>,
     pub goto: Option<(String, u32)>,
+    pub kept: Vec<String>,
+    pub keep: Option<String>,
     stats: HashMap<std::path::PathBuf, (artifacts::Stat, f32)>,
     stating: Option<std::sync::mpsc::Receiver<Vec<(std::path::PathBuf, artifacts::Stat)>>>,
     copied: Option<(TextKey, f32)>,
@@ -713,6 +716,8 @@ impl Ui {
             drafts: Default::default(),
             preview: None,
             goto: None,
+            kept: Vec::new(),
+            keep: None,
             stats: HashMap::new(),
             stating: None,
             copied: None,

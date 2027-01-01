@@ -16,9 +16,14 @@ const TIPS: [&str; 6] = [
 const DESIGN: usize = 4;
 const THREADS: usize = 5;
 const GROUPS: [&str; 6] = ["Ready for review", "Waiting on you", "Working", "Landing", "Idle", "Resolved"];
-const DEFAULTS: [&str; 3] = ["Model", "Effort", "Permission mode"];
+const DEFAULTS: [&str; 5] = ["Model", "Effort", "Permission mode", "Daily budget", "Monthly budget"];
+const DOLLARS: &Choices = &[("$1", "1"), ("$2", "2"), ("$5", "5"), ("$10", "10"), ("$20", "20"), ("$50", "50"), ("$100", "100"), ("$200", "200"), ("$500", "500"), ("$1,000", "1000")];
 const DONE_SHOWN: usize = 3;
 const UNSET: &str = "Bar's choice";
+
+fn unset(c: usize) -> &'static str {
+    if c < 3 { UNSET } else { "No limit" }
+}
 
 #[derive(Clone)]
 enum Do {
@@ -335,12 +340,13 @@ impl Shell {
                     self.memory_card(ui, p, view, focused);
                 }
                 3 => {
-                    for (c, (name, list)) in DEFAULTS.iter().zip([models(), EFFORTS, MODES]).enumerate() {
-                        let id = [&pr.model, &pr.effort, &pr.mode][c];
-                        let value = if id.is_empty() { UNSET.to_string() } else { label(list, id) };
+                    for (c, (name, list)) in DEFAULTS.iter().zip([models(), EFFORTS, MODES, DOLLARS, DOLLARS]).enumerate() {
+                        let id = [&pr.model, &pr.effort, &pr.mode, &pr.budget[0], &pr.budget[1]][c];
+                        let value = if id.is_empty() { unset(c).to_string() } else { label(list, id) };
                         rows.push(Row { choice: Some(value), click: Some(Do::Pick(c)), ..line(format!("project-default:{c}"), *name, TEXT) });
                     }
                     rows.push(line("project-defaults-note", "Opening the project sets these on the bar; Bar's choice leaves the bar's as it is", DIM));
+                    rows.push(line("project-budget-note", "At a budget, chats here stop taking messages. Spend is estimated at API prices from this PC's chats", DIM));
                     rows.push(Row { side: "main folder".into(), ..line("project-folder", crate::privacy::place(&pr.folder), TEXT) });
                     for (k, f) in pr.folders.iter().enumerate() {
                         let chips = vec![("Remove", Do::Unfolder(k), "Takes the folder out of the project; its files stay")];
@@ -519,8 +525,8 @@ impl Shell {
             Some(Do::Pick(c)) => match (&mut p.menu, anchor_of) {
                 (Some(m), _) if m.0 == c => m.2.closing = !m.2.closing,
                 (_, Some(a)) => {
-                    let list = [models(), EFFORTS, MODES][c];
-                    let id = open.and_then(|i| self.config.projects.get(i)).map_or("", |pr| [&pr.model, &pr.effort, &pr.mode][c].as_str());
+                    let list = [models(), EFFORTS, MODES, DOLLARS, DOLLARS][c];
+                    let id = open.and_then(|i| self.config.projects.get(i)).map_or("", |pr| [&pr.model, &pr.effort, &pr.mode, &pr.budget[0], &pr.budget[1]][c].as_str());
                     let sel = list.iter().position(|m| m.1 == id).map_or(0, |k| k + 1);
                     p.menu = Some((c, a, Menu { sel, right: true, ..Menu::default() }));
                 }
@@ -559,8 +565,8 @@ impl Shell {
             None => {}
         }
         if let (Some((c, anchor, mut menu)), Some(i)) = (p.menu.take(), open) {
-            let list = [models(), EFFORTS, MODES][c];
-            let items: Vec<String> = std::iter::once(UNSET.to_string()).chain(list.iter().map(|m| m.0.to_string())).collect();
+            let list = [models(), EFFORTS, MODES, DOLLARS, DOLLARS][c];
+            let items: Vec<String> = std::iter::once(unset(c).to_string()).chain(list.iter().map(|m| m.0.to_string())).collect();
             let widest = items.iter().map(|t| ui.measure(t, size, Font::Text)).fold(0.0, f32::max);
             match ui.menu(&mut menu, anchor, false, widest.max(ui.px(120.0)) + ui.px(S32), &items) {
                 Some(k) => {
@@ -569,7 +575,8 @@ impl Shell {
                     *match c {
                         0 => &mut pr.model,
                         1 => &mut pr.effort,
-                        _ => &mut pr.mode,
+                        2 => &mut pr.mode,
+                        _ => &mut pr.budget[c - 3],
                     } = if k == 0 { String::new() } else { list[k - 1].1.to_string() };
                     self.config.save();
                 }

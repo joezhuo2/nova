@@ -25,6 +25,10 @@ mod review;
 mod report;
 mod roles;
 mod rules;
+mod ping;
+mod backup;
+mod budget;
+mod clip;
 mod pr;
 mod pulls;
 mod quick;
@@ -195,6 +199,7 @@ fn turn_began(line: &Value) -> bool {
     matches!(line["type"].as_str(), Some("assistant" | "user" | "stream_event" | "result")) || line["subtype"] == "init"
 }
 
+const BUDGET_EVERY: Duration = Duration::from_secs(60);
 const WAKERS: [&str; 2] = ["ScheduleWakeup", "CronCreate"];
 
 fn rested(since: &mut HashMap<String, Instant>, idle: Vec<String>, now: Instant, after: Duration) -> Vec<String> {
@@ -525,6 +530,10 @@ struct State {
     starts: HashMap<String, Start>,
     calling: VecDeque<calls::Call>,
     called_at: Instant,
+    seconds: HashMap<String, String>,
+    edited: HashMap<String, u32>,
+    budgeted: Option<Instant>,
+    filming: bool,
     nudged: HashSet<String>,
     heard: HashSet<String>,
     resets: Vec<(String, u64)>,
@@ -719,6 +728,8 @@ impl State {
     }
 
     fn said(&mut self, id: &str, text: &str, uuid: Option<String>) {
+        let edits = self.store.get(id).map_or(0, |a| a.edits);
+        self.edited.entry(id.into()).or_insert(edits);
         if let Some(t) = self.shell.config.thread(id).filter(|t| t.resolved) {
             t.resolved = false;
             self.shell.config.save();
@@ -726,12 +737,13 @@ impl State {
         if let (Some(s), Some(id)) = (self.start_of(id), uuid.clone()) {
             s.sent.push(Sent { id, text: text.into(), keep: false });
         }
+        let by = agents::relay::by(text);
         let text = agents::relay::shown(text).unwrap_or_else(|| text.into());
         let streamed = uuid.is_some() && self.store.get(id).is_some_and(|a| agents::acp::provider(&a.model).is_none());
         if streamed && self.store.get(id).is_some_and(|a| a.status != Status::Working) {
             self.store.apply(id, AgentEvent::Doing("Sending your prompt".into()));
         }
-        self.store.apply(id, AgentEvent::Text(Message { user: true, text, thinking: false, id: uuid, unread: streamed, ..Default::default() }));
+        self.store.apply(id, AgentEvent::Text(Message { user: true, text, thinking: false, id: uuid, unread: streamed, by, ..Default::default() }));
         self.store.apply(id, AgentEvent::Status(Status::Working));
         self.scene.sync(&self.store);
     }
@@ -751,6 +763,12 @@ impl State {
             (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{} is paused: resume it on its Projects card to send messages", privacy::project(&p.name))));
             return false;
         }
+        if let Some(folder) = self.store.get(id).map(|a| a.folder.clone())
+            && self.overspent(&folder)
+        {
+            return false;
+        }
+        let project = self.shell.config.project_of(id);
         if let Some(args) = goal::command(text) {
             self.slash(Some(id.into()), "goal", args);
             return true;
@@ -1084,6 +1102,162 @@ impl State {
         self.scene.sync(&self.store);
         self.shell.follow(&mut self.ui, id, &new);
         Some(new)
+    }
+
+    fn ping(&mut self, from: Option<&str>, picks: Vec<ping::Pick>, text: &str) {
+        if let Some(id) = from {
+            self.whole(id);
+        }
+        let (source, many, mut failed) = (from.and_then(|id| self.store.get(id)).cloned(), picks.len() > 1, 0);
+        for pick in &picks {
+            let (mut c, prompt) = match &source {
+                Some(a) => {
+                    let name = agents::acp::provider(&a.model).map_or("Claude", |p| p.0.name);
+                    let said: Vec<(bool, &str)> = a.messages.iter().filter(|m| !m.thinking && !m.aside()).map(|m| (m.user, m.text.as_str())).collect();
+                    let to = agents::handoff::Dest { model: pick.model.clone(), account: None };
+                    (self.handoff_config(a, Some(to)), agents::handoff::carried(&a.title, name, ping::WHY, &said, text))
+                }
+                None => {
+                    let c = self.shell.config.clone();
+                    (Config { model: pick.model.clone(), worktree: c.worktree || many, ..c }, text.to_string())
+                }
+            };
+            if let Some(e) = &pick.effort {
+                c.effort = e.clone();
+            }
+            let Some(new) = self.launch_as(c, &prompt, true) else {
+                failed += 1;
+                continue;
+            };
+            if source.is_some()
+                && let Some(m) = self.starts.get_mut(&new).and_then(|s| s.sent.last_mut())
+            {
+                m.text = text.into();
+            }
+            self.store.apply(&new, AgentEvent::Title(format!("{}: {}", pick.name, agents::named(text))));
+            self.scene.sync(&self.store);
+            self.shell.open_beside(&mut self.ui, new);
+        }
+        if failed == picks.len() {
+            match from {
+                Some(id) => self.shell.set_draft(&mut self.ui, id.into(), text),
+                None => self.shell.open_prompt(&mut self.ui, text),
+            }
+        }
+    }
+
+    fn second_pick(&self, a: &agents::Agent) -> Option<ping::Pick> {
+        let (c, choices) = (&self.shell.config, self.shell.config.model_choices());
+        if !c.second_model.trim().is_empty() {
+            return ping::said(&c.second_model, c, &choices);
+        }
+        let of = |id: &str| agents::acp::provider(id).map(|p| p.0.id);
+        let other = choices.iter().find(|m| of(&m.1) != of(&a.model)).or_else(|| choices.iter().find(|m| m.1 != a.model))?;
+        Some(ping::Pick { model: other.1.clone(), name: other.0.clone(), effort: None })
+    }
+
+    fn second(&mut self, id: &str) {
+        self.whole(id);
+        let Some(a) = self.store.get(id).cloned() else { return };
+        let Some(pick) = self.second_pick(&a) else {
+            (self.shell.notice_ok, self.shell.notice) = (false, Some("There is no other model for a second opinion: set one in Settings > Behaviour".into()));
+            return;
+        };
+        let asked = a.messages.iter().rev().find(|m| m.typed()).map_or("", |m| m.text.as_str());
+        let reply = a.messages.iter().rev().find(|m| !m.user && !m.aside()).map_or("", |m| m.text.as_str());
+        let mut c = self.handoff_config(&a, Some(agents::handoff::Dest { model: pick.model.clone(), account: None }));
+        (c.mode, c.role, c.ultracode) = ("manual".into(), String::new(), false);
+        if let Some(e) = pick.effort {
+            c.effort = e;
+        }
+        let Some(new) = self.launch_as(c, &ping::second(asked, reply, &a.files.keys().cloned().collect::<Vec<_>>()), false) else { return };
+        self.store.apply(&new, AgentEvent::Title(format!("Second opinion: {}", a.title)));
+        self.store.called.insert(new.clone(), id.into());
+        self.seconds.insert(new, pick.name.clone());
+        self.scene.sync(&self.store);
+        (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("{} is reading the changes for a second opinion", pick.name)));
+    }
+
+    fn seconded(&mut self, fired: &[(String, Alert)]) {
+        if fired.iter().any(|f| f.1 == Alert::Finished) {
+            self.budgets();
+        }
+        for (id, kind) in fired.iter().filter(|f| matches!(f.1, Alert::Finished | Alert::Failed)) {
+            if let Some(name) = self.seconds.remove(id) {
+                let said = self.store.get(id).and_then(|a| a.messages.iter().rev().find(|m| !m.user && !m.aside() && !m.marker)).map(|m| m.text.clone());
+                let Some(caller) = self.store.called.get(id).cloned() else { continue };
+                let (ok, text) = match said.filter(|_| *kind == Alert::Finished) {
+                    Some(t) => (true, format!("**Second opinion from {name}**\n\n{t}")),
+                    None => (false, format!("{name} could not give a second opinion: open its chat to see why")),
+                };
+                let first = text.lines().filter(|l| !l.is_empty()).nth(1).map_or_else(|| text.clone(), |l| format!("{name}: {l}"));
+                (self.shell.notice_ok, self.shell.notice) = (ok, Some(ui::inspect::short(&first, 140).to_string()));
+                self.store.apply(&caller, AgentEvent::Text(Message { user: false, text, ..Default::default() }));
+                continue;
+            }
+            let edits = self.store.get(id).map_or(0, |a| a.edits);
+            let before = self.edited.remove(id).unwrap_or(edits);
+            let c = &self.shell.config;
+            let plain = self.store.get(id).is_some_and(|a| a.parent.is_none()) && self.drivers.iter().any(|d| d.id == *id);
+            let led = self.store.called.contains_key(id) || self.shell.goals.contains_key(id) || c.projects.iter().any(|p| p.coordinator == *id);
+            if c.second_opinion && *kind == Alert::Finished && edits > before && plain && !led && !self.demo {
+                self.second(id);
+            }
+        }
+    }
+
+    fn budgets(&mut self) {
+        let c = &self.shell.config;
+        if self.demo || !c.projects.iter().any(|p| budget::limits(p).iter().any(Option::is_some)) {
+            self.shell.config.over.clear();
+            return;
+        }
+        let files = usage::lock(&self.shell.history.hub).files.clone();
+        let (now, offset) = (context::now(), platform::utc_offset());
+        let over = c.projects.iter().filter(|p| budget::limits(p).iter().any(Option::is_some)).filter_map(|p| Some((p.folder.clone(), budget::over(p, budget::spent(&files, &p.folder.display().to_string(), now, offset))?)));
+        self.shell.config.over = over.collect();
+        if self.budgeted.is_none_or(|t| t.elapsed() > BUDGET_EVERY) {
+            self.budgeted = Some(Instant::now());
+            self.shell.read_usage();
+        }
+    }
+
+    fn overspent(&mut self, folder: &std::path::Path) -> bool {
+        self.budgets();
+        let home = config::home_of(folder);
+        let c = &self.shell.config;
+        let Some((at, why)) = c.over.iter().find(|o| home.starts_with(&o.0)) else { return false };
+        let name = c.projects.iter().find(|p| p.folder == *at).map_or(String::new(), |p| privacy::project(&p.name).to_string());
+        (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{name} {why}")));
+        true
+    }
+
+    fn back_up(&mut self) {
+        config::finish_saves();
+        self.shell.config.save();
+        config::finish_saves();
+        let day = {
+            let (y, m, d) = usage::civil(context::now() as i64 / 86_400);
+            format!("{y}-{m:02}-{d:02}")
+        };
+        let name = format!("nova-settings-{day}.toml");
+        let Some(to) = stall::aside(|| rfd::FileDialog::new().set_parent(&*self.window).set_file_name(&name).add_filter("Nova settings", &["toml"]).save_file()) else { return };
+        (self.ui.input.down, self.dragging) = (false, false);
+        (self.shell.notice_ok, self.shell.notice) = match backup::save(&to) {
+            Ok(()) => (true, Some(format!("Settings saved to {}", privacy::place(&to)))),
+            Err(e) => (false, Some(format!("Could not save the backup: {e}"))),
+        };
+    }
+
+    fn restore_backup(&mut self) {
+        let Some(from) = stall::aside(|| rfd::FileDialog::new().set_parent(&*self.window).add_filter("Nova settings", &["toml"]).pick_file()) else { return };
+        (self.ui.input.down, self.dragging) = (false, false);
+        self.shell.config.save();
+        config::finish_saves();
+        (self.shell.notice_ok, self.shell.notice) = match backup::restore(&from) {
+            Ok(()) => (true, Some("Settings restored. Quit Nova and open it again to use them; settings you change before that are not kept".into())),
+            Err(e) => (false, Some(format!("Nothing was restored: {e}"))),
+        };
     }
 
     fn carry_dirs(&mut self, id: &str) {
@@ -1545,6 +1719,9 @@ impl State {
                 }
             }
             self.shell.roots = roots;
+            if first {
+                self.budgets();
+            }
         }
         for watcher in &mut self.watchers {
             watcher.limit = self.shell.config.max_strands as usize;
@@ -1726,6 +1903,7 @@ impl State {
         }
         goals_fired(&self.shell.goals, &mut fired);
         self.joint_turns(&fired);
+        self.seconded(&fired);
         fired.iter().filter(|f| matches!(f.1, Alert::Finished | Alert::Failed)).for_each(|f| self.learn(&f.0));
         let told = self.report(&fired);
         let news: HashMap<String, (toast::Kind, [String; 2])> = fired.iter().filter_map(|(id, _)| self.shell.goals.get_mut(id)?.news().map(|(kind, what, why)| (id.clone(), (kind, [what.into(), toast::clean(why, 2, 180)])))).collect();
@@ -3070,6 +3248,7 @@ impl State {
             schedule::align(&mut self.shell.config.schedules, platform::utc_offset());
         }
         if self.shell.config.schedules.iter().any(|s| s.next <= now) {
+            self.budgets();
             let due = schedule::due(&mut self.shell.config.schedules, now, platform::utc_offset());
             for i in due.into_iter().filter(|_| fire && self.schedules) {
                 if !self.schedule_paused(&self.shell.config.schedules[i]) {
@@ -3252,6 +3431,9 @@ impl State {
                 return None;
             }
         };
+        if self.overspent(&folder) {
+            return None;
+        }
         let own = c.worktree && !self.demo && !make::is(&c.model) && agents::acp::provider(&c.model).is_some();
         let folder = own.then(|| joint::tree::plan(&folder, &agents::named(prompt))).flatten().unwrap_or(folder);
         let home = config::home_of(&folder);
@@ -3759,6 +3941,14 @@ impl State {
             }
             if let Some(distro) = line.as_ref().filter(|l| l["type"] == "nova_waking").and_then(|l| l["distro"].as_str()) {
                 (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("Starting WSL ({}): this goes ahead once it is up", privacy::server(&distro))));
+                continue;
+            }
+            if let Some(l) = line.as_ref().filter(|l| l["type"] == "nova_clip") {
+                self.filming = false;
+                (self.shell.notice_ok, self.shell.notice) = match l["saved"].as_str() {
+                    Some(path) => (true, Some(format!("Saved the replay to {}", privacy::place(std::path::Path::new(path))))),
+                    None => (false, Some(format!("Could not make the replay: {}", l["error"].as_str().unwrap_or_default()))),
+                };
                 continue;
             }
             if let Some(distro) = line.as_ref().filter(|l| l["type"] == "nova_woke").and_then(|l| l["distro"].as_str()) {
@@ -4269,7 +4459,8 @@ impl State {
             return None;
         }
         let folder = match action {
-            Action::Launch(_) => self.shell.config.folder.clone(),
+            Action::Launch(_) | Action::Ping(None, ..) => self.shell.config.folder.clone(),
+            Action::Ping(Some(id), ..) => self.store.get(id).map(|a| a.folder.clone()),
             Action::Send(id, _) | Action::Work(id, ..) if !self.drivers.iter().any(|d| d.id == *id) => self.store.get(id).map(|a| a.folder.clone()),
             Action::Lead(folder, _) => Some(folder.clone()),
             _ => None,
@@ -4303,6 +4494,10 @@ impl State {
         };
         match action {
             Some(Action::Launch(prompt)) => self.launch(&prompt),
+            Some(Action::Ping(from, picks, text)) => self.ping(from.as_deref(), picks, &text),
+            Some(Action::Second(id)) => self.second(&id),
+            Some(Action::Backup) => self.back_up(),
+            Some(Action::Restore) => self.restore_backup(),
             Some(Action::Task(folder, prompt, act)) => self.task(folder, &prompt, act),
             Some(Action::Send(id, text)) => {
                 let run = schedule::behind(&self.shell.config.schedules, &id, &text).cloned();
@@ -4356,6 +4551,23 @@ impl State {
                 let (tx, home, roots, proxy) = (self.exported.0.clone(), std::env::home_dir().unwrap_or_default(), self.shell.roots.clone(), self.proxy.clone());
                 std::thread::spawn(move || {
                     _ = tx.send(agents::export::save(&home, &roots, &id, &title));
+                    _ = proxy.send_event(UserEvent::Lines);
+                });
+            }
+            Some(Action::Clip(id, title)) => {
+                let (tx, home, roots, proxy) = (self.lines.0.clone(), std::env::home_dir().unwrap_or_default(), self.shell.roots.clone(), self.proxy.clone());
+                if self.filming {
+                    (self.shell.notice_ok, self.shell.notice) = (false, Some("A replay is being made already: wait until it is saved".into()));
+                    return;
+                }
+                self.filming = true;
+                (self.shell.notice_ok, self.shell.notice) = (true, Some("Making the replay: it is saved to Downloads in a minute or less".into()));
+                std::thread::spawn(move || {
+                    let said = match std::panic::catch_unwind(|| clip::save(&home, &roots, &id, &title)).unwrap_or_else(|_| Err("the graphics driver did not draw it".into())) {
+                        Ok(path) => serde_json::json!({"type": "nova_clip", "saved": path}),
+                        Err(e) => serde_json::json!({"type": "nova_clip", "error": e}),
+                    };
+                    _ = tx.send((String::new(), Some(said)));
                     _ = proxy.send_event(UserEvent::Lines);
                 });
             }
@@ -5954,6 +6166,10 @@ impl ApplicationHandler<UserEvent> for App {
             starts: HashMap::new(),
             calling: VecDeque::new(),
             called_at: Instant::now(),
+            seconds: HashMap::new(),
+            edited: HashMap::new(),
+            budgeted: None,
+            filming: false,
             nudged: HashSet::new(),
             heard: HashSet::new(),
             resets: Vec::new(),

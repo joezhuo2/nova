@@ -82,7 +82,8 @@ pub struct Renderer {
     born: Instant,
     missed: u32,
     instance: wgpu::Instance,
-    surface: wgpu::Surface<'static>,
+    surface: Option<wgpu::Surface<'static>>,
+    film: Option<(wgpu::Texture, wgpu::Buffer)>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
@@ -214,9 +215,11 @@ impl Targets {
     }
 }
 
+pub const FILM: (u32, u32) = (1280, 720);
+
 struct Gpu {
     instance: wgpu::Instance,
-    surface: wgpu::Surface<'static>,
+    surface: Option<wgpu::Surface<'static>>,
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -224,15 +227,15 @@ struct Gpu {
 }
 
 impl Gpu {
-    async fn open(window: &Arc<Window>, backends: Option<wgpu::Backends>) -> Result<Self, String> {
+    async fn open(window: Option<&Arc<Window>>, backends: Option<wgpu::Backends>) -> Result<Self, String> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         desc.backends = backends.unwrap_or(desc.backends);
         let instance = wgpu::Instance::new(desc);
-        let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
+        let surface = window.map(|w| instance.create_surface(w.clone())).transpose().map_err(|e| e.to_string())?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower),
-                compatible_surface: Some(&surface),
+                compatible_surface: surface.as_ref(),
                 force_fallback_adapter: false,
                 apply_limit_buckets: false,
             })
@@ -245,19 +248,65 @@ impl Gpu {
             .request_device(&wgpu::DeviceDescriptor { required_limits, memory_hints, ..Default::default() })
             .await
             .map_err(|e| e.to_string())?;
-        let size = window.inner_size();
-        let config = surface
-            .get_default_config(&adapter, size.width.clamp(1, widest), size.height.clamp(1, widest))
-            .ok_or("the window cannot be drawn on")?;
+        let config = match surface.as_ref().zip(window) {
+            Some((surface, window)) => {
+                let size = window.inner_size();
+                surface.get_default_config(&adapter, size.width.clamp(1, widest), size.height.clamp(1, widest)).ok_or("the window cannot be drawn on")?
+            }
+            None => wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                format: wgpu::TextureFormat::Bgra8UnormSrgb,
+                color_space: Default::default(),
+                width: FILM.0,
+                height: FILM.1,
+                present_mode: wgpu::PresentMode::AutoVsync,
+                desired_maximum_frame_latency: 1,
+                alpha_mode: wgpu::CompositeAlphaMode::Auto,
+                view_formats: Vec::new(),
+            },
+        };
         Ok(Gpu { instance, surface, adapter, device, queue, config })
     }
 }
 
 impl Renderer {
     pub async fn new(window: Arc<Window>, scene: &Scene) -> Result<Self, String> {
+        Self::make(Some(&window), scene).await
+    }
+
+    pub async fn offscreen(scene: &Scene) -> Result<Self, String> {
+        let mut r = Self::make(None, scene).await?;
+        let (width, height) = FILM;
+        let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        let film = r.device.create_texture(&wgpu::TextureDescriptor { label: Some("film"), size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: r.config.format, usage, view_formats: &[] });
+        let usage = wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ;
+        let back = r.device.create_buffer(&wgpu::BufferDescriptor { label: Some("film back"), size: u64::from(width * height * 4), usage, mapped_at_creation: false });
+        r.film = Some((film, back));
+        Ok(r)
+    }
+
+    pub fn shot(&mut self, scene: &Scene, ui: &mut Ui) -> Result<Vec<u8>, String> {
+        self.shown = None;
+        self.render(scene, &Galaxy::default(), ui, 1.0, (Vec2::ZERO, 0.0), true, false);
+        let (film, back) = self.film.as_ref().ok_or("nothing to draw on")?;
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(FILM.0 * 4), rows_per_image: None };
+        enc.copy_texture_to_buffer(film.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: back, layout }, film.size());
+        self.queue.submit([enc.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        back.slice(..).map_async(wgpu::MapMode::Read, move |r| _ = tx.send(r));
+        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
+        rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        let pixels = back.slice(..).get_mapped_range().map_err(|e| e.to_string())?.to_vec();
+        back.unmap();
+        Ok(pixels)
+    }
+
+    async fn make(window: Option<&Arc<Window>>, scene: &Scene) -> Result<Self, String> {
         let first = if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() { Some(wgpu::Backends::DX12) } else { None };
-        let gpu = match Gpu::open(&window, first).await {
-            Err(_) if first.is_some() => Gpu::open(&window, None).await?,
+        let gpu = match Gpu::open(window, first).await {
+            Err(_) if first.is_some() => Gpu::open(window, None).await?,
             gpu => gpu?,
         };
         let Gpu { instance, surface, adapter, device, queue, mut config } = gpu;
@@ -266,11 +315,13 @@ impl Renderer {
         let lost = Arc::new(AtomicBool::new(false));
         let flag = lost.clone();
         device.set_device_lost_callback(move |_, _| flag.store(true, Ordering::Relaxed));
-        let caps = surface.get_capabilities(&adapter);
-        config.format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
+        if let Some(surface) = &surface {
+            let caps = surface.get_capabilities(&adapter);
+            config.format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
+        }
         config.present_mode = wgpu::PresentMode::AutoVsync;
         config.desired_maximum_frame_latency = 1;
-        surface.configure(&device, &config);
+        surface.iter().for_each(|s| s.configure(&device, &config));
 
         let scene_mod = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
         let post_mod = device.create_shader_module(wgpu::include_wgsl!("post.wgsl"));
@@ -286,16 +337,6 @@ impl Renderer {
             contents: bytemuck::cast_slice(&scene.stars),
             usage: wgpu::BufferUsages::STORAGE,
         });
-        let star_pipe = pipeline(&device, None, &scene_mod, "vs_star", "fs_star", HDR, Some(ADD));
-        let nucleus_pipe = pipeline(&device, None, &scene_mod, "vs_nucleus", "fs_nucleus", HDR, Some(ADD));
-        let strand_pipe = pipeline_of(wgpu::PrimitiveTopology::TriangleStrip, &device, None, &scene_mod, "vs_strand", "fs_strand", HDR, Some(ADD));
-        let note_pipe = pipeline(&device, None, &scene_mod, "vs_note", "fs_note", HDR, Some(ADD));
-        let link_pipe = pipeline(&device, None, &scene_mod, "vs_link", "fs_link", HDR, Some(ADD));
-        let g = globals.as_entire_binding();
-        let star_bg = bind_group(&device, &star_pipe.get_bind_group_layout(0), &[g.clone(), stars.as_entire_binding()]);
-        let nucleus_bg = bind_group(&device, &nucleus_pipe.get_bind_group_layout(0), &[g.clone()]);
-        let (points, strands, strand_bg) = Self::strand_buffers(&device, &globals, &strand_pipe, FIRST_STRANDS);
-
         let post_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("post"),
             entries: &[
@@ -322,10 +363,27 @@ impl Renderer {
             bind_group_layouts: &[Some(&post_bgl)],
             immediate_size: 0,
         });
-        let down_first = pipeline(&device, Some(&post_layout), &post_mod, "vs_full", "fs_down_first", HDR, None);
-        let down = pipeline(&device, Some(&post_layout), &post_mod, "vs_full", "fs_down", HDR, None);
-        let up = pipeline(&device, Some(&post_layout), &post_mod, "vs_full", "fs_up", HDR, Some(ADD));
-        let composite = pipeline(&device, None, &post_mod, "vs_full", "fs_composite", config.format, None);
+        let (dev, scene_mod, post_mod, layout, format) = (&device, &scene_mod, &post_mod, Some(&post_layout), config.format);
+        let scene_pipe = |vs, fs| pipeline(dev, None, scene_mod, vs, fs, HDR, Some(ADD));
+        let (star_pipe, nucleus_pipe, strand_pipe, note_pipe, link_pipe, down_first, down, up, composite, mut ui) = std::thread::scope(|s| {
+            let star = s.spawn(move || scene_pipe("vs_star", "fs_star"));
+            let nucleus = s.spawn(move || scene_pipe("vs_nucleus", "fs_nucleus"));
+            let strand = s.spawn(move || pipeline_of(wgpu::PrimitiveTopology::TriangleStrip, dev, None, scene_mod, "vs_strand", "fs_strand", HDR, Some(ADD)));
+            let note = s.spawn(move || scene_pipe("vs_note", "fs_note"));
+            let link = s.spawn(move || scene_pipe("vs_link", "fs_link"));
+            let down_first = s.spawn(move || pipeline(dev, layout, post_mod, "vs_full", "fs_down_first", HDR, None));
+            let down = s.spawn(move || pipeline(dev, layout, post_mod, "vs_full", "fs_down", HDR, None));
+            let up = s.spawn(move || pipeline(dev, layout, post_mod, "vs_full", "fs_up", HDR, Some(ADD)));
+            let composite = s.spawn(move || pipeline(dev, None, post_mod, "vs_full", "fs_composite", format, None));
+            let ui = UiRenderer::new(dev, &queue, format);
+            let made = |h: std::thread::ScopedJoinHandle<wgpu::RenderPipeline>| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+            (made(star), made(nucleus), made(strand), made(note), made(link), made(down_first), made(down), made(up), made(composite), ui)
+        });
+        let g = globals.as_entire_binding();
+        let star_bg = bind_group(&device, &star_pipe.get_bind_group_layout(0), &[g.clone(), stars.as_entire_binding()]);
+        let nucleus_bg = bind_group(&device, &nucleus_pipe.get_bind_group_layout(0), &[g.clone()]);
+        let (points, strands, strand_bg) = Self::strand_buffers(&device, &globals, &strand_pipe, FIRST_STRANDS);
+
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -333,7 +391,6 @@ impl Renderer {
         });
 
         let targets = Self::targets(&device, &wgpu::SurfaceConfiguration { width: SMALL.0, height: SMALL.1, ..config.clone() }, &post_bgl, &composite, &sampler);
-        let mut ui = UiRenderer::new(&device, &queue, config.format);
         ui.set_backdrop(&device, targets.backdrop(), &targets.hdr);
         Ok(Renderer {
             lost,
@@ -342,6 +399,7 @@ impl Renderer {
             adapter: format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type),
             instance,
             surface,
+            film: None,
             device,
             queue,
             config,
@@ -505,7 +563,7 @@ impl Renderer {
         }
         self.config.width = width;
         self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
+        self.surface.iter().for_each(|s| s.configure(&self.device, &self.config));
         self.shown = None;
     }
 
@@ -559,7 +617,8 @@ impl Renderer {
 
     fn acquire(&mut self) -> (Duration, Option<wgpu::SurfaceTexture>) {
         let wait = Instant::now();
-        let got = self.surface.get_current_texture();
+        let Some(surface) = &self.surface else { return (Duration::ZERO, None) };
+        let got = surface.get_current_texture();
         self.missed = match got {
             wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Validation => self.missed + 1,
             _ => 0,
@@ -571,7 +630,7 @@ impl Renderer {
         let frame = match got {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => Some(f),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.device, &self.config);
+                surface.configure(&self.device, &self.config);
                 None
             }
             _ => None,
@@ -686,9 +745,14 @@ impl Renderer {
         }
 
         let (waited, frame) = self.acquire();
-        let Some(frame) = frame else { return waited };
-        self.ui.prepare(&self.device, &self.queue, ui, size, words);
-        let out = frame.texture.create_view(&Default::default());
+        let out = match (&frame, &self.film) {
+            (Some(f), _) => f.texture.create_view(&Default::default()),
+            (None, Some((film, _))) => film.create_view(&Default::default()),
+            (None, None) => return waited,
+        };
+        if frame.is_some() {
+            self.ui.prepare(&self.device, &self.queue, ui, size, words);
+        }
         let mut enc = self.device.create_command_encoder(&Default::default());
         let t = &self.targets;
         let stars = scene.shown_stars.min(scene.stars.len()) as f32 * (1.0 - 0.75 * galaxy.shown);
@@ -739,10 +803,12 @@ impl Renderer {
             p.set_pipeline(&self.composite);
             p.set_bind_group(0, &t.composite, &[]);
             p.draw(0..3, 0..1);
-            self.ui.draw(&mut p);
+            if frame.is_some() {
+                self.ui.draw(&mut p);
+            }
         }
         self.queue.submit([enc.finish()]);
-        self.queue.present(frame);
+        frame.into_iter().for_each(|f| self.queue.present(f));
         self.shown = look.map(|l| (l, Instant::now()));
         waited
     }

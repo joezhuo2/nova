@@ -272,6 +272,10 @@ impl Costs {
     }
 }
 
+pub fn priced(model: &str, tokens: &Tokens) -> f64 {
+    dollars(&Call { model: model.into(), tokens: *tokens, ..Call::default() }).unwrap_or(0.0)
+}
+
 pub fn words(dollars: f64) -> String {
     if dollars < 0.01 { "<$0.01".into() } else { format!("~${dollars:.2}") }
 }

@@ -260,6 +260,13 @@ Proposed notes are decided in Orbit or Console's Notes tab.
   dimmed with the plan it is not on, and cannot be picked.
 - Pick a folder with the native folder dialog or the recent list. With no
   folder, the agent runs in its own scratch directory.
+- **Ask another model**: start a message with `@` and a model's name, such as
+  `@opus` or `@astra`. Each model you name answers in its own chat beside this
+  one, with the last messages of the conversation. Several models in a new
+  prompt in a git repository each get their own worktree; from a chat they share
+  its folder. The name must come first, so text that only mentions a model sends
+  as usual, and a subagent's name wins over a model's. Settings > Behaviour >
+  **Keywords for models** adds your own, such as `g = gemini-4-hydrogen xhigh`.
 - In the message box, `@` picks a file, `!` runs a shell command and sends its
   output, and `#` adds a line to the folder's `CLAUDE.md`. `Ctrl+R` searches
   earlier prompts.
@@ -612,6 +619,10 @@ Proposed notes are decided in Orbit or Console's Notes tab.
 - A message of yours longer than 11 lines shows its first 8 lines with **Show
   more** under them; a click shows all of it, **Show less** folds it again, and a
   search match inside opens it.
+- What Nova, a subagent, another chat or a background task wrote into a chat is a
+  row like a tool call: a name (Nova, Subagent, Chat or Task), then the text, on
+  the same connecting line as the calls around it. It follows their fold, and
+  opens on a click when there is more to read.
 - What happened between two messages (thinking, tool calls, file changes,
   hook notes, pictures and documents) has one line above it that counts it,
   with a caret. Click the line to hide or show all of it. A hook's note, such
@@ -671,6 +682,18 @@ Proposed notes are decided in Orbit or Console's Notes tab.
   changes** brings them back while Nova stays open. All of it works in a chat
   on an SSH or WSL machine too, where a created file goes to that machine's
   trash.
+- **Second opinion**: a row in the ⋯ menu of a chat that changed files. Another
+  model reads the changes in its own chat under this one, asks before it runs
+  anything, and its answer comes back into this chat. Settings > Behaviour picks
+  the model (a model of another provider when empty) and has a switch, off by
+  default, that asks after each turn that changed files. Chats with a goal,
+  coordinators and chats that other chats started are left out of the switch.
+- **Save a replay**: a row in the ⋯ menu of a Claude chat. Nova draws the session
+  in Orbit as a 15 second video with the waiting cut out, and saves it in
+  Downloads as MP4, or as GIF on macOS and Linux.
+- **Pinned messages**: the pin that shows when you rest on a message keeps it as a
+  line at the top of the chat. The newest three show; a click goes to the
+  message, and the cross unpins it. Pins stay after a restart and a handoff.
 - **Handoff**: the row in a chat's ⋯ menu, or `Alt+G`, opens a list of every
   signed-in provider and model with the chat's own model picked, so `Enter`
   keeps it. Nova then asks the chat for a summary and starts a fresh chat from
@@ -1596,6 +1619,8 @@ Proposed notes are decided in Orbit or Console's Notes tab.
 
 ## Usage and tray
 
+- The rings' tooltip says when a limit is full at the pace of the last hour (of
+  the whole window for the weekly limit), or that it lasts until the reset.
 - The bottom bar shows usage as two rings, the 5-hour window inside and the
   week outside. Each turns yellow past 60%, amber past 75% and red past
   90%. Rest the pointer on a provider's rings for its limits with their time to
@@ -1785,7 +1810,7 @@ forgets the project (with Undo) and never touches its folder.
 | Instructions | The folder's `CLAUDE.md`, read at the start of every chat there |
 | Pinned files | Files sent as `@path` mentions with the first message of every new chat in the folder; the chat shows that message without them. Click one to preview, edit and save it there |
 | Memory | Every memory file Claude loads there, to edit, create and delete |
-| Settings | Default model, effort and permission mode, the project's other folders, and its own long-term notes folder |
+| Settings | Default model, effort and permission mode, a daily and a monthly budget, the project's other folders, and its own long-term notes folder |
 | Design | The project's own design system: a filled field wins over the one in Settings > Behaviour, an empty one uses it. A design file in the project, such as `DESIGN.md`, is read first by agents and wins over the fields; agents are told its full path (in a worktree, the worktree's own copy) once the file is there. It counts in all folders of the project and their worktrees, also while the switch in Settings is off. **Reset** clears the project's own values (with Undo), and the switch turns the design system off for this project |
 | Threads | The coordinator, its task list, the threads it started, and other chats in the folder |
 
@@ -1905,6 +1930,14 @@ finishes, fails or needs you. Ask it in the chat for more or fewer updates.
 and the project's scheduled prompts. Your own chats in the folder keep running.
 **Resume** tells the coordinator which threads were stopped, so it can carry them
 on.
+
+### Budget
+
+The project's Settings tab has a **Daily budget** and a **Monthly budget**. When
+the chats in its folder reach one, they take no messages and no new chat starts
+there until the next day or month, and a notice says so. Nova estimates the
+spend at API prices from the session files on this PC and looks again after each
+turn, so a running turn can go past the budget.
 
 ### Several folders
 

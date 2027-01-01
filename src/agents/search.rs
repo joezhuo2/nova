@@ -322,7 +322,7 @@ fn search(roots: &[PathBuf], query: &str, found: Option<&Weak<Mutex<Found>>>, wa
             let (next, stop, changed) = (AtomicUsize::new(0), AtomicBool::new(false), AtomicBool::new(false));
             let worker = || {
                 if warm {
-                    low_priority();
+                    crate::platform::low_priority(true);
                 }
                 while !stop.load(Ordering::SeqCst) && alive() {
                     let i = next.fetch_add(1, Ordering::SeqCst);
@@ -386,20 +386,6 @@ fn search(roots: &[PathBuf], query: &str, found: Option<&Weak<Mutex<Found>>>, wa
     }
     whole
 }
-
-#[cfg(windows)]
-fn low_priority() {
-    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_IDLE};
-    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE) };
-}
-
-#[cfg(target_os = "linux")]
-fn low_priority() {
-    unsafe { libc::nice(19) };
-}
-
-#[cfg(not(any(windows, target_os = "linux")))]
-fn low_priority() {}
 
 pub fn warm(roots: Vec<PathBuf>) {
     std::thread::spawn(move || {

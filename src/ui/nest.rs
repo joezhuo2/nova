@@ -101,7 +101,7 @@ fn roots(store: &Store) -> impl Iterator<Item = &Agent> {
 
 pub fn sign(store: &Store, olds: &[Old], config: &Config) -> u64 {
     let mut h = super::hasher();
-    (olds.as_ptr() as usize, olds.len(), &config.folder, &config.recent, &config.archived_folders).hash(&mut h);
+    (olds.as_ptr() as usize, olds.len(), &config.folder, &config.recent, &config.archived_folders, &config.merged_folders).hash(&mut h);
     config.projects.iter().for_each(|p| (&p.folder, &p.folders).hash(&mut h));
     roots(store).for_each(|a| (&a.id, a.home.as_os_str(), &a.made_by, a.scripted, a.source == Source::Spawned, store.called.get(&a.id)).hash(&mut h));
     h.finish()
@@ -145,7 +145,14 @@ pub fn nest(store: &Store, olds: &[Old], config: &Config, made: &HashMap<String,
         name.rmatch_indices('-').map(|(i, _)| f.with_file_name(&name[..i])).find(|d| homes.contains(d.as_path()))
     };
     let mine = homes.iter().filter(|f| !projects.contains(**f) && !chosen.contains(**f));
-    let moved: HashMap<PathBuf, PathBuf> = mine.filter_map(|f| Some((f.to_path_buf(), if in_wsl(f) { beside(f) } else { owner(f) }?))).collect();
+    let mut moved: HashMap<PathBuf, PathBuf> = mine.filter_map(|f| Some((f.to_path_buf(), if in_wsl(f) { beside(f) } else { owner(f) }?))).collect();
+    let mut merged: HashSet<&OsStr> = HashSet::default();
+    for f in homes.iter().filter(|_| !config.merged_folders.is_empty()) {
+        if let Some(to) = config.merged_into(moved.get(*f).map_or(*f, PathBuf::as_path)) {
+            moved.insert(f.to_path_buf(), to.clone());
+            merged.insert(f.as_os_str());
+        }
+    }
     let row = |f: &Path| moved.get(f).cloned().unwrap_or_else(|| f.into());
     let by_hand: HashSet<&OsStr> = all.values().filter(|o| o.hand && o.by.is_none()).map(|o| o.home.as_os_str()).collect();
     let own: HashSet<PathBuf> = chosen.into_iter().chain(by_hand.into_iter().map(|f| row(Path::new(f)))).filter(|f| !crate::usage::placed(&f.to_string_lossy())).collect();
@@ -154,7 +161,7 @@ pub fn nest(store: &Store, olds: &[Old], config: &Config, made: &HashMap<String,
     // thousands of chats share a few folders, and comparing paths part by part is slow, so each folder is looked at once
     let spots: HashMap<&OsStr, Spot> = homes.iter().map(|f| {
         let moved = moved.get(*f);
-        let spot = Spot { top: top(f), rows: top(moved.map_or(*f, PathBuf::as_path)), moved, scratch: scratch(f), away: config.put_away(f) };
+        let spot = Spot { top: top(f), rows: merged.contains(f.as_os_str()) || top(moved.map_or(*f, PathBuf::as_path)), moved, scratch: scratch(f), away: config.put_away(f) };
         (f.as_os_str(), spot)
     }).collect();
     let spot = |o: &One| &spots[o.home.as_os_str()];
@@ -238,6 +245,20 @@ mod tests {
 
     fn seat<'a>(n: &'a Nest, id: &str) -> Option<(&'a str, &'a str)> {
         n.under.get(id).map(|s| (s.parent.as_str(), s.name.as_str()))
+    }
+
+    #[test]
+    fn a_folder_dropped_on_another_gives_it_all_its_chats_until_it_is_taken_out() {
+        let olds = [old("a", "/w/api", None, true), old("b", "/w/web", None, true), old("c", "/w/docs", None, true)];
+        let mut config = Config { folder_order: vec!["/w/web".into(), "/w/api".into()], ..Config::default() };
+        config.merge_folder(Path::new("/w/web"), Path::new("/w/api"));
+        assert_eq!(groups(&settled(&olds, &config)), [("/w/api", vec!["a", "b"]), ("/w/docs", vec!["c"])]);
+        config.merge_folder(Path::new("/w/api"), Path::new("/w/docs"));
+        assert_eq!(groups(&settled(&olds, &config)), [("/w/docs", vec!["a", "b", "c"])], "what was dropped on it before goes along");
+        config.merge_folder(Path::new("/w/docs"), Path::new("/w/api"));
+        assert_eq!(groups(&settled(&olds, &config)), [("/w/api", vec!["a", "b", "c"])], "the other way round is no loop");
+        config.merged_folders.clear();
+        assert_eq!(groups(&settled(&olds, &config)).len(), 3);
     }
 
     #[test]

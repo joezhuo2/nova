@@ -1,4 +1,4 @@
-use super::{Agent, AgentEvent, Message, Source, Status, Store};
+use super::{Agent, AgentEvent, By, Message, Source, Status, Store};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
@@ -227,7 +227,7 @@ pub fn events(c: &Chat) -> Vec<AgentEvent> {
 }
 
 fn said(all: &[(bool, String, u64)]) -> Vec<AgentEvent> {
-    all.iter().map(|(user, text, at)| AgentEvent::Text(Message { user: *user, text: text.clone(), at: *at, ..Default::default() })).collect()
+    all.iter().map(|(user, text, at)| AgentEvent::Text(Message { user: *user, text: text.clone(), at: *at, by: if *user { super::relay::by(text) } else { By::User }, ..Default::default() })).collect()
 }
 
 pub fn why(c: &Chat) -> String {

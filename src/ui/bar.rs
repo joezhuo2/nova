@@ -36,6 +36,8 @@ mod memory_card;
 mod vault_card;
 #[path = "sky_view.rs"]
 mod sky_view;
+#[path = "extra_rows.rs"]
+mod extra_rows;
 #[path = "vault_rows.rs"]
 mod vault_rows;
 #[path = "skills_card.rs"]
@@ -445,6 +447,7 @@ const MAXIMIZE: &str = "\u{E922}";
 const RESTORE: &str = "\u{E923}";
 const CLOSE: &str = "\u{E8BB}";
 pub(super) const PIN: &str = "\u{E718}";
+const PINS_SHOWN: usize = 3;
 pub(super) const PINNED: &str = "\u{E842}";
 const FOLDER: usize = 10;
 const SECRET: usize = 11;
@@ -669,6 +672,11 @@ fn mode_id(mode: &str) -> &str {
 
 pub enum Action {
     Launch(String),
+    Ping(Option<String>, Vec<crate::ping::Pick>, String),
+    Second(String),
+    Clip(String, String),
+    Backup,
+    Restore,
     Send(String, String),
     Work(String, String, crate::workflows::Act),
     Answer(String, bool, Option<Value>),
@@ -740,6 +748,7 @@ type Undone = (crate::agents::undo::Saved, Vec<PathBuf>, String);
 
 pub struct Shell {
     pub config: Config,
+    pace: super::pace::Pace,
     pub commands: HashMap<PathBuf, Vec<(String, String)>>,
     pub latest_commands: Vec<(String, String)>,
     pub want: Option<PathBuf>,
@@ -1933,9 +1942,9 @@ fn find_chat(ui: &mut Ui, p: &mut Panel, input: usize, a: &Agent, bar: Rect) -> 
     let pins = ui.pins.clone();
     for (i, m) in a.messages.iter().enumerate().rev().filter(|m| !query.is_empty() && !m.1.marker) {
         let text = inspect::shown_text(m, &pins);
-        let sent = if m.user { ui.attached(text) } else { None };
+        let sent = if m.typed() { ui.attached(text) } else { None };
         let text = sent.as_ref().map_or(text, |s| &s.0);
-        let (quotes, text) = if m.user && !m.thinking { quote::parts(text) } else { (Vec::new(), text) };
+        let (quotes, text) = if m.typed() { quote::parts(text) } else { (Vec::new(), text) };
         let n = quotes.iter().map(|(quote, q)| ui.occurrences(q, *quote)).sum::<usize>() + ui.occurrences(text, !m.user && !m.thinking);
         found.extend((0..n).rev().map(|k| (false, i, k)));
     }
@@ -2292,6 +2301,7 @@ impl Shell {
         Shell {
             want: Some(config.folder.clone().unwrap_or_default()),
             config,
+            pace: Default::default(),
             commands: HashMap::new(),
             latest_commands: Vec::new(),
             notice: None,
@@ -3508,6 +3518,53 @@ impl Shell {
         self.focus_on(ui, text, Panel { aim: Some(id), expanded: true, ..Panel::default() });
     }
 
+    fn pinned_strip(&mut self, ui: &mut Ui, p: &mut Panel, a: &Agent, view: Rect, action: &mut Option<Action>) -> f32 {
+        let (row, small, pins) = (ui.px(ROW), ui.px(12.0), ui.kept.clone());
+        let shown = pins.len().min(PINS_SHOWN);
+        if view.h < row * (shown as f32 + 4.0) {
+            return 0.0;
+        }
+        for (k, said) in pins.iter().rev().take(shown).enumerate() {
+            let r = Rect { y: view.y + row * k as f32, h: row, ..view };
+            let over = ui.hovered(r);
+            ui.fill(r, ui.px(ROUND), if over { HOVER } else { super::FLOAT });
+            let mark = Rect { x: r.x + ui.px(S8), ..r };
+            ui.text_in(PIN, mark, small, DIM, Font::Icon, Some(view));
+            let off = Rect { x: r.x + r.w - row, w: row, ..r };
+            if ui.hovered(off) {
+                ui.fill(off, ui.px(ROUND), super::KEY);
+            }
+            let w = ui.measure(CLOSE, small, Font::Icon);
+            ui.text_in(CLOSE, Rect { x: (off.x + (off.w - w) * 0.5).round(), ..off }, small, DIM, Font::Icon, Some(view));
+            let label = Rect { x: mark.x + ui.px(S24), w: (off.x - mark.x - ui.px(S32)).max(0.0), ..r };
+            let line = said.split_whitespace().collect::<Vec<_>>().join(" ");
+            let fitted = ui.fit(&line, ui.px(13.0), Font::Text, label.w);
+            ui.text_in(&fitted, label, ui.px(13.0), TEXT, Font::Text, Some(view));
+            ui.hint(off, "Unpin");
+            ui.hint(Rect { w: off.x - r.x, ..r }, "Go to this message");
+            ui.describe(format!("pinned-message:{k}"), Role::Button, format!("Pinned: {fitted}"), Rect { w: off.x - r.x, ..r });
+            ui.describe(format!("unpin-message:{k}"), Role::Button, "Unpin", off);
+            if ui.clicked(off) {
+                ui.keep = Some(said.clone());
+            } else if ui.clicked(r) {
+                match a.messages.iter().position(|m| m.text.starts_with(said.as_str())) {
+                    Some(i) => p.jump = Some(i),
+                    None if !a.past.is_empty() => {
+                        *action = Some(Action::Older(a.id.clone(), OLDER_PART));
+                        (self.notice_ok, self.notice) = (true, Some("Reading older messages: click the pin again in a moment".into()));
+                    }
+                    None => (self.notice_ok, self.notice) = (false, Some("This message is no longer in the chat".into())),
+                }
+            }
+        }
+        row * shown as f32 + ui.px(S8)
+    }
+
+    pub fn open_beside(&mut self, ui: &mut Ui, id: String) {
+        self.adopt = true;
+        self.open_aimed_with(ui, id, "");
+    }
+
     pub fn aims(&self) -> Vec<String> {
         self.panels.iter().filter(|p| !p.closing).filter_map(|p| p.aim.clone()).collect()
     }
@@ -3847,7 +3904,7 @@ impl Shell {
         self.read_usage();
     }
 
-    fn read_usage(&self) {
+    pub fn read_usage(&self) {
         if self.repos.demo.is_none() {
             let roots = self.roots.iter().cloned().chain(crate::accounts::bases("codex")).collect();
             return crate::usage::refresh(&self.history.hub, roots, std::env::home_dir(), crate::usage::cache_path());
@@ -6511,6 +6568,9 @@ impl Shell {
         if a.parent.is_none() && a.cloud.is_none() && ((v.live)(&id) || self.repos.demo.is_some()) {
             chat.push((format!("{HANDOFF} Handoff\tSummarise this chat and carry on in a fresh chat in {place} with that summary, on this model or another provider's · {}", self.config.key("handoff")), "handoff"));
         }
+        if a.parent.is_none() && a.cloud.is_none() && a.edits > 0 && !a.busy() {
+            chat.push((format!("{VIEW} Second opinion\tAnother model reads the changes this chat made and says what it would question; set which one in Settings > Behaviour"), "second"));
+        }
         if (v.live)(&id) && crate::local::claude(&a.model) {
             match &a.remote {
                 Some(url) => {
@@ -6538,6 +6598,9 @@ impl Shell {
         }
         chat.push((format!("{CODE} Claude Code settings\tPermissions, hooks, plugins and environment variables in settings.json for {place}"), "claude"));
         if self.transcripts.get(&id).is_some_and(|t| t.0) {
+            if crate::agents::acp::provider(&a.model).is_none() && a.cloud.is_none() {
+                chat.push((format!("{EXPORT} Save a replay\tDraws this session in Orbit as a 15 second video, with the waiting cut out, and saves it in Downloads"), "clip"));
+            }
             chat.push((format!("{EXPORT} Export transcript\tSaves the whole chat as Markdown in Downloads · {}", self.config.key("export")), "export"));
         }
         if a.parent.is_none() && crate::agents::acp::provider(&a.model).is_none() {
@@ -6563,6 +6626,8 @@ impl Shell {
             }
             "ci" => action = Some(Action::Work(id.clone(), FIX_CI.into(), crate::workflows::Act::FixCi)),
             "teleport" => action = Some(Action::Teleport(id.clone())),
+            "second" => action = Some(Action::Second(id.clone())),
+            "clip" => action = Some(Action::Clip(id.clone(), a.title.clone())),
             "handoff" => {
                 self.open_handoff(a, anchor);
                 ui.input.pressed = false;
@@ -7545,7 +7610,14 @@ impl Shell {
             return self.vault_bar(ui, away, target, tasks);
         }
         let (size, h, pad, gap) = (ui.px(13.0), ui.px(ROW_HEAD), ui.px(S8), ui.px(S4));
-        let (sets, ends) = rolled_sets(ui, "ring", &self.config.providers, (usage, limits, names), now);
+        let (mut sets, mut ends) = rolled_sets(ui, "ring", &self.config.providers, (usage, limits, names), now);
+        for i in 0..sets.len() {
+            let id = sets[i].0;
+            let key = format!("{id}:{}", names.get(id).map_or("", String::as_str));
+            if let Some(said) = self.pace.of(&key, usage.filter(|_| id == "claude"), limits.get(id), now) {
+                [&mut sets[i], &mut ends[i]].into_iter().for_each(|s| s.3 = format!("{}\n{said}", s.3));
+            }
+        }
         for (shown, end) in sets.iter().zip(&ends).flat_map(|(a, b)| a.3.lines().zip(b.3.lines())) {
             ui.settles(&spoken(shown), &spoken(end));
         }
@@ -8561,6 +8633,11 @@ impl Shell {
                         }
                         view = Rect { y: view.y + bar.h + ui.px(S8), h: (view.h - bar.h - ui.px(S8)).max(0.0), ..view };
                     }
+                    ui.kept = self.config.message_pins.iter().filter(|m| m.0 == a.id).map(|m| m.1.clone()).collect();
+                    if p.tab == 0 && !ui.kept.is_empty() {
+                        let taken = self.pinned_strip(ui, p, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, &mut action);
+                        view = Rect { y: view.y + taken, h: (view.h - taken).max(0.0), ..view };
+                    }
                     ui.runnable = true;
                     ui.text_room = (view.w - (col - p.text_w).max(0.0)).max(0.0);
                     if self.sash.is_some() || self.divide.is_some() || self.sessions.drag.is_some() {
@@ -8584,6 +8661,10 @@ impl Shell {
                         self.quote_menu = Some((a.id.clone(), Rect::new(at.x, at.y, 1.0, 1.0), Menu::default(), quote, copy));
                     }
                     ui.quoting.on = false;
+                    if let Some(said) = ui.keep.take() {
+                        self.config.pin_message(&a.id, &said);
+                    }
+                    ui.kept.clear();
                     ui.text_room = f32::INFINITY;
                     ui.find.clear();
                     ui.folder = None;
@@ -9096,10 +9177,13 @@ impl Shell {
             let known = |q: &str| crate::agents::slash::NATIVE.iter().map(|n| n.0).chain(commands.iter().map(|c| c.0.as_str())).any(|n| n == q);
             let unknown = blocked.is_none() && sub.is_none() && found.is_empty() && text.strip_prefix('/').is_some_and(|q| !q.is_empty() && !q.contains(char::is_whitespace) && !known(q));
             let token = text.rfind(char::is_whitespace).map_or(0, |i| i + 1);
-            let at = text[token..].strip_prefix('@').filter(|_| blocked.is_none() && found.is_empty() && !folder.as_os_str().is_empty());
+            let at = text[token..].strip_prefix('@').filter(|_| blocked.is_none() && found.is_empty());
+            let pings = sub.is_none() && text[..token].split_whitespace().all(|w| w.starts_with('@'));
             if let Some(q) = at {
-                let files = self.files.entry(folder.clone()).or_insert_with(|| walk(&folder));
+                let asks = if pings { crate::ping::menu(q, &self.config) } else { Vec::new() };
+                let files = self.files.entry(folder.clone()).or_insert_with(|| if folder.as_os_str().is_empty() { Vec::new() } else { walk(&folder) });
                 found = agent.filter(|_| token == 0).map_or(Vec::new(), |a| crate::agents::relay::menu(v.store, a, q));
+                found.extend(asks);
                 found.extend(fuzzy(files, q).into_iter().filter(|f| f[1..] != *q));
             }
             if let Some(g) = ghost.as_ref().filter(|_| found.is_empty() && (ui.key(NamedKey::Tab) || ui.key(NamedKey::ArrowRight))) {
@@ -9109,7 +9193,7 @@ impl Shell {
             let recalled = p.recall.filter(|&i| self.prompts.get(i) == Some(&text));
             if found.is_empty() && blocked.is_none() && (text.is_empty() || recalled.is_some()) && ui.key(NamedKey::ArrowUp) {
                 if let Some(a) = agent.filter(|_| recalled.is_none()) {
-                    let mut said: Vec<String> = a.messages.iter().filter(|m| m.user && !self.prompts.contains(&m.text)).map(|m| m.text.clone()).collect();
+                    let mut said: Vec<String> = a.messages.iter().filter(|m| m.typed() && !self.prompts.contains(&m.text)).map(|m| m.text.clone()).collect();
                     said.dedup();
                     self.prompts.splice(0..0, said);
                     let over = self.prompts.len().saturating_sub(PROMPTS);
@@ -9274,6 +9358,18 @@ impl Shell {
                     });
                     if agent.is_none() {
                         (p.closing, self.open) = (true, false);
+                    }
+                } else if let Some((picks, rest)) = crate::ping::leading(&text, &self.config).filter(|_| !reaches && p.lead.is_none()) {
+                    let words = text.trim();
+                    let asked = whole.replacen(words[..words.len() - rest.len()].trim_end(), "", 1).trim().to_string();
+                    if rest.is_empty() && p.bare() {
+                        (self.notice_ok, self.notice) = (false, Some(format!("Write what to ask {} after its name", picks[0].name)));
+                    } else {
+                        ui.set_input(p.input, "");
+                        if agent.is_none() {
+                            (p.closing, p.sent, self.open) = (true, true, false);
+                        }
+                        action = Some(Action::Ping(agent.map(|a| a.id.clone()), picks, asked));
                     }
                 } else if let Some(Err(e)) = agent.and_then(|a| crate::agents::relay::to(v.store, a, &whole)) {
                     (self.notice_ok, self.notice) = (false, Some(e));
@@ -9844,7 +9940,7 @@ impl Shell {
         let rules = self.standard_rows();
         let designs = self.design_rows();
         let vaults = self.vault_rows();
-        let items = limits + 9 + away.len() + rules.len() + designs.len() + vaults.len();
+        let items = limits + 9 + away.len() + rules.len() + designs.len() + vaults.len() + extra_rows::ROWS.len();
         self.refresh_accounts();
         let known = self.accounts.1.iter().filter(|a| a.provider() == crate::accounts::CLAUDE).count();
         self.refresh_providers(ui);
@@ -9880,6 +9976,7 @@ impl Shell {
         let (cpu_row, memory_row) = (rule_at(standard_rows::Row::Cpu), rule_at(standard_rows::Row::Memory));
         let design_at = limits + 9 + away.len() + rules.len();
         let vault_at = design_at + designs.len();
+        let extra_at = vault_at + vaults.len();
         let mut edited = false;
         if let Some(j) = p.adding.filter(|_| focused) {
             if ui.key(NamedKey::Escape) {
@@ -9966,7 +10063,7 @@ impl Shell {
         };
         let over_picker = self.picker.as_ref().is_some_and(|k| ui.input.cursor.is_some_and(|c| k.rect.contains(c)));
         let (name_h, apart) = (ui.px(S24), ui.px(S16));
-        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits, limits + 9 + away.len()], [accounts_end, rings_row, switch_row, models_at, servers_at]).or_else(|| design_rows::head(*designs.get(i.checked_sub(design_at)?)?, false)).or_else(|| (i == vault_at).then_some(vault_rows::HEADING)).or_else(|| if i == items && logins.len() > 1 { Some("Claude") } else { self.login_head(&logins, i.checked_sub(items + known + ACCOUNT_ADDS.len())?) }).filter(|_| !searching)).collect();
+        let heads: Vec<Option<&str>> = rows.iter().map(|&i| subheading(i, fade_row, colors, [launch, limits, limits + 9 + away.len()], [accounts_end, rings_row, switch_row, models_at, servers_at]).or_else(|| design_rows::head(*designs.get(i.checked_sub(design_at)?)?, false)).or_else(|| (i == vault_at).then_some(vault_rows::HEADING)).or_else(|| (i == extra_at).then_some(extra_rows::HEADING)).or_else(|| if i == items && logins.len() > 1 { Some("Claude") } else { self.login_head(&logins, i.checked_sub(items + known + ACCOUNT_ADDS.len())?) }).filter(|_| !searching)).collect();
         let mut tall = 0.0;
         let head_h: Vec<f32> = heads.iter().enumerate().map(|(k, h)| h.map_or(0.0, |_| name_h + if k > 0 { apart } else { 0.0 })).collect();
         let deep = |ui: &Ui, i: usize| i.checked_sub(design_at).and_then(|j| designs.get(j)).map_or(row, |d| design_rows::tall(ui, *d));
@@ -10184,6 +10281,8 @@ impl Shell {
                 self.design_row(ui, p, which, design_rows::Cell { who: None, i, label, r, shown, view, picked, focused });
             } else if let Some(which) = i.checked_sub(vault_at).and_then(|j| vaults.get(j)) {
                 action = self.vault_row(ui, which, remote_rows::At { i, label, r, shown, view, busy, picked, anchored: &mut anchored }).or(action);
+            } else if let Some(&which) = i.checked_sub(extra_at).and_then(|j| extra_rows::ROWS.get(j)) {
+                action = self.extra_row(ui, p, which, focused, remote_rows::At { i, label, r, shown, view, busy, picked, anchored: &mut anchored }).or(action);
             } else if i == step_row || i == rate_row || i == density_row || i == shell_row || i == editor_row || i == theme_row || i == layout_row || i == privacy_row {
                 let (head, list, now): ([&str; 2], &Choices, &str) = if i == step_row { (STEP_ROW, STEP_TEXTS, &self.config.step_text) } else if i == shell_row { (SHELL_ROW, crate::term::shells(), crate::term::chosen(&self.config.terminal_shell)) } else if i == editor_row { (EDITOR_ROW, editor::editors(), editor::chosen(&self.config.file_editor)) } else if i == density_row { (DENSITY_ROW, &crate::config::STAR_DENSITIES, &self.config.star_density) } else if i == privacy_row { (privacy_ui::ROW, privacy::MODES, &self.config.privacy) } else if i == theme_row { (THEME_ROW, &crate::config::THEMES, &self.config.theme) } else if i == layout_row { (LAYOUT_ROW, &crate::config::LAYOUTS, &self.config.layout) } else { (RATE_ROW, &crate::config::FRAME_RATES, &self.config.frame_rate) };
                 let at = list.iter().position(|c| c.1 == now).unwrap_or(0);
@@ -10848,7 +10947,10 @@ impl Shell {
                             rules if j - away.len() < rules.len() => self.standard_words(rules[j - away.len()]),
                             rules => {
                                 let (designs, j) = (self.design_rows(), j - away.len() - rules.len());
-                                designs.get(j).map(|&r| self.design_words(r)).or_else(|| Some(vault_rows::words(self.vault_rows().get(j - designs.len())?))).unwrap_or_default()
+                                designs.get(j).map(|&r| self.design_words(r)).or_else(|| {
+                                    let (vaults, j) = (self.vault_rows(), j - designs.len());
+                                    vaults.get(j).map(vault_rows::words).or_else(|| extra_rows::ROWS.get(j - vaults.len()).map(|&r| extra_rows::words(r)))
+                                }).unwrap_or_default()
                             }
                         },
                     }

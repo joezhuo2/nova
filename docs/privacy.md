@@ -188,6 +188,12 @@
   them.
 - Continuing a chat on another provider sends that chat's messages to the
   provider you pick, or to the next one in your list when the switch is on.
+- Asking another model with `@` in a chat sends that chat's last messages to the
+  model you name. A second opinion sends your last request, the reply and the
+  names of the changed files, and that model reads the changes in the folder.
+- A settings backup stays where you save it. It holds folder paths, project names
+  and `NOVA.md`, and no logins, keys, environment variables or chats.
+- Project budgets and replays read the session files on this PC and send nothing.
 - The cost estimate, off by default, reads the open chat's own session files on
   this computer and uses a price list built into Nova. It sends nothing.
 - Usage history reads the session files of the other provider CLIs on this

@@ -191,6 +191,7 @@ impl Watcher {
         let (compare, pairs) = channel::<Moves>();
         let dir = home.clone();
         std::thread::spawn(move || {
+            crate::platform::low_priority(false);
             let (mut seen, mut apart) = (Folders::new(), Moves::new());
             for n in 0usize.. {
                 let list = scan(&dir, &mut seen, Some(n));
@@ -207,6 +208,7 @@ impl Watcher {
         let (done, loaded) = channel();
         let root = home.clone();
         std::thread::spawn(move || {
+            crate::platform::low_priority(false);
             let (mut read, mut kept, mut queue) = (false, super::lean::Kept::open(&root), VecDeque::new());
             loop {
                 queue.extend(wanted.try_iter());

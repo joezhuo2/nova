@@ -4,7 +4,7 @@ use super::anim::{bezier, EASE, FAST};
 use super::quote;
 use super::{Keyed, ACTION_FILL, ADD_BG, ADD_ON, ADDED, AMBER, BUBBLE, DEL_BG, DEL_ON, DIM, FAINT, FLOAT, Font, HAIR, HOVER, KEY, LINE, MINE, NOTE, RED, REMOVED, Rect, Scroll, TEXT, Ui, veil, ROUND, ROUND_CARD, ROUND_TIP, ROW_LIST, S12, S16, S24, S32, S4, S8};
 use crate::agents::diff::Hunk;
-use crate::agents::{Agent, Permission, Status, Step, Touched};
+use crate::agents::{Agent, By, Permission, Status, Step, Touched};
 use glam::Vec2;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -683,7 +683,7 @@ pub fn card(ui: &mut Ui, a: &Agent, t: &Touched, subagents: usize, anchor: Vec2,
         split.push((rows.len() - 1, work));
     }
     let body = rows.len();
-    rows.extend(a.messages.iter().rev().find(|m| !m.thinking).map(|m| if m.user { (short(m.text.trim(), 64), TEXT) } else { (short(markdown::plain(&m.text).trim(), 64), DIM) }));
+    rows.extend(a.messages.iter().rev().find(|m| !m.thinking && m.by == By::User).map(|m| if m.user { (short(m.text.trim(), 64), TEXT) } else { (short(markdown::plain(&m.text).trim(), 64), DIM) }));
 
     let first_todo = rows.len();
     let shown = a.todos.len().min(TODOS);
@@ -1408,7 +1408,7 @@ pub fn shown_text<'a>(m: &'a crate::agents::Message, pins: &str) -> &'a str {
     if m.user && !pins.is_empty() { m.text.strip_prefix(pins).unwrap_or(&m.text) } else { &m.text }
 }
 
-type Counts = [(usize, &'static str); 7];
+type Counts = [(usize, &'static str); 10];
 
 fn stretch_said(counts: Counts) -> String {
     counts.iter().filter(|c| c.0 > 0).map(|c| plural(c.0, c.1)).collect::<Vec<_>>().join(", ")
@@ -1420,6 +1420,34 @@ struct Stretch {
     top: f32,
     body: f32,
     h: f32,
+}
+
+struct Tuck<'a> {
+    name: &'static str,
+    shut: String,
+    opens: bool,
+    text: &'a str,
+    x: f32,
+}
+
+fn tuck<'a>(ui: &mut Ui, m: &'a crate::agents::Message, size: f32, wrap: f32) -> Option<Tuck<'a>> {
+    let name = match m.by {
+        By::User if m.thinking => return Some(Tuck { name: "Thinking", shut: "Thinking…".into(), opens: true, text: &m.text, x: 0.0 }),
+        By::User => return None,
+        By::Nova => "Nova",
+        By::Subagent => "Subagent",
+        By::Chat => "Chat",
+        By::Task => "Task",
+    };
+    let text = m.text.strip_prefix("Background task: ").unwrap_or(&m.text).trim();
+    let x = ui.px(S16) + ui.measure(name, size, Font::Text) + ui.px(S12);
+    let line = text.lines().take(4).map(str::trim).collect::<Vec<_>>().join(" ");
+    let shut = ui.fit(&line, size, Font::Text, (wrap - x).max(1.0)).to_string();
+    Some(Tuck { name, opens: shut != text, shut, text, x })
+}
+
+fn link(ui: &mut Ui, x: f32, y: f32, h: f32, view: Rect) {
+    ui.fill(Rect::new(x + ui.px(4.0), y, ui.px(1.0), h).intersect(&view), 0.0, HAIR);
 }
 
 fn stretch_id(a: &Agent, start: usize) -> u64 {
@@ -1474,9 +1502,9 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         text.hash(&mut h);
         h.finish()
     };
-    if let Some((i, m)) = mark.filter(|m| m.2).and_then(|m| Some((m.0, a.messages.get(m.0)?))).filter(|m| m.1.thinking || m.1.note) {
+    if let Some((i, m)) = mark.filter(|m| m.2).and_then(|m| Some((m.0, a.messages.get(m.0)?))).filter(|m| m.1.aside()) {
         open.insert(key(&m.text));
-        fold(open, stretch_id(a, (0..i).rev().find(|&k| !a.messages[k].thinking && !a.messages[k].note).map_or(0, |k| k + 1)), true);
+        fold(open, stretch_id(a, (0..i).rev().find(|&k| !a.messages[k].aside()).map_or(0, |k| k + 1)), true);
     }
     let prompt_id = |i: usize| hash_of(("prompt", &a.id, a.past.len() + i));
     if let Some((i, ..)) = mark.filter(|m| m.2 && tab == 0) {
@@ -1486,13 +1514,13 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         if open.contains(&key(&m.text)) { format!("Thinking\n{}", m.text).into() } else { "Thinking…".into() }
     };
     let pins = ui.pins.clone();
-    let sent: Vec<_> = a.messages.iter().map(|m| if tab == 0 && m.user { ui.attached(shown_text(m, &pins)) } else { None }).collect();
+    let sent: Vec<_> = a.messages.iter().map(|m| if tab == 0 && m.typed() { ui.attached(shown_text(m, &pins)) } else { None }).collect();
     let mut rows: Vec<(Cow<str>, [u8; 4])> = match tab {
-        0 => a.messages.iter().zip(&sent).map(|(m, s)| if let Some(s) = s { (Cow::from(s.0.as_str()), TEXT) } else if m.thinking { (thought(m), DIM) } else { (Cow::from(shown_text(m, &pins)), if m.marker { DIM } else { TEXT }) }).collect(),
+        0 => a.messages.iter().zip(&sent).map(|(m, s)| if let Some(s) = s { (Cow::from(s.0.as_str()), TEXT) } else if m.thinking { (thought(m), DIM) } else if m.by != By::User { (Cow::from(m.text.as_str()), DIM) } else { (Cow::from(shown_text(m, &pins)), if m.marker { DIM } else { TEXT }) }).collect(),
         1 => a.steps.iter().map(|s| (step_text(s), DIM)).collect(),
         _ => t.files.keys().map(|path| (shown(path).into(), DIM)).collect(),
     };
-    let said_by = |i: usize| a.messages.get(i).filter(|m| tab == 0 && !m.thinking && !m.marker && !m.note && !m.draft).map(|m| !m.user);
+    let said_by = |i: usize| a.messages.get(i).filter(|m| tab == 0 && !m.aside() && !m.marker && !m.draft).map(|m| !m.user);
     let quotes: Vec<Vec<quote::Part>> = rows.iter_mut().enumerate().map(|(i, r)| {
         if said_by(i) != Some(false) {
             return Vec::new();
@@ -1516,15 +1544,23 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     let run_id = |i: usize| hash_of(("run", &a.id, a.past.len() + i));
     let run_at = |x: f32, y: f32| Rect::new(x, y, view.w - ui_pad, 0.0);
     let mut run_folds = Keyed::default();
-    let run_h: Vec<f32> = runs.iter().enumerate().map(|(i, r)| if r.is_empty() { 0.0 } else { tool_runs(ui, &a.folder, r, run_id(i), open, &mut run_folds, run_at(view.x, 0.0), None, now) + gap }).collect();
-    let before = run_h.first().copied().unwrap_or(0.0);
+    let mut run_h: Vec<f32> = runs.iter().enumerate().map(|(i, r)| if r.is_empty() { 0.0 } else { tool_runs(ui, &a.folder, r, run_id(i), open, &mut run_folds, run_at(view.x, 0.0), None, now) + gap }).collect();
     let (tile, tile_gap) = (ui.px(96.0), ui.px(8.0));
     let seen: Vec<Vec<std::path::PathBuf>> = if tab == 0 && !a.shots.is_empty() { (0..a.messages.len()).map(|i| a.shots.iter().filter(|s| s.0 == a.past.len() + i + 1).map(|s| s.1.clone()).collect()).collect() } else { Vec::new() };
     let pages = if tab == 0 { super::app_view::of(ui, a) } else { Vec::new() };
     let page_h: Vec<f32> = pages.iter().map(|p| super::app_view::height(ui, &p.1) + gap).collect();
     let paged = |i: usize| pages.iter().zip(&page_h).filter(|(p, _)| p.0 == i).map(|p| p.1).sum::<f32>();
     let shot_h = |i: usize| if seen.get(i).is_some_and(|s| !s.is_empty()) { tile + gap } else { 0.0 };
-    let extra = |i: usize| run_h.get(i + 1).copied().unwrap_or(0.0) + shot_h(i) + paged(i) + if tab == 0 { attach.iter().filter(|&&j| j == i).count() as f32 * (card_h + gap) } else { 0.0 };
+    let loose = |i: usize| shot_h(i) + paged(i) + if tab == 0 { attach.iter().filter(|&&j| j == i).count() as f32 * (card_h + gap) } else { 0.0 };
+    let told = |i: usize| tab == 0 && a.messages.get(i).is_some_and(|m| m.by != By::User);
+    let onto = |i: usize| told(i) && (i == 0 || loose(i - 1) == 0.0);
+    for (_, h) in run_h.iter_mut().enumerate().filter(|(i, h)| **h > 0.0 && onto(*i)) {
+        *h -= gap;
+    }
+    let before = run_h.first().copied().unwrap_or(0.0);
+    let extra = |i: usize| run_h.get(i + 1).copied().unwrap_or(0.0) + loose(i);
+    let linked = |i: usize| told(i) && (runs.get(i + 1).is_some_and(|r| !r.is_empty()) || onto(i + 1));
+    let space_under = |i: usize| if linked(i) { 0.0 } else { gap };
     let made = if tab == 2 { cards.len() as f32 * (card_h + gap) } else { 0.0 };
     if rows.is_empty() && made + before == 0.0 {
         scroll.content = (size * LINE).round();
@@ -1541,7 +1577,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     let busy = if tab == 0 { bezier(EASE, ui.transition(&format!("activity:{}", a.id), working, super::anim::BASE)) } else { 0.0 };
     let tail = ((size * LINE).round() + gap) * busy;
     let unread = |i: usize| tab == 0 && a.messages.get(i).is_some_and(|m| m.unread);
-    let rewindable = |i: usize| tab == 0 && a.messages.get(i).is_some_and(|m| m.user && m.id.is_some() && !m.unread);
+    let rewindable = |i: usize| tab == 0 && a.messages.get(i).is_some_and(|m| m.typed() && m.id.is_some() && !m.unread);
     let (wrap, chip_w) = (view.w - indent - if tab == 0 { ui_pad } else { 0.0 }, ui.px(S32));
     let wrap_at = |i: usize| wrap - if rewindable(i) { chip_w * 2.0 } else { 0.0 };
     let across = |i: usize| (((wrap_at(i) + tile_gap) / (tile + tile_gap)) as usize).max(1);
@@ -1549,14 +1585,15 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     let said_h = |ui: &mut Ui, i: usize, text: &str, near: bool, cut: Option<f32>| cut.map_or_else(|| ui.tall(text, size, wrap_at(i), false, near), |c| c + row_h);
     let words = |ui: &mut Ui, i: usize, text: &str, near: bool, cut: Option<f32>| if text.is_empty() && sent.get(i).is_some_and(|s| s.is_some()) { 0.0 } else { said_h(ui, i, text, near, cut) + tile_gap };
     let tiles = |ui: &mut Ui, i: usize, text: &str, near: bool, cut: Option<f32>| sent.get(i).and_then(|s| s.as_ref()).map(|s| words(ui, i, text, near, cut) + s.1.len().div_ceil(across(i)) as f32 * (tile + tile_gap) - tile_gap);
-    let mine = |i: usize| tab == 0 && a.messages.get(i).is_some_and(|m| m.user && !m.thinking);
+    let mine = |i: usize| tab == 0 && a.messages.get(i).is_some_and(|m| m.typed() && !m.thinking);
     let rich = |i: usize, color: [u8; 4]| tab == 0 && color == TEXT && !mine(i);
     let detail = |i: usize| a.steps.get(i).filter(|s| tab == 1 && !s.detail.is_empty()).map(|s| s.detail.as_str());
     let place = |i: usize| match a.steps.get(i).filter(|_| tab == 1) {
         Some(s) => step_place(s),
         None => hash_of(("message", &a.id, a.past.len() + i)),
     };
-    let folds: Vec<f32> = if tab == 0 { a.messages.iter().map(|m| if m.thinking { let k = key(&m.text); ui.fold(hash_of(("thinking", k)), open.contains(&k)) } else { 0.0 }).collect() } else { Vec::new() };
+    let tucks: Vec<Option<Tuck>> = if tab == 0 { a.messages.iter().map(|m| tuck(ui, m, size, wrap)).collect() } else { Vec::new() };
+    let folds: Vec<f32> = if tab == 0 { tucks.iter().zip(&a.messages).map(|(t, m)| if t.as_ref().is_some_and(|t| t.opens) { let k = key(&m.text); ui.fold(hash_of(("thinking", k)), open.contains(&k)) } else { 0.0 }).collect() } else { Vec::new() };
     let mut own = vec![0.0; rows.len()];
     let mut cuts: Vec<Option<f32>> = vec![None; rows.len()];
     let (list, past) = (hash_of(("rows", &a.id, tab)), if tab == 0 { a.past.len() } else { 0 });
@@ -1577,7 +1614,8 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                     cuts[i] = Some((peek + (full - peek) * ui.collapse(&format!("prompt:{id}"), open.contains(&id))).round());
                 }
             }
-            own[i] = gap + match a.messages.get(i).filter(|m| tab == 0 && (m.thinking || m.draft)) {
+            own[i] = space_under(i) + match a.messages.get(i).filter(|m| tab == 0 && (m.thinking || m.by != By::User || m.draft)) {
+                Some(_) if told(i) => row_h + ui.px(4.0) + tucks[i].as_ref().filter(|_| folds[i] > 0.0).map_or(0.0, |t| (ui.tall(t.text, size, (wrap - t.x).max(1.0), false, near) - row_h).max(0.0) * folds[i]),
                 Some(m) if m.draft => super::draft_card::height(ui, &a.id, &m.text, wrap),
                 Some(m) => ui.wrapped_height("Thinking", size, 0.0) + if folds[i] > 0.0 { ui.tall(&m.text, size, wrap, false, near) * folds[i] } else { 0.0 },
                 None if rich(i, *color) => ui.tall(text, size, wrap, true, near),
@@ -1590,7 +1628,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
             if let Some(q) = quoted(i) {
                 own[i] += quote::sent_height(ui, q, prompt_id(i), size, wrap, open, near);
             }
-            if tab > 0 || !a.messages[i].thinking && !a.messages[i].note {
+            if tab > 0 || !a.messages[i].aside() {
                 room -= own[i];
             }
         }
@@ -1599,7 +1637,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     let mut stretches: Vec<Stretch> = Vec::new();
     let (mut end, mut start) = (0.0, 0);
     while tab == 0 && start <= rows.len() {
-        let next = (start..rows.len()).find(|&i| !a.messages[i].thinking && !a.messages[i].note).unwrap_or(rows.len());
+        let next = (start..rows.len()).find(|&i| !a.messages[i].aside()).unwrap_or(rows.len());
         if start > 0 {
             let (sent, follows) = (mine(start - 1), start > 1 && mine(start - 2));
             end += if sent && !follows && end > 0.0 { turn } else { 0.0 };
@@ -1613,7 +1651,9 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         let files = steps().filter(|s| s.1.change.is_some()).count();
         let pictures: usize = seen.iter().enumerate().filter(|s| inside(s.0)).map(|s| s.1.len()).sum();
         let notes = (start..next).filter(|&i| a.messages[i].note).count();
-        let counts = [(next - start - notes, "thought"), (notes, "hook note"), (steps().count() - files, "tool call"), (files, "file change"), (pictures, "picture"), (pages.iter().filter(|p| inside(p.0)).count(), "page"), (attach.iter().filter(|&&i| inside(i)).count(), "document")];
+        let from = |by: By| (start..next).filter(|&i| a.messages[i].by == by).count();
+        let told = [By::Nova, By::Subagent, By::Chat, By::Task].map(from);
+        let counts = [(next - start - notes - told.iter().sum::<usize>(), "thought"), (told[0], "Nova message"), (told[1] + told[2], "agent message"), (told[3], "background task"), (notes, "hook note"), (steps().count() - files, "tool call"), (files, "file change"), (pictures, "picture"), (pages.iter().filter(|p| inside(p.0)).count(), "page"), (attach.iter().filter(|&&i| inside(i)).count(), "document")];
         let (n, id, top) = (counts.iter().map(|c| c.0).sum::<usize>(), stretch_id(a, start), end);
         let shown = if n > 0 { ui.collapse(&format!("stretch:{id}"), n == 1 && !ui.steps_shut || unfolded(open, id, ui.steps_shut)) } else { 1.0 };
         let folds = n > 1 || n == 1 && (ui.steps_shut || shown < 1.0);
@@ -1687,10 +1727,13 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     let clip = |k: usize| at_stretch.get(k).copied().flatten().map_or(whole, |s: usize| Rect { y: base + stretches[s].body, h: stretches[s].h, ..whole }.intersect(&whole));
     if before > 0.0 && clip(0).h > 0.5 {
         tool_runs(ui, &a.folder, &runs[0], run_id(0), open, &mut run_folds, run_at(x, base + begins(0).map_or(0.0, |s| s.body)), Some(clip(0)), now);
+        if onto(0) {
+            link(ui, x, base + begins(0).map_or(0.0, |s| s.body) + before - ui.px(4.0), ui.px(4.0), clip(0));
+        }
     }
     for (i, (text, color)) in rows.iter().enumerate() {
         let (wrap, h, y) = (wrap_at(i), own[i], y + tops[i]);
-        let view = if a.messages.get(i).is_some_and(|m| tab == 0 && (m.thinking || m.note)) { clip(i) } else { whole };
+        let view = if a.messages.get(i).is_some_and(|m| tab == 0 && m.aside()) { clip(i) } else { whole };
         if y + h > view.y && y < view.y + view.h {
             ui.place = place(i);
             ui.spot = said_by(i).map(|_| quote::Spot { chat: list, msg: past + i, piece: 0, part: 0, cell: false });
@@ -1703,7 +1746,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
             };
             let row = match tab {
                 2 => Rect::new(view.x - gap, y - ui.px(S4), view.w + gap * 2.0, h).intersect(&card),
-                _ => Rect::new(view.x, y, view.w, h - gap).intersect(&view),
+                _ => Rect::new(view.x, y, view.w, h - space_under(i)).intersect(&view),
             };
             ui.describe(format!("row:{i}"), if tab == 2 { accesskit::Role::Button } else { accesskit::Role::ListItem }, said, row);
             if let Some(path) = files.get(i) {
@@ -1737,10 +1780,36 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                     ui.hint(row, &by);
                 }
             }
-            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && m.thinking) {
+            if let Some((m, t)) = a.messages.get(i).zip(tucks.get(i).and_then(|t| t.as_ref())).filter(|_| told(i)) {
+                let (k, left) = (key(&m.text), x + ui.px(S16));
+                let shown = t.opens && open.contains(&k);
+                let tall = h - space_under(i);
+                let mine = Rect::new(view.x, y, view.w, tall - ui.px(2.0)).intersect(&view);
+                let hit = if shown { Rect { w: x + t.x - view.x, h: mine.h.min(line + ui.px(4.0)), ..mine } } else { mine };
+                if t.opens && ui.hovered(hit) {
+                    let side = left - ui.px(S4);
+                    ui.fill(Rect { x: side, w: hit.x + hit.w - side, ..hit }, ui.px(ROUND), HOVER);
+                }
+                ui.text(t.name, Vec2::new(left, y), size, TEXT, Font::Text, Some(mine));
+                if folds[i] > 0.0 {
+                    ui.prose(t.text, Vec2::new(x + t.x, y), size, DIM, Font::Text, (wrap - t.x).max(1.0), Some(mine));
+                } else {
+                    ui.text(&t.shut, Vec2::new(x + t.x, y), size, DIM, Font::Text, Some(mine));
+                }
+                link(ui, x, y, if linked(i) { h } else { tall - ui.px(4.0) }, view);
+                if t.opens {
+                    let act = if shown { "click to show less" } else { "click to show all of it" };
+                    let when = if m.at > 0 { format!("{} ago, ", ago(now.saturating_sub(m.at))) } else { String::new() };
+                    ui.hint(hit, &format!("{when}{act}"));
+                    ui.describe(format!("told:{i}"), accesskit::Role::Button, format!("{} {}", t.name, t.shut), hit);
+                    if ui.clicked(hit) && !open.remove(&k) {
+                        open.insert(k);
+                    }
+                }
+            } else if let Some((m, t)) = a.messages.get(i).zip(tucks.get(i).and_then(|t| t.as_ref())) {
                 let k = key(&m.text);
                 let shown = open.contains(&k);
-                let head = if shown { "Thinking" } else { "Thinking…" };
+                let head = if shown { t.name } else { &t.shut };
                 let (line, label) = (ui.wrapped_height(head, size, 0.0), ui.measure(head, size, Font::Text));
                 let chevron = Rect::new(x + indent + label + ui.px(4.0), y, ui.px(14.0), line);
                 let button = ui.reach(Rect::new(x + indent, y, chevron.x + chevron.w - x - indent, line)).intersect(&card);
@@ -1806,14 +1875,15 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
             }
             let spot = format!("{}:{i}", a.id);
             let since = copied.filter(|c| tab == 0 && c.0 == key(&spot)).map(|c| ui.time - c.1).filter(|t| *t < COPIED_SECS);
-            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && !m.thinking && !m.live && !m.marker && !m.draft) {
+            if let Some(m) = a.messages.get(i).filter(|m| tab == 0 && !m.thinking && m.by == By::User && !m.live && !m.marker && !m.draft) {
                 let chip = Vec2::new(ui.px(28.0), ui.px(24.0));
                 let edge = if total > view.h { ui.px(S8) } else { 0.0 };
                 let top = (row.y + ui.px(2.0)).min(view.y + view.h - chip.y - edge).max(view.y + edge);
                 let copy = Rect::new(view.x + view.w - chip.x, top, chip.x, chip.y);
                 let back = Rect { x: copy.x - chip.x - ui.px(4.0), ..copy };
                 let edit = Rect { x: back.x - chip.x - ui.px(4.0), ..back };
-                let fade = ui.transition(&format!("copy:{spot}"), ui.hovered(row) || ui.hovered(copy) || (rewindable(i) && (ui.hovered(back) || ui.hovered(edit))) || since.is_some(), super::anim::FAST);
+                let pin = Rect { x: if rewindable(i) { edit.x } else { copy.x } - chip.x - ui.px(4.0), ..copy };
+                let fade = ui.transition(&format!("copy:{spot}"), ui.hovered(row) || ui.hovered(copy) || ui.hovered(pin) || (rewindable(i) && (ui.hovered(back) || ui.hovered(edit))) || since.is_some(), super::anim::FAST);
                 let shown = fade > 0.0 && view.h >= chip.y;
                 if shown {
                     let alpha = ui.alpha;
@@ -1826,6 +1896,21 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                     ui.alpha = alpha;
                     ui.hint(copy, if since.is_some() { "Copied" } else { "Copy message" });
                     ui.describe(format!("copy:{i}"), accesskit::Role::Button, "Copy message", copy);
+                }
+                if shown {
+                    let held = ui.kept.iter().any(|k| m.text.starts_with(k.as_str()));
+                    let alpha = ui.alpha;
+                    ui.alpha *= fade;
+                    ui.fill(pin, ui.px(ROUND), if ui.hovered(pin) || held { KEY } else { FLOAT });
+                    let w = ui.measure(super::bar::PIN, ui.px(13.0), Font::Icon);
+                    ui.text_in(super::bar::PIN, Rect { x: (pin.x + (pin.w - w) * 0.5).round(), ..pin }, ui.px(13.0), TEXT, Font::Icon, None);
+                    ui.alpha = alpha;
+                    let word = if held { "Unpin from the top of the chat" } else { "Pin to the top of the chat" };
+                    ui.hint(pin, word);
+                    ui.describe(format!("pin-message:{i}"), accesskit::Role::Button, word, pin);
+                    if fade > 0.5 && ui.clicked(pin) {
+                        ui.keep = Some(m.text.clone());
+                    }
                 }
                 if shown && rewindable(i) {
                     let alpha = ui.alpha;
@@ -1872,6 +1957,9 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 ui.find_now = None;
                 tool_runs(ui, &a.folder, run, run_id(i + 1), open, &mut run_folds, run_at(x, top), Some(view), now);
                 top += run_h[i + 1];
+                if onto(i + 1) {
+                    link(ui, x, top - ui.px(4.0), ui.px(4.0), view);
+                }
             }
             if let Some(pics) = seen.get(i).filter(|s| !s.is_empty()) {
                 let fit = (((view.w + tile_gap) / (tile + tile_gap)) as usize).clamp(1, 4);
@@ -2635,6 +2723,29 @@ mod tests {
             assert_eq!(ui.texts.len() - before, drawn, "tab {tab}");
             assert_eq!(ui.quads.len() - quads, filled, "one inner card for the whole section, the line beside the file change and the tint behind what you said");
         }
+    }
+
+    #[test]
+    fn a_subagent_s_message_is_a_row_on_the_same_line_as_the_calls_around_it() {
+        let step = |n: usize| AgentEvent::Step(Step { tool: "Bash".into(), arg: format!("run {n}"), id: format!("t{n}"), ..Default::default() });
+        let told = |by, text: &str| AgentEvent::Text(Message { user: true, by, text: text.into(), ..Default::default() });
+        let store = agent(vec![step(0), told(By::Subagent, "found it\nin two places"), step(1), told(By::Task, "Background task: done"), step(2)]);
+        let (a, view) = (store.get("a").unwrap(), Rect::new(0.0, 0.0, 500.0, 700.0));
+        let (mut ui, mut open) = (ui_at(Vec2::ZERO, false), HashSet::new());
+        let mut draw = |press: Option<Vec2>| {
+            for press in std::iter::once(press).chain((0..40).map(|_| None)) {
+                ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+                (ui.input.cursor, ui.input.pressed) = (press, press.is_some());
+                history(&mut ui, a, &Touched::of(a), 0, true, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
+            }
+            ["step:0", "row:0", "step:1", "row:1", "step:2"].map(|k| ui.access.iter().find(|n| n.key == k).map(|n| n.rect.y).unwrap_or_else(|| panic!("{k} is not on screen")))
+        };
+        let shut = draw(None);
+        let steps: Vec<f32> = shut.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(steps.iter().all(|s| (s - steps[0]).abs() < 0.01), "one even run of rows: {shut:?}");
+        let opened = draw(Some(Vec2::new(40.0, shut[1] + 4.0)));
+        assert!(opened[2] > shut[2] && opened[1] == shut[1], "a click opens the whole text");
+        assert_eq!(draw(Some(Vec2::new(20.0, shut[3] + (opened[3] - shut[3]) + 4.0))), opened, "a short one has nothing to open");
     }
 
     #[test]
