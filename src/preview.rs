@@ -447,7 +447,7 @@ struct Ask {
     n: u64,
     site: String,
     url: String,
-    act: Option<(String, String)>,
+    act: Option<(Value, String)>,
     job: Job,
     shown: bool,
 }
@@ -456,6 +456,7 @@ impl Ask {
     fn card(&self) -> Permission {
         let (about, input, suggestions) = match &self.act {
             Some((_, said)) => ("act on this page", json!({"command": said}), Value::Null),
+            None if sites::site(&self.url).is_none() => ("read this file", json!({"url": self.url}), Value::Null),
             None => ("read this site", json!({"url": self.url}), json!([{"type": "addRules", "rules": [{"toolName": rules::PAGE, "ruleContent": self.site}], "behavior": "allow", "destination": "userSettings"}])),
         };
         Permission { request_id: format!("{ASK}{}", self.n), tool: self.site.clone(), description: about.into(), input, tool_use: String::new(), suggestions }
@@ -662,8 +663,8 @@ impl Previews {
 
     pub fn reads(&self, caller: &str, tool: &str, args: &Value) -> Option<String> {
         match tool {
-            "preview_navigate" => file(args["url"].as_str()?.trim()),
-            "preview_read" | "preview_screenshot" => file(&self.target(caller, args)?.url()),
+            "preview_navigate" if args["url"].as_str().is_some_and(|u| !u.trim().is_empty()) => file(args["url"].as_str()?.trim()),
+            t if t.starts_with("preview_") => file(&self.target(caller, args)?.url()),
             _ => None,
         }
     }
@@ -713,7 +714,18 @@ impl Previews {
             Ok(to) => to,
             Err(e) => return answer(job.call.reply, Err(e)),
         };
-        let Some(site) = sites::site(&url) else { return self.perform(job, to, None, Value::Null) };
+        let Some(site) = sites::site(&url) else {
+            if let Some(path) = self.reads(chat, &job.call.tool, args) {
+                if to.is_some() && crate::ui::media::far(&path, folder) {
+                    return answer(job.call.reply, Err(format!("{path} is on another computer, so Nova does not open it: the user can open it themselves")));
+                }
+                let asks = rules::request("Read", &json!({"file_path": path}), None, folder).and_then(|r| rules::decide(rules, &r, folder)).is_some_and(|d| d.0 == Verdict::Ask);
+                if asks && job.passed.as_ref() != Some(&path) {
+                    return self.ask(job, path, url, None);
+                }
+            }
+            return self.perform(job, to, None, Value::Null);
+        };
         let rule = rules::page(rules, &site, folder);
         if let Some((Verdict::Deny, rule)) = &rule {
             return answer(job.call.reply, Err(format!("Denied by the Nova rule {rule}.")));
@@ -729,7 +741,7 @@ impl Previews {
         if act { self.look(job, site, url) } else { self.perform(job, to, Some(site), Value::Null) }
     }
 
-    fn ask(&mut self, job: Job, site: String, url: String, act: Option<(String, String)>) {
+    fn ask(&mut self, job: Job, site: String, url: String, act: Option<(Value, String)>) {
         self.asked += 1;
         job.call.gate.store(ASKING, Ordering::SeqCst);
         self.asks.push(Ask { n: self.asked, site, url, act, job, shown: false });
@@ -760,8 +772,10 @@ impl Previews {
             let job = Job { call: Call { tool: "preview_navigate".into(), ..job.call }, passed: None };
             return self.travel(job, Go::Url(to.into()), Some(site), format!("Opened the {label}"));
         }
+        let mut agreed = json!({"expect": label, "ref": said["ref"], "seal": said["seal"], "selector": null, "host": sites::host(&url).unwrap_or_default()});
         if said["fold"] == true {
-            return self.perform(job, None, Some(site), json!({"expect": label, "fold": true}));
+            agreed["fold"] = true.into();
+            return self.perform(job, None, Some(site), agreed);
         }
         let act = match job.call.tool.as_str() {
             "preview_fill" => {
@@ -770,7 +784,7 @@ impl Previews {
             }
             _ => format!("Click the {label}"),
         };
-        self.ask(job, site, url, Some((label, act)));
+        self.ask(job, site, url, Some((agreed, act)));
     }
 
     fn travel(&mut self, job: Job, to: Go, site: Option<String>, before: String) {
@@ -850,7 +864,7 @@ impl Previews {
                     ask.job.passed = Some(site.clone());
                     self.run(ask.job, rules, folder);
                 }
-                (true, Some((label, _))) => self.perform(ask.job, None, Some(site.clone()), json!({"expect": label})),
+                (true, Some((agreed, _))) => self.perform(ask.job, None, Some(site.clone()), agreed),
             }
         }
     }
@@ -891,8 +905,18 @@ fn told(args: &Value, url: &str) -> Value {
 }
 
 fn file(url: &str) -> Option<String> {
-    let url = url.split(['#', '?']).next().filter(|u| u.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")))?;
+    let url = url.split(['#', '?']).next().filter(|u| sites::file(u))?;
     Some(crate::ui::media::locate(&format!("file:{}", &url[5..]), Path::new("")))
+}
+
+#[cfg(any(windows, test))]
+fn popup(opener: &str, url: &str) -> String {
+    let ours = opener.starts_with("file:");
+    match crate::artifacts::linked(url) {
+        Some(path) if ours => crate::artifacts::file_url(&path),
+        None if !url.is_empty() && (ours || !sites::file(url) && !url.starts_with(crate::artifacts::LINKED)) => url.into(),
+        _ => "about:blank".into(),
+    }
 }
 
 fn answer(reply: Reply, said: Result<String, String>) {
@@ -976,11 +1000,13 @@ pub fn address(typed: &str) -> Option<String> {
     if let Some((scheme, _)) = t.split_once("://") {
         return ["http", "https", "file"].contains(&scheme.to_ascii_lowercase().as_str()).then(|| t.into());
     }
-    if t.contains(':') && !t.split(':').nth(1).is_some_and(|p| p.starts_with(|c: char| c.is_ascii_digit())) {
+    if !t.starts_with('[') && t.contains(':') && !t.split(':').nth(1).is_some_and(|p| p.starts_with(|c: char| c.is_ascii_digit())) {
         return None;
     }
-    let local = ["localhost", "127.", "0.0.0.0", "[::1]"].iter().any(|h| t.starts_with(h)) || t.starts_with(|c: char| c.is_ascii_digit());
-    Some(format!("{}://{t}", if local { "http" } else { "https" }))
+    let plain = format!("http://{t}");
+    let host = sites::host(&plain).unwrap_or_default();
+    let number = host.split(':').next().is_some_and(|h| h.parse::<std::net::Ipv4Addr>().is_ok());
+    Some(if number || sites::site(&plain).is_none() { plain } else { format!("https://{t}") })
 }
 
 pub fn dev_url(text: &str) -> Option<String> {
@@ -1100,6 +1126,7 @@ pub mod win {
     use windows::core::{BOOL, Interface, PCWSTR, PWSTR};
 
     const TRIES: u8 = 8;
+    const MOVED: &str = "The page moved under the click, so nothing was clicked: call preview_read and try again";
     const TYPED: &str = "[...document.querySelectorAll('input,textarea,select,[contenteditable]')].some(e => e.isContentEditable ? e.textContent : e.type == 'hidden' ? false : e.type == 'checkbox' || e.type == 'radio' ? e.checked != e.defaultChecked : e.options ? [...e.options].some(o => o.selected != o.defaultSelected) && e.selectedIndex > 0 : e.value != e.defaultValue)";
     const SCRIPT: &str = include_str!("preview.js");
     const WATCH: &str = include_str!("preview_watch.js");
@@ -1435,7 +1462,10 @@ pub mod win {
                 if let (Some(w), Some(a)) = (&sender, &args) {
                     if let Some(path) = crate::artifacts::linked(&take(|p| a.Uri(p))) {
                         a.SetCancel(true)?;
-                        if !take(|p| w.Source(p)).starts_with("http") && path.is_file() {
+                        let mut turned = BOOL(0);
+                        a.IsRedirected(&mut turned)?;
+                        let ours = st.borrow().url.starts_with("file:") && !take(|p| w.Source(p)).starts_with("http");
+                        if ours && !turned.as_bool() && path.is_file() {
                             st.borrow_mut().open = Some(path);
                             up();
                         }
@@ -1444,10 +1474,12 @@ pub mod win {
                     let url = take(|p| a.Uri(p));
                     if crate::sites::claude(&url) {
                         a.SetCancel(true)?;
+                        let mut pressed = BOOL(0);
+                        a.IsUserInitiated(&mut pressed)?;
                         let mut s = st.borrow_mut();
                         (s.error, s.loading, s.arrived) = (Some(super::CLAUDE_AWAY.into()), false, true);
                         s.landed();
-                        if !s.agent {
+                        if !s.agent && pressed.as_bool() {
                             crate::platform::browse(&url);
                         }
                         up();
@@ -1525,16 +1557,18 @@ pub mod win {
                 if let (Some(w), Some(a)) = (&sender, &args) {
                     let (uri, mut pressed) = (take(|p| a.Uri(p)), BOOL(0));
                     a.IsUserInitiated(&mut pressed)?;
+                    let url = super::popup(&st.borrow().url, &uri);
                     if st.borrow().agent || !pressed.as_bool() || crate::sites::claude(&uri) {
                         a.SetHandled(true)?;
                         if st.borrow().agent {
-                            w.Navigate(PCWSTR(wide(&uri).as_ptr()))?;
+                            if url != "about:blank" {
+                                w.Navigate(PCWSTR(wide(&uri).as_ptr()))?;
+                            }
                         } else if pressed.as_bool() {
                             crate::platform::browse(&uri);
                         }
                         return Ok(());
                     }
-                    let url = if uri.is_empty() { "about:blank".into() } else { uri };
                     st.borrow_mut().popups.push(Popup { url, args: a.clone(), deferral: a.GetDeferral()? });
                     up();
                 }
@@ -1626,16 +1660,26 @@ pub mod win {
             }
             Ok(v) if op == "aim" => {
                 let at = |kind: &str, held: u8| json!({"type": kind, "x": v["x"], "y": v["y"], "button": if kind == "mouseMoved" { "none" } else { "left" }, "buttons": held, "clickCount": 1});
+                let (pressed, released) = (at("mousePressed", 1), at("mouseReleased", 0));
                 let last = web.clone();
-                cdp(&web, "Input.dispatchMouseEvent", at("mouseMoved", 0), |_| {});
-                cdp(&web, "Input.dispatchMouseEvent", at("mousePressed", 1), |_| {});
-                cdp(&web, "Input.dispatchMouseEvent", at("mouseReleased", 0), move |_| {
+                cdp(&web, "Input.dispatchMouseEvent", at("mouseMoved", 0), move |_| {
                     let page = last.clone();
-                    ask(&last, "settle", json!({}), move |after| match after {
-                        Ok(a) if a["missed"] == true => _ = reply.send(Err("The page moved under the click, so nothing was clicked: call preview_read and try again".into())),
-                        Ok(a) if a["hit"] == false && tries > 0 => act(&page, &st, reply, op, args, site, tries - 1),
-                        Ok(a) if a["hit"] == false => _ = reply.send(Err("The page is not taking clicks yet: it may still be loading. Try again".into())),
-                        _ => close(&st, was, reply, site, v["said"].as_str().unwrap_or_default().into()),
+                    ask(&last, "heard", json!({}), move |over| match over {
+                        Err(e) => _ = reply.send(Err(e)),
+                        Ok(a) if a["missed"] == true => _ = reply.send(Err(MOVED.into())),
+                        Ok(a) if a["hit"] == true => {
+                            let last = page.clone();
+                            cdp(&page, "Input.dispatchMouseEvent", pressed, |_| {});
+                            cdp(&page, "Input.dispatchMouseEvent", released, move |_| {
+                                ask(&last, "settle", json!({}), move |after| match after {
+                                    Ok(a) if a["missed"] == true => _ = reply.send(Err(MOVED.into())),
+                                    Ok(a) if a["hit"] == false => _ = reply.send(Err("The page did not report the click, so it may have landed elsewhere: call preview_read before you click again".into())),
+                                    _ => close(&st, was, reply, site, v["said"].as_str().unwrap_or_default().into()),
+                                });
+                            });
+                        }
+                        _ if tries > 0 => act(&page, &st, reply, op, args, site, tries - 1),
+                        _ => _ = reply.send(Err("The page is not taking clicks yet: it may still be loading. Try again".into())),
                     });
                 });
             }
@@ -1860,6 +1904,10 @@ mod tests {
         assert_eq!(address("127.0.0.1:8000/a").as_deref(), Some("http://127.0.0.1:8000/a"));
         assert_eq!(address("example.com").as_deref(), Some("https://example.com"));
         assert_eq!(address(" https://a.dev/x ").as_deref(), Some("https://a.dev/x"));
+        assert_eq!(address("1password.com").as_deref(), Some("https://1password.com"));
+        assert_eq!(address("127.evil.com/a").as_deref(), Some("https://127.evil.com/a"));
+        assert_eq!(address("192.168.0.4:8080/a").as_deref(), Some("http://192.168.0.4:8080/a"));
+        assert_eq!(address("[::1]:3000").as_deref(), Some("http://[::1]:3000"));
         assert_eq!(address("file:///C:/x/index.html").as_deref(), Some("file:///C:/x/index.html"));
         assert_eq!(address("javascript:alert(1)"), None);
         assert_eq!(address("data:text/html,hi"), None);
@@ -1971,14 +2019,53 @@ mod tests {
         p.page("c").theirs().state.borrow_mut().log("é".repeat(MOST_LINE * 3));
         assert_eq!(p.page("c").theirs().state.borrow_mut().console.pop_back().unwrap().chars().count(), MOST_LINE + 1);
         assert!(plain("image/svg+xml") && plain("text/xml") && !plain("text/html") && !plain("application/xhtml+xml"));
-        put(&mut p, "f", "file:///work/my%20notes/.env#top");
-        assert_eq!(p.reads("f", "preview_read", &json!({})).as_deref(), Some("work/my notes/.env"));
+        for url in ["file:///C:/my%20notes/.env#top", "FILE://localhost/C:/my notes/.env", "file:C|/my notes/.env", "file:////C:/my%20notes/.env?a"] {
+            put(&mut p, "f", url);
+            for tool in ["preview_read", "preview_screenshot", "preview_click", "preview_fill", "preview_console", "preview_navigate"] {
+                assert_eq!(p.reads("f", tool, &json!({})).as_deref(), Some("C:/my notes/.env"), "{tool} {url}");
+            }
+        }
+        for url in ["file://host/share/x.html", "file:////host/share/x.html", "file:///%5C%5Chost/share/x.html", "file:\\\\host\\share"] {
+            let said = call(&mut p, &[], "preview_navigate", json!({"url": url})).0.recv().unwrap();
+            assert!(said.is_err(), "{url}");
+        }
         let (read, _) = call(&mut p, &[], "preview_read", json!({}));
         p.keep(|id| (id != "c").then_some(true));
         assert!(read.recv().is_err(), "a closed preview lets its callers go");
         for tool in ["preview_screenshot", "preview_read", "preview_click", "preview_fill", "preview_console"] {
             assert!(call(&mut p, &[], tool, json!({})).0.recv().unwrap().is_err(), "nothing open for {tool}, though chat f has a page");
         }
+    }
+
+    #[test]
+    fn a_popup_claims_a_file_only_when_a_file_opened_it() {
+        let (web, own, link) = ("https://example.com/", "file:///w/a.md", "https://nova-file/w/b.md");
+        for url in ["", "file:///w/b.md", link] {
+            assert_eq!(popup(web, url), "about:blank", "{url}");
+        }
+        assert_eq!((popup(web, "https://x.com/"), popup(own, "file:///w/b.md")), ("https://x.com/".into(), "file:///w/b.md".into()));
+        #[cfg(not(windows))]
+        assert_eq!(popup(own, link), "file:///w/b.md");
+        #[cfg(windows)]
+        assert_eq!((popup(own, "https://nova-file/C:/w/b.md").as_str(), popup(own, link).as_str()), ("file:///C:/w/b.md", link));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_with_an_ask_rule_is_read_only_after_a_yes() {
+        let rules = [Rule { verdict: Verdict::Ask, pattern: "Read(//C/private/**)".into(), folder: None }];
+        let mut p = Previews::default();
+        put(&mut p, "c", "file:///C:/private/a.html");
+        for yes in [false, true, true] {
+            let (said, _) = call(&mut p, &rules, "preview_read", json!({}));
+            let card = p.cards(|_| Some(None)).pop().unwrap().1.unwrap();
+            assert_eq!((card.tool.as_str(), card.standing().is_some(), p.page("c").theirs().view.todo.len()), ("C:/private/a.html", false, 0));
+            p.decided(&card.request_id, yes, &rules, Path::new("/w"));
+            assert_eq!((said.try_recv().is_ok(), std::mem::take(&mut p.page("c").theirs().view.todo).len()), (!yes, usize::from(yes)));
+        }
+        put(&mut p, "c", "file:///C:/open/a.html");
+        call(&mut p, &rules, "preview_read", json!({}));
+        assert_eq!((p.asks.len(), p.page("c").theirs().view.todo.len()), (0, 1));
     }
 
     #[cfg(not(windows))]
@@ -2092,12 +2179,14 @@ mod tests {
             (card, std::mem::take(&mut p.page("c").theirs().view.todo))
         };
         for _ in 0..2 {
-            let (card, todo) = look(&mut p, "preview_click", json!({"ref": "e1"}), json!({"label": "button \"Post\"", "go": null, "fold": false}));
+            let (card, todo) = look(&mut p, "preview_click", json!({"ref": "e1"}), json!({"label": "button \"Post\"", "ref": "e9", "seal": "[1]", "go": null, "fold": false}));
             let card = card.unwrap();
             assert_eq!((card.input["command"].as_str(), card.standing(), todo.len()), (Some("Click the button \"Post\""), None, 0), "no always allow");
+            put(&mut p, "c", "https://bank.com/pay");
             p.decided(&card.request_id, true, &allow, Path::new("/w"));
+            put(&mut p, "c", site);
             let todo = std::mem::take(&mut p.page("c").theirs().view.todo);
-            assert!(matches!(&todo[..], [win::Do::Act(_, "aim", args, _)] if args["expect"] == "button \"Post\"" && args["host"] == "example.com"));
+            assert!(matches!(&todo[..], [win::Do::Act(_, "aim", args, _)] if args["expect"] == "button \"Post\"" && args["host"] == "example.com" && args["ref"] == "e9" && args["seal"] == "[1]"), "the yes holds for that element on that site only");
         }
         let (card, _) = look(&mut p, "preview_fill", json!({"ref": "e2", "value": "Nice post", "submit": true}), json!({"label": "editor \"Reply\""}));
         let card = card.unwrap();
