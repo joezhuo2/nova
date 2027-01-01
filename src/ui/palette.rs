@@ -190,7 +190,7 @@ impl Shell {
             self.palette_said = Some((q.clone(), search::in_store(store, &q), search::start(roots, q)));
         }
         let Some((_, live, found)) = &self.palette_said else { return (Vec::new(), true) };
-        let found = lock(&found);
+        let found = lock(found);
         let saved = found.hits.iter().filter(|h| !live.iter().any(|l| l.id == h.id));
         (live.iter().chain(saved).take(PALETTE_SAID).cloned().collect(), found.done)
     }

@@ -436,7 +436,7 @@ impl Sessions {
     pub fn names(&self, each: &mut dyn FnMut(Name)) {
         self.olds.iter().for_each(|o| old_names(o, each));
         self.kept.iter().for_each(|h| hit_names(h, each));
-        self.found.iter().for_each(|f| lock(&f).hits.iter().for_each(|h| hit_names(h, each)));
+        self.found.iter().for_each(|f| lock(f).hits.iter().for_each(|h| hit_names(h, each)));
     }
 
     pub fn new(ui: &mut Ui) -> Self {
@@ -880,7 +880,7 @@ impl Sessions {
         }
         let olds = self.nest.1.clone();
         let (mut hits, done) = self.found.as_ref().map_or((Vec::new(), true), |f| {
-            let f = lock(&f);
+            let f = lock(f);
             (self.kept.iter().chain(&f.hits).cloned().collect::<Vec<_>>(), f.done)
         });
         if !hits.is_empty() {

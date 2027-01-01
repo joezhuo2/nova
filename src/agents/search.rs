@@ -328,7 +328,7 @@ fn search(roots: &[PathBuf], query: &str, found: Option<&Weak<Mutex<Found>>>, wa
                 while !stop.load(Ordering::SeqCst) && alive() {
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some(slot) = work.get(i) else { break };
-                    let mut slot = lock(&slot);
+                    let mut slot = lock(slot);
                     let rank = slot.0;
                     let (mtime, size, path) = &files[rank];
                     changed.fetch_or(refresh(path, &mut slot.1, *size, *mtime, &alive), Ordering::SeqCst);

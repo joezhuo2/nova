@@ -294,7 +294,7 @@ impl State {
                 continue;
             }
             if let Some(distro) = line.as_ref().filter(|l| l["type"] == "nova_waking").and_then(|l| l["distro"].as_str()) {
-                (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("Starting WSL ({}): this goes ahead once it is up", privacy::server(&distro))));
+                (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("Starting WSL ({}): this goes ahead once it is up", privacy::server(distro))));
                 continue;
             }
             if let Some(l) = line.as_ref().filter(|l| l["type"] == "nova_clip") {
@@ -361,7 +361,7 @@ impl State {
                 continue;
             }
             if line.as_ref().is_some_and(|l| l["type"] == "nova_remote_lost") {
-                let mine = self.drivers.iter().any(|d| d.id == id) && !self.restarts.iter().any(|r| *r == id);
+                let mine = self.drivers.iter().any(|d| d.id == id) && !self.restarts.contains(&id);
                 if let (true, Some(folder)) = (mine, self.store.get(&id).map(|a| a.folder.clone())) {
                     let said = line.as_ref().and_then(|l| l["said"].as_str()).filter(|s| !s.is_empty()).map_or(String::new(), |s| format!(" ({s})"));
                     let text = format!("**The connection to {} ended{said}.** Send a message to resume this session there.", remote::name(&folder).unwrap_or_default());

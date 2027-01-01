@@ -153,7 +153,7 @@ pub(super) fn listed(ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool, key:
             ui.hint(c.intersect(&list), &format!("{word}\n{tip}"));
             ui.describe(name, Role::Button, format!("{word}: {}", l.text), c.intersect(&list));
             if ui.clicked(c.intersect(&list)) || (enter && lit && n == 0 && !l.click) {
-                press = Some(Press::Chip(i, *word));
+                press = Some(Press::Chip(i, word));
             }
         }
         let hit = Rect { w: (right - shown.x).max(0.0), ..shown };

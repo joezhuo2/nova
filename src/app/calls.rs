@@ -312,7 +312,6 @@ impl State {
             Some(m) => calls::pick(m, &c.model_choices()).ok_or_else(|| format!("{m} is not a model you can use: pick one from list_targets"))?.1.clone(),
             None => c.model.clone(),
         };
-        let mut c = c;
         if let Some(n) = given("account") {
             let (provider, name) = accounts::find(n).ok_or_else(|| format!("{n} is not an account in Nova"))?;
             if local::is(&model) || agents::acp::provider(&model).map_or(accounts::CLAUDE, |p| p.0.id) != provider {

@@ -237,7 +237,7 @@ fn said(v: &Value) -> Said {
     Said { author: clean(v["author"]["login"].as_str().unwrap_or("someone"), 60), text: prose(word(v, "body")), at }
 }
 
-fn list<'a>(v: &'a Value) -> impl Iterator<Item = &'a Value> {
+fn list(v: &Value) -> impl Iterator<Item = &Value> {
     v["nodes"].as_array().into_iter().flatten()
 }
 

@@ -253,7 +253,7 @@ impl Shell {
         let (words, tone) = match value.is_empty() {
             true if notes => (ghost.to_string(), DIM),
             true => (format!("e.g. {ghost}"), DIM),
-            false => (if k == FILE { crate::privacy::file(&value) } else { value.clone() }, if global.is_some() { DIM } else { TEXT }),
+            false => (if k == FILE { crate::privacy::file(value) } else { value.clone() }, if global.is_some() { DIM } else { TEXT }),
         };
         let lines = notes.then(|| inner(area));
         if typing {
@@ -308,7 +308,7 @@ impl Shell {
         }
         let node = ui.access.len();
         ui.describe(format!("design-field:{}", FIELDS.get(k).map_or("file", |f| f.id)), Role::Button, format!("{name}, click to change"), shown);
-        ui.access[node].value = Some([if k == FILE { crate::privacy::file(&value) } else { value.clone() }.as_str(), note.map_or("", |n| n.0)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ")).filter(|v| !v.is_empty());
+        ui.access[node].value = Some([if k == FILE { crate::privacy::file(value) } else { value.clone() }.as_str(), note.map_or("", |n| n.0)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ")).filter(|v| !v.is_empty());
         if picked && !over_dot {
             p.typing = Some(i);
             ui.set_input(p.input, &own);

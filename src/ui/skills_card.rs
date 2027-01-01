@@ -377,7 +377,7 @@ impl Shell {
                     let rel = path.strip_prefix(&s.dir).map_or(path.display().to_string(), |r| r.display().to_string());
                     let fitted = ui.fit(&rel, small, Font::Mono, nested.w);
                     ui.text_in(&fitted, nested, small, TEXT, Font::Mono, Some(view));
-                    ui.hint(shown, &format!("{}. Click to edit it here", crate::privacy::place(&path)));
+                    ui.hint(shown, &format!("{}. Click to edit it here", crate::privacy::place(path)));
                     ui.describe(format!("skill-file:{}:{rel}", s.name), Role::Button, format!("Edit {rel} of {}", s.name), shown);
                     if picked {
                         open = Some(path.clone());

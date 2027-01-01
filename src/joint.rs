@@ -332,7 +332,8 @@ pub fn sweep(crew: &Crew, confirm: Option<&[String]>) -> String {
     let mut ready: Vec<String> = items.iter().filter(|i| i.keep.is_none()).map(Item::key).collect();
     let Some(confirm) = confirm.filter(|c| !c.is_empty()) else { return format!("Dry run, nothing was removed. To remove the ready ones, call {CLEAN} again with confirm set to exactly their ids.\n\n{}", told(&items)) };
     let mut asked = confirm.to_vec();
-    (ready.sort(), asked.sort());
+    ready.sort();
+    asked.sort();
     if ready != asked {
         return format!("Nothing was removed: confirm is not exactly the list that is ready now.\n\n{}", told(&items));
     }
@@ -508,7 +509,7 @@ impl crate::State {
         let root = crate::config::home_of(&from);
         let named = listed(&c.args, "chats");
         let mut parts: Vec<tree::Part> = Vec::new();
-        for id in named.iter().filter(|id| !p.threads.iter().any(|t| t.id == **id)) {
+        if let Some(id) = named.iter().find(|id| !p.threads.iter().any(|t| t.id == **id)) {
             return Err(format!("{id} is not a thread of your project"));
         }
         for t in p.threads.iter().filter(|t| named.is_empty() || named.contains(&t.id)) {
