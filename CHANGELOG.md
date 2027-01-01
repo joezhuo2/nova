@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.8.9] - 2026-12-31
+
+**New**
+
+- **Ask another model with `@`.** Start a message with a model's name, such as `@opus` or `@astra`, and it answers in its own chat beside this one, with the conversation so far. Several names at once, such as `@opus @astra which of these is right?`, each get a chat. In **Settings > Behaviour > Keywords for models** you can write your own, such as `g = gemini-4-hydrogen xhigh`, so that `@g` calls that model at that effort.
+- **Second opinion.** A row in a chat's ⋯ menu has another model read the changes the chat made and say what it would question; its answer comes back into the chat. **Second opinion after changes** in Settings > Behaviour, off by default, asks for one each time a turn changed files.
+- **Pin a message** to the top of its chat with the pin that shows when you rest on it. A click on a pinned line goes to the message. Pins stay after a restart.
+- **Project budgets.** A project's Settings tab has a daily and a monthly budget in dollars. Once the chats in its folder reach it, they take no more messages until the next day or month. Spend is estimated at API prices.
+- **Save a replay** in a chat's ⋯ menu draws the session in Orbit as a 15 second video, with the waiting cut out, and saves it in Downloads.
+- **Settings backup.** One file holds your settings, hotkeys, projects, workflow rules and `NOVA.md`, to restore here or on another PC. Logins, keys, environment variables and chats are left out.
+- The usage rings' tooltip says when a limit is full at the pace you are going, or that it lasts until the reset.
+
+**Changed**
+
+- Messages that Nova, a subagent, another chat or a background task wrote no longer look like yours. Each is a row like a tool call, on the same connecting line, that says who it is from, folds with the thinking and tool rows around it, and opens on a click. (#449)
+- Drop a folder in the session list on the middle of another one to put all its chats there; the dropped folder leaves the list. Dropping it between two folders still changes the order. No files move, and **Take out** in the folder's right-click menu undoes it. (#452)
+
+**Fixed**
+
+- Starting Nova with the PC is lighter on it: reading your history gives way to the window and to other programs. (#451)
+- The freeze of a few seconds after Resume was fixed in 0.8.7; on a made-up history of 1.1 GB the window now stands still for 0.1 seconds at most. (#451)
+
 ## [0.8.8] - 2026-12-31
 
 - **Nova for Windows is now code signed.** The installer and `nova.exe` carry a timestamped signature from Microsoft Artifact Signing, so Windows can show who published them and that nobody changed them.

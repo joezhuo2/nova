@@ -4,7 +4,7 @@ use super::anim::{bezier, EASE, FAST};
 use super::quote;
 use super::{Keyed, ACTION_FILL, ADD_BG, ADD_ON, ADDED, AMBER, BUBBLE, DEL_BG, DEL_ON, DIM, FAINT, FLOAT, Font, HAIR, HOVER, KEY, LINE, MINE, NOTE, RED, REMOVED, Rect, Scroll, TEXT, Ui, veil, ROUND, ROUND_CARD, ROUND_TIP, ROW_LIST, S12, S16, S24, S32, S4, S8};
 use crate::agents::diff::Hunk;
-use crate::agents::{Agent, Permission, Status, Step, Touched};
+use crate::agents::{Agent, By, Permission, Status, Step, Touched};
 use glam::Vec2;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -1408,7 +1408,7 @@ pub fn shown_text<'a>(m: &'a crate::agents::Message, pins: &str) -> &'a str {
     if m.user && !pins.is_empty() { m.text.strip_prefix(pins).unwrap_or(&m.text) } else { &m.text }
 }
 
-type Counts = [(usize, &'static str); 7];
+type Counts = [(usize, &'static str); 10];
 
 fn stretch_said(counts: Counts) -> String {
     counts.iter().filter(|c| c.0 > 0).map(|c| plural(c.0, c.1)).collect::<Vec<_>>().join(", ")
@@ -1544,8 +1544,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     let run_id = |i: usize| hash_of(("run", &a.id, a.past.len() + i));
     let run_at = |x: f32, y: f32| Rect::new(x, y, view.w - ui_pad, 0.0);
     let mut run_folds = Keyed::default();
-    let run_h: Vec<f32> = runs.iter().enumerate().map(|(i, r)| if r.is_empty() { 0.0 } else { tool_runs(ui, &a.folder, r, run_id(i), open, &mut run_folds, run_at(view.x, 0.0), None, now) + gap }).collect();
-    let before = run_h.first().copied().unwrap_or(0.0);
+    let mut run_h: Vec<f32> = runs.iter().enumerate().map(|(i, r)| if r.is_empty() { 0.0 } else { tool_runs(ui, &a.folder, r, run_id(i), open, &mut run_folds, run_at(view.x, 0.0), None, now) + gap }).collect();
     let (tile, tile_gap) = (ui.px(96.0), ui.px(8.0));
     let seen: Vec<Vec<std::path::PathBuf>> = if tab == 0 && !a.shots.is_empty() { (0..a.messages.len()).map(|i| a.shots.iter().filter(|s| s.0 == a.past.len() + i + 1).map(|s| s.1.clone()).collect()).collect() } else { Vec::new() };
     let pages = if tab == 0 { super::app_view::of(ui, a) } else { Vec::new() };
@@ -1726,8 +1725,8 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         stretch_head(ui, s, 0, open, Rect::new(x, base + s.top, view.w - ui_pad, line), view);
     }
     let clip = |k: usize| at_stretch.get(k).copied().flatten().map_or(whole, |s: usize| Rect { y: base + stretches[s].body, h: stretches[s].h, ..whole }.intersect(&whole));
-        tool_runs(ui, &a.folder, &runs[0], run_id(0), open, &mut run_folds, run_at(x, base + begins(0).map_or(0.0, |s| s.body)), Some(clip(0)), now);
     if before > 0.0 && clip(0).h > 0.5 {
+        tool_runs(ui, &a.folder, &runs[0], run_id(0), open, &mut run_folds, run_at(x, base + begins(0).map_or(0.0, |s| s.body)), Some(clip(0)), now);
         if onto(0) {
             link(ui, x, base + begins(0).map_or(0.0, |s| s.body) + before - ui.px(4.0), ui.px(4.0), clip(0));
         }
@@ -1810,7 +1809,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
             } else if let Some((m, t)) = a.messages.get(i).zip(tucks.get(i).and_then(|t| t.as_ref())) {
                 let k = key(&m.text);
                 let shown = open.contains(&k);
-                let head = if shown { "Thinking" } else { "Thinking…" };
+                let head = if shown { t.name } else { &t.shut };
                 let (line, label) = (ui.wrapped_height(head, size, 0.0), ui.measure(head, size, Font::Text));
                 let chevron = Rect::new(x + indent + label + ui.px(4.0), y, ui.px(14.0), line);
                 let button = ui.reach(Rect::new(x + indent, y, chevron.x + chevron.w - x - indent, line)).intersect(&card);
@@ -1883,7 +1882,8 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 let copy = Rect::new(view.x + view.w - chip.x, top, chip.x, chip.y);
                 let back = Rect { x: copy.x - chip.x - ui.px(4.0), ..copy };
                 let edit = Rect { x: back.x - chip.x - ui.px(4.0), ..back };
-                let fade = ui.transition(&format!("copy:{spot}"), ui.hovered(row) || ui.hovered(copy) || (rewindable(i) && (ui.hovered(back) || ui.hovered(edit))) || since.is_some(), super::anim::FAST);
+                let pin = Rect { x: if rewindable(i) { edit.x } else { copy.x } - chip.x - ui.px(4.0), ..copy };
+                let fade = ui.transition(&format!("copy:{spot}"), ui.hovered(row) || ui.hovered(copy) || ui.hovered(pin) || (rewindable(i) && (ui.hovered(back) || ui.hovered(edit))) || since.is_some(), super::anim::FAST);
                 let shown = fade > 0.0 && view.h >= chip.y;
                 if shown {
                     let alpha = ui.alpha;
@@ -1957,6 +1957,9 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                 ui.find_now = None;
                 tool_runs(ui, &a.folder, run, run_id(i + 1), open, &mut run_folds, run_at(x, top), Some(view), now);
                 top += run_h[i + 1];
+                if onto(i + 1) {
+                    link(ui, x, top - ui.px(4.0), ui.px(4.0), view);
+                }
             }
             if let Some(pics) = seen.get(i).filter(|s| !s.is_empty()) {
                 let fit = (((view.w + tile_gap) / (tile + tile_gap)) as usize).clamp(1, 4);
@@ -1972,9 +1975,6 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                     let w = ui.measure(&said, size, Font::Text);
                     ui.text_in(&said, Rect { x: more.x + (more.w - w) * 0.5, ..more }, size, TEXT, Font::Text, Some(shown));
                     ui.hint(shown, "Click to see the rest");
-                if onto(i + 1) {
-                    link(ui, x, top - ui.px(4.0), ui.px(4.0), view);
-                }
                     ui.describe(format!("shots-more:{i}"), accesskit::Role::Button, format!("{} more pictures, click to see them", pics.len() - whole), shown);
                     if ui.clicked(shown) {
                         ui.viewer = Some(super::media::Viewer::new(pics.iter().map(|p| p.to_string_lossy().into_owned()).collect(), whole));
@@ -2726,21 +2726,6 @@ mod tests {
     }
 
     #[test]
-    fn thinking_opens_from_its_label_and_shows_its_text_below() {
-        let store = agent(vec![AgentEvent::Text(Message { user: false, text: "plan it".into(), thinking: true, id: None, ..Default::default() })]);
-        let (a, view) = (store.get("a").unwrap(), Rect::new(0.0, 0.0, 400.0, 200.0));
-        let mut open = HashSet::new();
-        let mut ui = ui_at(Vec2::new(300.0, 18.0), true);
-        history(&mut ui, a, &Touched::of(a), 0, false, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
-        assert!(open.is_empty(), "a click past the label leaves it closed");
-        let button = ui.access.iter().find(|n| n.key == "thinking:0").map(|n| n.rect).expect("the label is a button");
-        assert!(button.w < 120.0, "the button hugs the label, so its tip sits above the text");
-        ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
-        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(button.x + 4.0, button.y + 4.0)), true);
-        history(&mut ui, a, &Touched::of(a), 0, false, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
-        assert_eq!(open.len(), 1);
-    }
-    #[test]
     fn a_subagent_s_message_is_a_row_on_the_same_line_as_the_calls_around_it() {
         let step = |n: usize| AgentEvent::Step(Step { tool: "Bash".into(), arg: format!("run {n}"), id: format!("t{n}"), ..Default::default() });
         let told = |by, text: &str| AgentEvent::Text(Message { user: true, by, text: text.into(), ..Default::default() });
@@ -2763,6 +2748,21 @@ mod tests {
         assert_eq!(draw(Some(Vec2::new(20.0, shut[3] + (opened[3] - shut[3]) + 4.0))), opened, "a short one has nothing to open");
     }
 
+    #[test]
+    fn thinking_opens_from_its_label_and_shows_its_text_below() {
+        let store = agent(vec![AgentEvent::Text(Message { user: false, text: "plan it".into(), thinking: true, id: None, ..Default::default() })]);
+        let (a, view) = (store.get("a").unwrap(), Rect::new(0.0, 0.0, 400.0, 200.0));
+        let mut open = HashSet::new();
+        let mut ui = ui_at(Vec2::new(300.0, 18.0), true);
+        history(&mut ui, a, &Touched::of(a), 0, false, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
+        assert!(open.is_empty(), "a click past the label leaves it closed");
+        let button = ui.access.iter().find(|n| n.key == "thinking:0").map(|n| n.rect).expect("the label is a button");
+        assert!(button.w < 120.0, "the button hugs the label, so its tip sits above the text");
+        ui.begin(Vec2::new(1280.0, 800.0), 1.0, 0.016);
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(button.x + 4.0, button.y + 4.0)), true);
+        history(&mut ui, a, &Touched::of(a), 0, false, NOW, &mut Scroll::default(), &mut open, &mut None, view, 0.0, None);
+        assert_eq!(open.len(), 1);
+    }
 
     #[test]
     fn a_working_chat_ends_with_a_line_that_says_what_it_is_doing_and_an_unread_prompt_is_dim() {

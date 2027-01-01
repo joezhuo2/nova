@@ -322,13 +322,13 @@ impl Default for Config {
             folder: None,
             recent: Vec::new(),
             folder_order: Vec::new(),
+            merged_folders: Vec::new(),
             notifications: true,
             alert_permission: true,
             alert_question: true,
             alert_plan: true,
             alert_finished: true,
             alert_failed: true,
-            merged_folders: Vec::new(),
             alert_limit: true,
             alert_updates: true,
             alert_running: true,
@@ -397,12 +397,12 @@ impl Default for Config {
             max_turns: 0,
             max_budget: 0,
             append_prompt: String::new(),
-            add_dirs: Vec::new(),
             over: Vec::new(),
             message_pins: Vec::new(),
             ping_words: String::new(),
             second_opinion: false,
             second_model: String::new(),
+            add_dirs: Vec::new(),
             account: None,
             logins: BTreeMap::new(),
             switch_on_limit: false,
@@ -464,9 +464,9 @@ impl Default for Config {
 
 pub const COMPACT_AT: u64 = 400_000;
 pub const IDLE_END: u32 = 5;
-pub const WORK_MODES: [(&str, &str); 5] = [("Fast", "fast"), ("Persistent", "persistent"), ("Eco", "eco"), ("Feather", "feather"), ("Ultracode", crate::modes::ULTRACODE)];
 const PINNED_CHARS: usize = 400;
 const PINNED_MOST: usize = 200;
+pub const WORK_MODES: [(&str, &str); 5] = [("Fast", "fast"), ("Persistent", "persistent"), ("Eco", "eco"), ("Feather", "feather"), ("Ultracode", crate::modes::ULTRACODE)];
 pub const RUN_SIZE: u32 = 10;
 pub const IDLE_CPU: f64 = 1.0;
 pub const REMOTE_SCOPES: [(&str, &str); 3] = [("All folders", "all"), ("Only these", "only"), ("All except these", "except")];
@@ -486,6 +486,10 @@ pub fn dir() -> Option<PathBuf> {
 
 pub fn config_path() -> Option<PathBuf> {
     dir().map(|d| d.join("config.toml"))
+}
+
+pub fn freeze(path: &Path) {
+    locked(&UNREAD).push(path.into());
 }
 
 static TROUBLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -619,6 +623,7 @@ fn parse(text: &str) -> Config {
     c.remote_scope = text_of("remote_scope").filter(|s| REMOTE_SCOPES.iter().any(|x| x.1 == s)).unwrap_or(c.remote_scope);
     c.remote_folders = t.get("remote_folders").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
     c.folder_order = t.get("folder_order").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
+    c.merged_folders = t.get("merged_folders").and_then(Value::as_array).into_iter().flatten().filter_map(|m| Some((m.get(0)?.as_str()?.into(), m.get(1)?.as_str()?.into()))).collect();
     if let Some(list) = t.get("recent").and_then(Value::as_array) {
         c.recent = list.iter().filter_map(Value::as_str).map(PathBuf::from).take(RECENT_MAX).collect();
     }
@@ -636,7 +641,6 @@ fn parse(text: &str) -> Config {
     let old = t.get("adaptive_frame_rate").and_then(Value::as_bool).map(|on| if on { "adaptive" } else { "240" }.to_string());
     c.frame_rate = text_of("frame_rate").filter(|r| FRAME_RATES.iter().any(|x| x.1 == r)).or(old).unwrap_or(c.frame_rate);
     (c.auto_update, c.hover_tips, c.diff_split, c.vim) = (flag("auto_update", true), flag("hover_tips", true), flag("diff_split", false), flag("vim_keys", false));
-    c.merged_folders = t.get("merged_folders").and_then(Value::as_array).into_iter().flatten().filter_map(|m| Some((m.get(0)?.as_str()?.into(), m.get(1)?.as_str()?.into()))).collect();
     c.install_updates = flag("install_updates", true);
     c.tools_in_messages = flag("tools_in_messages", true);
     c.expand_steps = flag("expand_steps", true);
@@ -674,13 +678,13 @@ fn parse(text: &str) -> Config {
     let target = |k: &str| t.get(k).and_then(|v| v.as_float().or(v.as_integer().map(|n| n as f64))).and_then(crate::standards::sane).unwrap_or(0.0);
     (c.idle_cpu, c.idle_memory) = (if t.contains_key("idle_cpu") { target("idle_cpu").min(100.0) } else { IDLE_CPU }, target("idle_memory"));
     c.append_prompt = t.get("append_prompt").and_then(Value::as_str).unwrap_or_default().to_string();
+    c.message_pins = t.get("message_pins").and_then(Value::as_array).into_iter().flatten().filter_map(|p| Some((p.get(0)?.as_str()?.to_string(), p.get(1)?.as_str()?.to_string()))).collect();
+    (c.ping_words, c.second_model, c.second_opinion) = (text_of("ping_words").unwrap_or_default(), text_of("second_model").unwrap_or_default(), flag("second_opinion", false));
     if let Some(list) = t.get("add_dirs").and_then(Value::as_array) {
         c.add_dirs = list.iter().filter_map(Value::as_str).map(PathBuf::from).collect();
     }
     c.account = text_of("account");
     c.logins = t.get("logins").and_then(Value::as_table).into_iter().flatten().filter(|(k, _)| crate::accounts::login(k).is_some()).filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
-    c.message_pins = t.get("message_pins").and_then(Value::as_array).into_iter().flatten().filter_map(|p| Some((p.get(0)?.as_str()?.to_string(), p.get(1)?.as_str()?.to_string()))).collect();
-    (c.ping_words, c.second_model, c.second_opinion) = (text_of("ping_words").unwrap_or_default(), text_of("second_model").unwrap_or_default(), flag("second_opinion", false));
     (c.switch_on_limit, c.switch_login) = (flag("switch_on_limit", false), flag("switch_login", false));
     c.provider_order = t.get("provider_order").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.providers = t.get("providers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
@@ -816,6 +820,7 @@ pub fn render(c: &Config) -> String {
     t.insert("remote_scope".into(), Value::String(c.remote_scope.clone()));
     t.insert("remote_folders".into(), Value::Array(c.remote_folders.iter().map(path).collect()));
     t.insert("recent".into(), Value::Array(c.recent.iter().map(path).collect()));
+    t.insert("merged_folders".into(), Value::Array(c.merged_folders.iter().map(|(from, to)| Value::Array(vec![path(from), path(to)])).collect()));
     t.insert("folder_order".into(), Value::Array(c.folder_order.iter().map(path).collect()));
     let alerts = [("notifications", c.notifications), ("alert_permission", c.alert_permission), ("alert_question", c.alert_question), ("alert_plan", c.alert_plan), ("alert_finished", c.alert_finished), ("alert_failed", c.alert_failed), ("alert_limit", c.alert_limit), ("alert_updates", c.alert_updates), ("alert_running", c.alert_running)];
     t.extend(alerts.map(|(k, on)| (k.into(), Value::Boolean(on))));
@@ -835,7 +840,6 @@ pub fn render(c: &Config) -> String {
     t.insert("tools_in_messages".into(), Value::Boolean(c.tools_in_messages));
     t.insert("expand_steps".into(), Value::Boolean(c.expand_steps));
     t.insert("cost_estimate".into(), Value::Boolean(c.cost_estimate));
-    t.insert("merged_folders".into(), Value::Array(c.merged_folders.iter().map(|(from, to)| Value::Array(vec![path(from), path(to)])).collect()));
     t.insert("fade_minutes".into(), Value::Integer(c.fade_minutes.into()));
     t.insert("empty_hint".into(), Value::Boolean(c.empty_hint));
     t.insert("cursor_trail".into(), Value::Boolean(c.cursor_trail));
@@ -885,15 +889,15 @@ pub fn render(c: &Config) -> String {
     t.insert("max_turns".into(), Value::Integer(c.max_turns.into()));
     t.insert("max_budget".into(), Value::Integer(c.max_budget.into()));
     t.insert("append_prompt".into(), Value::String(c.append_prompt.clone()));
+    t.insert("message_pins".into(), Value::Array(c.message_pins.iter().map(|(id, said)| Value::Array(vec![Value::String(id.clone()), Value::String(said.clone())])).collect()));
+    t.insert("ping_words".into(), Value::String(c.ping_words.clone()));
+    t.insert("second_model".into(), Value::String(c.second_model.clone()));
+    t.insert("second_opinion".into(), Value::Boolean(c.second_opinion));
     t.insert("add_dirs".into(), Value::Array(c.add_dirs.iter().map(path).collect()));
     if let Some(a) = &c.account {
         t.insert("account".into(), Value::String(a.clone()));
     }
     if !c.logins.is_empty() {
-    t.insert("message_pins".into(), Value::Array(c.message_pins.iter().map(|(id, said)| Value::Array(vec![Value::String(id.clone()), Value::String(said.clone())])).collect()));
-    t.insert("ping_words".into(), Value::String(c.ping_words.clone()));
-    t.insert("second_model".into(), Value::String(c.second_model.clone()));
-    t.insert("second_opinion".into(), Value::Boolean(c.second_opinion));
         t.insert("logins".into(), Value::Table(c.logins.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()));
     }
     t.insert("switch_on_limit".into(), Value::Boolean(c.switch_on_limit));
@@ -989,13 +993,13 @@ pub fn render(c: &Config) -> String {
         row.insert("folders".into(), Value::Array(p.folders.iter().map(path).collect()));
         row.insert("paused".into(), Value::Boolean(p.paused));
         row.insert("coordinator".into(), Value::String(p.coordinator.clone()));
+        for (k, v) in ["budget_day", "budget_month"].into_iter().zip(&p.budget).filter(|b| !b.1.is_empty()) {
+            row.insert(k.into(), Value::String(v.clone()));
+        }
         let thread = |t: &Thread| Value::Table(Table::from_iter([("id".to_string(), Value::String(t.id.clone())), ("title".into(), Value::String(t.title.clone())), ("resolved".into(), Value::Boolean(t.resolved))]));
         row.insert("threads".into(), Value::Array(p.threads.iter().map(thread).collect()));
         if p.design_off {
             row.insert("design_off".into(), Value::Boolean(true));
-        for (k, v) in ["budget_day", "budget_month"].into_iter().zip(&p.budget).filter(|b| !b.1.is_empty()) {
-            row.insert(k.into(), Value::String(v.clone()));
-        }
         }
         if let Some(f) = &p.notes {
             row.insert("notes".into(), path(f));
@@ -1412,6 +1416,17 @@ impl Config {
         self.compact_early = (on != own).then_some(on);
     }
 
+    pub fn merge_folder(&mut self, from: &Path, to: &Path) {
+        self.merged_folders.retain(|m| m.0 != from && m.0 != to);
+        self.merged_folders.iter_mut().filter(|m| m.1 == from).for_each(|m| m.1 = to.into());
+        self.merged_folders.push((from.into(), to.into()));
+        self.folder_order.retain(|f| f != from);
+    }
+
+    pub fn merged_into(&self, folder: &Path) -> Option<&PathBuf> {
+        self.merged_folders.iter().find(|m| m.0 == folder).map(|m| &m.1)
+    }
+
     pub fn put_away(&self, folder: &Path) -> bool {
         self.archived_folders.iter().any(|f| folder.starts_with(&f.0))
     }
@@ -1438,17 +1453,6 @@ impl Config {
 
     /// The bar's folder becomes the project's, and each default it has replaces the bar's.
     pub fn use_project(&mut self, i: usize) {
-    pub fn merge_folder(&mut self, from: &Path, to: &Path) {
-        self.merged_folders.retain(|m| m.0 != from && m.0 != to);
-        self.merged_folders.iter_mut().filter(|m| m.1 == from).for_each(|m| m.1 = to.into());
-        self.merged_folders.push((from.into(), to.into()));
-        self.folder_order.retain(|f| f != from);
-    }
-
-    pub fn merged_into(&self, folder: &Path) -> Option<&PathBuf> {
-        self.merged_folders.iter().find(|m| m.0 == folder).map(|m| &m.1)
-    }
-
         let Some(p) = self.projects.get(i).cloned() else { return };
         self.set_folder(Some(p.folder));
         for (bar, own) in [(&mut self.model, p.model), (&mut self.effort, p.effort), (&mut self.mode, p.mode)] {
@@ -1507,14 +1511,6 @@ impl Config {
         self.projects.iter_mut().flat_map(|p| &mut p.threads).find(|t| t.id == id)
     }
 
-    pub fn relink(&mut self, from: &str, to: &str) -> bool {
-        let mut moved = false;
-        for s in self.schedules.iter_mut().filter(|s| s.chat.as_deref() == Some(from)) {
-            (s.chat, moved) = (Some(to.into()), true);
-        }
-        let Some(p) = self.projects.iter_mut().find(|p| p.has(from)) else { return moved };
-        if p.coordinator == from {
-            p.coordinator = to.into();
     pub fn pin_message(&mut self, id: &str, said: &str) {
         let said: String = said.chars().take(PINNED_CHARS).collect();
         match self.message_pins.iter().position(|p| p.0 == id && p.1 == said) {
@@ -1525,11 +1521,19 @@ impl Config {
         self.save();
     }
 
-        }
-        p.threads.iter_mut().filter(|t| t.id == from).for_each(|t| t.id = to.into());
+    pub fn relink(&mut self, from: &str, to: &str) -> bool {
+        let mut moved = false;
         for p in self.message_pins.iter_mut().filter(|p| p.0 == from) {
             (p.0, moved) = (to.into(), true);
         }
+        for s in self.schedules.iter_mut().filter(|s| s.chat.as_deref() == Some(from)) {
+            (s.chat, moved) = (Some(to.into()), true);
+        }
+        let Some(p) = self.projects.iter_mut().find(|p| p.has(from)) else { return moved };
+        if p.coordinator == from {
+            p.coordinator = to.into();
+        }
+        p.threads.iter_mut().filter(|t| t.id == from).for_each(|t| t.id = to.into());
         true
     }
 

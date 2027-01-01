@@ -728,6 +728,8 @@ impl State {
     }
 
     fn said(&mut self, id: &str, text: &str, uuid: Option<String>) {
+        let edits = self.store.get(id).map_or(0, |a| a.edits);
+        self.edited.entry(id.into()).or_insert(edits);
         if let Some(t) = self.shell.config.thread(id).filter(|t| t.resolved) {
             t.resolved = false;
             self.shell.config.save();
@@ -735,6 +737,7 @@ impl State {
         if let (Some(s), Some(id)) = (self.start_of(id), uuid.clone()) {
             s.sent.push(Sent { id, text: text.into(), keep: false });
         }
+        let by = agents::relay::by(text);
         let text = agents::relay::shown(text).unwrap_or_else(|| text.into());
         let streamed = uuid.is_some() && self.store.get(id).is_some_and(|a| agents::acp::provider(&a.model).is_none());
         if streamed && self.store.get(id).is_some_and(|a| a.status != Status::Working) {
@@ -746,7 +749,6 @@ impl State {
     }
 
     fn send(&mut self, id: &str, text: &str) {
-        let by = agents::relay::by(text);
         if !self.ours {
             self.left_loop(id, "the user wrote to the {who}");
         }
@@ -761,14 +763,14 @@ impl State {
             (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{} is paused: resume it on its Projects card to send messages", privacy::project(&p.name))));
             return false;
         }
-        if let Some(args) = goal::command(text) {
-            self.slash(Some(id.into()), "goal", args);
         if let Some(folder) = self.store.get(id).map(|a| a.folder.clone())
             && self.overspent(&folder)
         {
             return false;
         }
         let project = self.shell.config.project_of(id);
+        if let Some(args) = goal::command(text) {
+            self.slash(Some(id.into()), "goal", args);
             return true;
         }
         if let Some(w) = self.persisting.get_mut(id) {
@@ -1102,23 +1104,6 @@ impl State {
         Some(new)
     }
 
-    fn carry_dirs(&mut self, id: &str) {
-        let Some(dirs) = self.store.get(id).map(|a| a.dirs.clone()).filter(|d| !d.is_empty()) else { return };
-        if let Some(d) = self.drivers.iter_mut().find(|d| d.id == id) {
-            _ = d.ask(agents::dirs::request(&dirs));
-        }
-        self.dirs.insert(id.into(), dirs);
-        if !self.demo {
-            agents::dirs::save(&self.dirs);
-        }
-    }
-
-    fn set_dirs(&mut self, id: &str, dirs: Vec<PathBuf>) {
-        let Some(a) = self.store.agents.iter().find(|a| a.id == id) else { return };
-        let said = match (dirs.iter().find(|d| !a.dirs.contains(d)), a.dirs.iter().find(|d| !dirs.contains(d))) {
-            (Some(d), _) => format!("Added {}", agents::dirs::shown(d)),
-            (_, Some(d)) => format!("Removed {}", agents::dirs::shown(d)),
-            _ => return,
     fn ping(&mut self, from: Option<&str>, picks: Vec<ping::Pick>, text: &str) {
         if let Some(id) = from {
             self.whole(id);
@@ -1275,6 +1260,23 @@ impl State {
         };
     }
 
+    fn carry_dirs(&mut self, id: &str) {
+        let Some(dirs) = self.store.get(id).map(|a| a.dirs.clone()).filter(|d| !d.is_empty()) else { return };
+        if let Some(d) = self.drivers.iter_mut().find(|d| d.id == id) {
+            _ = d.ask(agents::dirs::request(&dirs));
+        }
+        self.dirs.insert(id.into(), dirs);
+        if !self.demo {
+            agents::dirs::save(&self.dirs);
+        }
+    }
+
+    fn set_dirs(&mut self, id: &str, dirs: Vec<PathBuf>) {
+        let Some(a) = self.store.agents.iter().find(|a| a.id == id) else { return };
+        let said = match (dirs.iter().find(|d| !a.dirs.contains(d)), a.dirs.iter().find(|d| !dirs.contains(d))) {
+            (Some(d), _) => format!("Added {}", agents::dirs::shown(d)),
+            (_, Some(d)) => format!("Removed {}", agents::dirs::shown(d)),
+            _ => return,
         };
         let before = a.dirs.iter().map(|d| d.to_string_lossy()).collect::<Vec<_>>().join("
 ");
@@ -1717,11 +1719,11 @@ impl State {
                 }
             }
             self.shell.roots = roots;
-        }
-        for watcher in &mut self.watchers {
             if first {
                 self.budgets();
             }
+        }
+        for watcher in &mut self.watchers {
             watcher.limit = self.shell.config.max_strands as usize;
             watcher.poll(&mut self.store);
         }
@@ -1901,6 +1903,7 @@ impl State {
         }
         goals_fired(&self.shell.goals, &mut fired);
         self.joint_turns(&fired);
+        self.seconded(&fired);
         fired.iter().filter(|f| matches!(f.1, Alert::Finished | Alert::Failed)).for_each(|f| self.learn(&f.0));
         let told = self.report(&fired);
         let news: HashMap<String, (toast::Kind, [String; 2])> = fired.iter().filter_map(|(id, _)| self.shell.goals.get_mut(id)?.news().map(|(kind, what, why)| (id.clone(), (kind, [what.into(), toast::clean(why, 2, 180)])))).collect();
@@ -3245,10 +3248,10 @@ impl State {
             schedule::align(&mut self.shell.config.schedules, platform::utc_offset());
         }
         if self.shell.config.schedules.iter().any(|s| s.next <= now) {
+            self.budgets();
             let due = schedule::due(&mut self.shell.config.schedules, now, platform::utc_offset());
             for i in due.into_iter().filter(|_| fire && self.schedules) {
                 if !self.schedule_paused(&self.shell.config.schedules[i]) {
-            self.budgets();
                     self.shell.config.schedules[i].waiting.get_or_insert(now);
                 }
             }
@@ -3428,12 +3431,12 @@ impl State {
                 return None;
             }
         };
-        let own = c.worktree && !self.demo && !make::is(&c.model) && agents::acp::provider(&c.model).is_some();
-        let folder = own.then(|| joint::tree::plan(&folder, &agents::named(prompt))).flatten().unwrap_or(folder);
-        let home = config::home_of(&folder);
         if self.overspent(&folder) {
             return None;
         }
+        let own = c.worktree && !self.demo && !make::is(&c.model) && agents::acp::provider(&c.model).is_some();
+        let folder = own.then(|| joint::tree::plan(&folder, &agents::named(prompt))).flatten().unwrap_or(folder);
+        let home = config::home_of(&folder);
         let dirs = c.dirs_for(&home);
         let c = Config { add_dirs: dirs, ..c };
         let (mut args, sent) = (c.launch_args(Some(&folder)), if make::is(&c.model) { prompt.into() } else { c.with_pins(&home, prompt) });
@@ -3940,9 +3943,6 @@ impl State {
                 (self.shell.notice_ok, self.shell.notice) = (true, Some(format!("Starting WSL ({}): this goes ahead once it is up", privacy::server(&distro))));
                 continue;
             }
-            if let Some(distro) = line.as_ref().filter(|l| l["type"] == "nova_woke").and_then(|l| l["distro"].as_str()) {
-                self.woken.insert(distro.into(), Instant::now());
-                let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waking).into_iter().partition(|w| w.0 == distro);
             if let Some(l) = line.as_ref().filter(|l| l["type"] == "nova_clip") {
                 self.filming = false;
                 (self.shell.notice_ok, self.shell.notice) = match l["saved"].as_str() {
@@ -3951,6 +3951,9 @@ impl State {
                 };
                 continue;
             }
+            if let Some(distro) = line.as_ref().filter(|l| l["type"] == "nova_woke").and_then(|l| l["distro"].as_str()) {
+                self.woken.insert(distro.into(), Instant::now());
+                let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waking).into_iter().partition(|w| w.0 == distro);
                 self.waking = later;
                 for (_, action) in due {
                     self.act(Some(action));
@@ -4456,7 +4459,8 @@ impl State {
             return None;
         }
         let folder = match action {
-            Action::Launch(_) => self.shell.config.folder.clone(),
+            Action::Launch(_) | Action::Ping(None, ..) => self.shell.config.folder.clone(),
+            Action::Ping(Some(id), ..) => self.store.get(id).map(|a| a.folder.clone()),
             Action::Send(id, _) | Action::Work(id, ..) if !self.drivers.iter().any(|d| d.id == *id) => self.store.get(id).map(|a| a.folder.clone()),
             Action::Lead(folder, _) => Some(folder.clone()),
             _ => None,
@@ -4490,6 +4494,10 @@ impl State {
         };
         match action {
             Some(Action::Launch(prompt)) => self.launch(&prompt),
+            Some(Action::Ping(from, picks, text)) => self.ping(from.as_deref(), picks, &text),
+            Some(Action::Second(id)) => self.second(&id),
+            Some(Action::Backup) => self.back_up(),
+            Some(Action::Restore) => self.restore_backup(),
             Some(Action::Task(folder, prompt, act)) => self.task(folder, &prompt, act),
             Some(Action::Send(id, text)) => {
                 let run = schedule::behind(&self.shell.config.schedules, &id, &text).cloned();
@@ -4546,14 +4554,6 @@ impl State {
                     _ = proxy.send_event(UserEvent::Lines);
                 });
             }
-            Some(Action::Remote(id)) => self.remote(&id),
-            Some(Action::Chrome(id)) => self.browser(&id),
-            Some(Action::Teleport(id)) => self.teleport(&id),
-            Some(Action::Handoff(id, to)) => self.handoff(&id, to),
-            Some(Action::Provider(id)) => self.provider(id),
-            Some(Action::SignIn(id, login)) => self.sign_in(id, login),
-            Some(Action::UseLogin(id, name)) => self.use_login(id, name),
-            Some(Action::Slash(agent, name, args)) => self.slash(agent, &name, &args),
             Some(Action::Clip(id, title)) => {
                 let (tx, home, roots, proxy) = (self.lines.0.clone(), std::env::home_dir().unwrap_or_default(), self.shell.roots.clone(), self.proxy.clone());
                 if self.filming {
@@ -4571,6 +4571,14 @@ impl State {
                     _ = proxy.send_event(UserEvent::Lines);
                 });
             }
+            Some(Action::Remote(id)) => self.remote(&id),
+            Some(Action::Chrome(id)) => self.browser(&id),
+            Some(Action::Teleport(id)) => self.teleport(&id),
+            Some(Action::Handoff(id, to)) => self.handoff(&id, to),
+            Some(Action::Provider(id)) => self.provider(id),
+            Some(Action::SignIn(id, login)) => self.sign_in(id, login),
+            Some(Action::UseLogin(id, name)) => self.use_login(id, name),
+            Some(Action::Slash(agent, name, args)) => self.slash(agent, &name, &args),
             Some(Action::ContextUse(id)) => self.ask_context(id),
             Some(Action::TaskOutput(agent, task)) => self.ask_task(agent, "task_output", task),
             Some(Action::StopTask(agent, task)) => self.ask_task(agent, "stop_task", task),
@@ -6158,6 +6166,10 @@ impl ApplicationHandler<UserEvent> for App {
             starts: HashMap::new(),
             calling: VecDeque::new(),
             called_at: Instant::now(),
+            seconds: HashMap::new(),
+            edited: HashMap::new(),
+            budgeted: None,
+            filming: false,
             nudged: HashSet::new(),
             heard: HashSet::new(),
             resets: Vec::new(),
@@ -6166,10 +6178,6 @@ impl ApplicationHandler<UserEvent> for App {
             pressed: HashSet::new(),
             waits: Vec::new(),
             steered: HashMap::new(),
-            seconds: HashMap::new(),
-            edited: HashMap::new(),
-            budgeted: None,
-            filming: false,
             tracked: !self.args.demo && Args::plain(),
             running: Vec::new(),
             interrupted: Vec::new(),
