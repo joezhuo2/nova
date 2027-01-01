@@ -1897,6 +1897,21 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                     ui.hint(copy, if since.is_some() { "Copied" } else { "Copy message" });
                     ui.describe(format!("copy:{i}"), accesskit::Role::Button, "Copy message", copy);
                 }
+                if shown {
+                    let held = ui.kept.iter().any(|k| m.text.starts_with(k.as_str()));
+                    let alpha = ui.alpha;
+                    ui.alpha *= fade;
+                    ui.fill(pin, ui.px(ROUND), if ui.hovered(pin) || held { KEY } else { FLOAT });
+                    let w = ui.measure(super::bar::PIN, ui.px(13.0), Font::Icon);
+                    ui.text_in(super::bar::PIN, Rect { x: (pin.x + (pin.w - w) * 0.5).round(), ..pin }, ui.px(13.0), TEXT, Font::Icon, None);
+                    ui.alpha = alpha;
+                    let word = if held { "Unpin from the top of the chat" } else { "Pin to the top of the chat" };
+                    ui.hint(pin, word);
+                    ui.describe(format!("pin-message:{i}"), accesskit::Role::Button, word, pin);
+                    if fade > 0.5 && ui.clicked(pin) {
+                        ui.keep = Some(m.text.clone());
+                    }
+                }
                 if shown && rewindable(i) {
                     let alpha = ui.alpha;
                     ui.alpha *= fade;

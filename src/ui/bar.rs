@@ -447,6 +447,7 @@ const CLOSE: &str = "\u{E8BB}";
 pub(super) const PIN: &str = "\u{E718}";
 pub(super) const PINNED: &str = "\u{E842}";
 const FOLDER: usize = 10;
+const PINS_SHOWN: usize = 3;
 const SECRET: usize = 11;
 const PICKS: [Pick; 4] = [Pick::Folder, Pick::Model, Pick::Effort, Pick::Mode];
 const TAB_KEYS: [&str; 7] = ["messages", "tools", "files", "diff", "terminal", "preview", "context"];
@@ -8632,6 +8633,11 @@ impl Shell {
                     if std::mem::take(&mut ui.quoting.now) {
                         (self.notice_ok, self.notice) = (false, Some("Select text in one of the agent's messages first".into()));
                     }
+                    ui.kept = self.config.message_pins.iter().filter(|m| m.0 == a.id).map(|m| m.1.clone()).collect();
+                    if p.tab == 0 && !ui.kept.is_empty() {
+                        let taken = self.pinned_strip(ui, p, a, Rect { x: view.x + slide * ui.px(28.0), ..view }, &mut action);
+                        view = Rect { y: view.y + taken, h: (view.h - taken).max(0.0), ..view };
+                    }
                     if let Some(quote) = ui.quoting.picked.take() {
                         p.quotes.push(quote);
                         (p.finding, self.compose) = (false, true);
@@ -8655,6 +8661,10 @@ impl Shell {
                         if !a.past.is_empty() && p.scroll.content - p.scroll.target < view.h * 2.0 {
                             action = Some(Action::Older(a.id.clone(), OLDER_PART));
                         } else if !p.finding && p.scroll.target <= 0.0 && a.messages.len() > LOADED_MOST {
+                    if let Some(said) = ui.keep.take() {
+                        self.config.pin_message(&a.id, &said);
+                    }
+                    ui.kept.clear();
                             action = Some(Action::Trim(a.id.clone()));
                         }
                     }

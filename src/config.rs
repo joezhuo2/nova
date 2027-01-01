@@ -202,6 +202,11 @@ pub struct Config {
     pub max_turns: u32,
     pub max_budget: u32,
     pub append_prompt: String,
+    pub over: Vec<(PathBuf, String)>,
+    pub message_pins: Vec<(String, String)>,
+    pub ping_words: String,
+    pub second_opinion: bool,
+    pub second_model: String,
     pub add_dirs: Vec<PathBuf>,
     pub account: Option<String>,
     pub logins: BTreeMap<String, String>,
@@ -392,6 +397,11 @@ impl Default for Config {
             max_budget: 0,
             append_prompt: String::new(),
             add_dirs: Vec::new(),
+            over: Vec::new(),
+            message_pins: Vec::new(),
+            ping_words: String::new(),
+            second_opinion: false,
+            second_model: String::new(),
             account: None,
             logins: BTreeMap::new(),
             switch_on_limit: false,
@@ -454,6 +464,8 @@ impl Default for Config {
 pub const COMPACT_AT: u64 = 400_000;
 pub const IDLE_END: u32 = 5;
 pub const WORK_MODES: [(&str, &str); 5] = [("Fast", "fast"), ("Persistent", "persistent"), ("Eco", "eco"), ("Feather", "feather"), ("Ultracode", crate::modes::ULTRACODE)];
+const PINNED_CHARS: usize = 400;
+const PINNED_MOST: usize = 200;
 pub const RUN_SIZE: u32 = 10;
 pub const IDLE_CPU: f64 = 1.0;
 pub const REMOTE_SCOPES: [(&str, &str); 3] = [("All folders", "all"), ("Only these", "only"), ("All except these", "except")];
@@ -666,6 +678,8 @@ fn parse(text: &str) -> Config {
     }
     c.account = text_of("account");
     c.logins = t.get("logins").and_then(Value::as_table).into_iter().flatten().filter(|(k, _)| crate::accounts::login(k).is_some()).filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
+    c.message_pins = t.get("message_pins").and_then(Value::as_array).into_iter().flatten().filter_map(|p| Some((p.get(0)?.as_str()?.to_string(), p.get(1)?.as_str()?.to_string()))).collect();
+    (c.ping_words, c.second_model, c.second_opinion) = (text_of("ping_words").unwrap_or_default(), text_of("second_model").unwrap_or_default(), flag("second_opinion", false));
     (c.switch_on_limit, c.switch_login) = (flag("switch_on_limit", false), flag("switch_login", false));
     c.provider_order = t.get("provider_order").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     c.providers = t.get("providers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
@@ -875,6 +889,10 @@ pub fn render(c: &Config) -> String {
         t.insert("account".into(), Value::String(a.clone()));
     }
     if !c.logins.is_empty() {
+    t.insert("message_pins".into(), Value::Array(c.message_pins.iter().map(|(id, said)| Value::Array(vec![Value::String(id.clone()), Value::String(said.clone())])).collect()));
+    t.insert("ping_words".into(), Value::String(c.ping_words.clone()));
+    t.insert("second_model".into(), Value::String(c.second_model.clone()));
+    t.insert("second_opinion".into(), Value::Boolean(c.second_opinion));
         t.insert("logins".into(), Value::Table(c.logins.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()));
     }
     t.insert("switch_on_limit".into(), Value::Boolean(c.switch_on_limit));
@@ -1493,8 +1511,21 @@ impl Config {
         let Some(p) = self.projects.iter_mut().find(|p| p.has(from)) else { return moved };
         if p.coordinator == from {
             p.coordinator = to.into();
+    pub fn pin_message(&mut self, id: &str, said: &str) {
+        let said: String = said.chars().take(PINNED_CHARS).collect();
+        match self.message_pins.iter().position(|p| p.0 == id && p.1 == said) {
+            Some(k) => _ = self.message_pins.remove(k),
+            None => self.message_pins.push((id.into(), said)),
+        }
+        self.message_pins.drain(..self.message_pins.len().saturating_sub(PINNED_MOST));
+        self.save();
+    }
+
         }
         p.threads.iter_mut().filter(|t| t.id == from).for_each(|t| t.id = to.into());
+        for p in self.message_pins.iter_mut().filter(|p| p.0 == from) {
+            (p.0, moved) = (to.into(), true);
+        }
         true
     }
 
