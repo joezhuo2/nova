@@ -34,6 +34,7 @@ const CHEVRON_RIGHT: &str = "\u{E76C}";
 const STAR: &str = "\u{2605}";
 const UNSTAR: &str = "\u{2606}";
 // past this many subagents under one session the older ones fold into a "+N more" row
+const INTO: f32 = 0.25;
 const SUBS: usize = 4;
 const CHAT_SIZES: usize = 100;
 const MADE: usize = 500;
@@ -858,7 +859,7 @@ impl Sessions {
         let nested = docked || config.group_sessions;
         let mut h = super::hasher();
         (glanced, &query, docked, nested, self.sort, self.show_archived, self.found.is_some(), &self.unfolded, &self.collapsed).hash(&mut h);
-        (&config.starred, &config.archived, &config.folder_order).hash(&mut h);
+        (&config.starred, &config.archived, &config.folder_order, &config.merged_folders).hash(&mut h);
         let sign = h.finish();
         let before = self.laid.take().unwrap_or_default();
         let mut open: Vec<f32> = before.folders.iter().map(|(f, key)| ui.transition(key, !self.collapsed.contains(f), super::anim::BASE)).collect();
@@ -1528,15 +1529,23 @@ impl Sessions {
             if ui.input.down && f != Path::new(ACTIVE) && cursor.is_some_and(|c| c.distance(from) > ui.px(8.0)) {
                 self.group_drag = Some(f.clone());
             }
+            let onto = cursor.and_then(|c| heads.iter().find(|h| h.1.contains(c) && (c.y - h.1.y - h.1.h * 0.5).abs() < h.1.h * INTO)).filter(|h| movable(&f) && movable(&h.0) && h.0 != f).cloned();
             let slot = cursor.map(|c| heads.iter().position(|h| c.y < h.1.y + h.1.h * 0.5).unwrap_or(heads.len()));
             let before = |t: usize| heads.get(t).map(|h| h.0.as_path()).or_else(|| heads.last().and_then(|l| folders.iter().skip_while(|g| **g != l.0).nth(1).copied()));
-            if let (Some(_), Some(t)) = (&self.group_drag, slot) {
+            if let (Some(_), Some((_, at))) = (&self.group_drag, &onto) {
+                ui.fill(*at, ui.px(ROUND), super::veil(super::DROP, 0.16));
+            } else if let (Some(_), Some(t)) = (&self.group_drag, slot) {
                 let y = heads.get(t).map_or_else(|| heads.last().map_or(view.y, |l| l.1.y + l.1.h), |h| h.1.y);
                 ui.fill(Rect::new(view.x + ui.px(8.0), y - ui.px(1.0), view.w - ui.px(16.0), ui.px(2.0)), ui.px(1.0), super::DROP);
             }
             if !ui.input.down && !ui.input.pressed {
                 self.group_press = None;
                 match (self.group_drag.take(), slot) {
+                    (Some(f), _) if onto.is_some() => {
+                        let (to, _) = onto.expect("checked just above");
+                        config.merge_folder(&f, &to);
+                        config.save();
+                    }
                     (Some(f), Some(t)) => {
                         config.folder_order = reorder(&folders, &f, before(t));
                         config.save();
@@ -1564,8 +1573,15 @@ impl Sessions {
             if real && !f.as_os_str().is_empty() {
                 items.push((if config.put_away(&f) { "Unarchive" } else { "Archive" }, 6));
             }
-            let labels: Vec<String> = items.iter().map(|i| i.0.to_string()).collect();
+            let guests: Vec<PathBuf> = config.merged_folders.iter().filter(|m| m.1 == f).map(|m| m.0.clone()).collect();
+            let mut labels: Vec<String> = items.iter().map(|i| i.0.to_string()).collect();
+            labels.extend(guests.iter().map(|g| format!("Take out {}", group_name(config, g))));
             match ui.menu(&mut menu, anchor, false, ui.px(170.0), &labels) {
+                Some(i) if i >= items.len() => {
+                    menu.closing = true;
+                    config.merged_folders.retain(|m| m.0 != guests[i - items.len()]);
+                    config.save();
+                }
                 Some(i) => {
                     menu.closing = true;
                     match (items[i].1, at) {
@@ -1657,6 +1673,10 @@ fn reorder(folders: &[&Path], moved: &Path, before: Option<&Path>) -> Vec<PathBu
     let at = before.and_then(|b| out.iter().position(|f| f == b)).unwrap_or(out.len());
     out.insert(at, moved.to_path_buf());
     out
+}
+
+fn movable(f: &Path) -> bool {
+    !f.as_os_str().is_empty() && ![TEMP, ACTIVE].map(Path::new).contains(&f)
 }
 
 fn shelve_folder(config: &mut Config, folder: &Path) {

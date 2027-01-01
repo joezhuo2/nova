@@ -127,6 +127,7 @@ pub struct Config {
     pub folder: Option<PathBuf>,
     pub recent: Vec<PathBuf>,
     pub folder_order: Vec<PathBuf>,
+    pub merged_folders: Vec<(PathBuf, PathBuf)>,
     pub notifications: bool,
     pub alert_permission: bool,
     pub alert_question: bool,
@@ -321,6 +322,7 @@ impl Default for Config {
             alert_plan: true,
             alert_finished: true,
             alert_failed: true,
+            merged_folders: Vec::new(),
             alert_limit: true,
             alert_updates: true,
             alert_running: true,
@@ -621,6 +623,7 @@ fn parse(text: &str) -> Config {
     let old = t.get("adaptive_frame_rate").and_then(Value::as_bool).map(|on| if on { "adaptive" } else { "240" }.to_string());
     c.frame_rate = text_of("frame_rate").filter(|r| FRAME_RATES.iter().any(|x| x.1 == r)).or(old).unwrap_or(c.frame_rate);
     (c.auto_update, c.hover_tips, c.diff_split, c.vim) = (flag("auto_update", true), flag("hover_tips", true), flag("diff_split", false), flag("vim_keys", false));
+    c.merged_folders = t.get("merged_folders").and_then(Value::as_array).into_iter().flatten().filter_map(|m| Some((m.get(0)?.as_str()?.into(), m.get(1)?.as_str()?.into()))).collect();
     c.install_updates = flag("install_updates", true);
     c.tools_in_messages = flag("tools_in_messages", true);
     c.expand_steps = flag("expand_steps", true);
@@ -817,6 +820,7 @@ pub fn render(c: &Config) -> String {
     t.insert("tools_in_messages".into(), Value::Boolean(c.tools_in_messages));
     t.insert("expand_steps".into(), Value::Boolean(c.expand_steps));
     t.insert("cost_estimate".into(), Value::Boolean(c.cost_estimate));
+    t.insert("merged_folders".into(), Value::Array(c.merged_folders.iter().map(|(from, to)| Value::Array(vec![path(from), path(to)])).collect()));
     t.insert("fade_minutes".into(), Value::Integer(c.fade_minutes.into()));
     t.insert("empty_hint".into(), Value::Boolean(c.empty_hint));
     t.insert("cursor_trail".into(), Value::Boolean(c.cursor_trail));
@@ -1412,6 +1416,17 @@ impl Config {
 
     /// The bar's folder becomes the project's, and each default it has replaces the bar's.
     pub fn use_project(&mut self, i: usize) {
+    pub fn merge_folder(&mut self, from: &Path, to: &Path) {
+        self.merged_folders.retain(|m| m.0 != from && m.0 != to);
+        self.merged_folders.iter_mut().filter(|m| m.1 == from).for_each(|m| m.1 = to.into());
+        self.merged_folders.push((from.into(), to.into()));
+        self.folder_order.retain(|f| f != from);
+    }
+
+    pub fn merged_into(&self, folder: &Path) -> Option<&PathBuf> {
+        self.merged_folders.iter().find(|m| m.0 == folder).map(|m| &m.1)
+    }
+
         let Some(p) = self.projects.get(i).cloned() else { return };
         self.set_folder(Some(p.folder));
         for (bar, own) in [(&mut self.model, p.model), (&mut self.effort, p.effort), (&mut self.mode, p.mode)] {
