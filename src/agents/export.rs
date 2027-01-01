@@ -66,12 +66,16 @@ pub fn parent_in(text: &str, uuid: &str) -> Option<String> {
 }
 
 /// Writes the session's transcript as Markdown to Downloads, looking for it under each Claude config folder in `roots`.
-pub fn save(home: &Path, roots: &[PathBuf], id: &str, title: &str) -> io::Result<PathBuf> {
-    let source = roots.iter().find_map(|r| find_in(r, id)).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no transcript for this session yet"))?;
+pub fn place(home: &Path, id: &str, title: &str, kind: &str) -> PathBuf {
     let name: String = title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { ' ' }).collect();
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     let name = if name.is_empty() { id.to_string() } else { name.chars().take(60).collect() };
-    let path = home.join("Downloads").join(format!("{name}.md"));
+    home.join("Downloads").join(format!("{name}.{kind}"))
+}
+
+pub fn save(home: &Path, roots: &[PathBuf], id: &str, title: &str) -> io::Result<PathBuf> {
+    let source = roots.iter().find_map(|r| find_in(r, id)).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no transcript for this session yet"))?;
+    let path = place(home, id, title, "md");
     fs::write(&path, markdown(title, &fs::read_to_string(source)?))?;
     Ok(path)
 }

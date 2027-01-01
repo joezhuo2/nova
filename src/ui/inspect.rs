@@ -1726,11 +1726,11 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
         stretch_head(ui, s, 0, open, Rect::new(x, base + s.top, view.w - ui_pad, line), view);
     }
     let clip = |k: usize| at_stretch.get(k).copied().flatten().map_or(whole, |s: usize| Rect { y: base + stretches[s].body, h: stretches[s].h, ..whole }.intersect(&whole));
+        tool_runs(ui, &a.folder, &runs[0], run_id(0), open, &mut run_folds, run_at(x, base + begins(0).map_or(0.0, |s| s.body)), Some(clip(0)), now);
     if before > 0.0 && clip(0).h > 0.5 {
         if onto(0) {
             link(ui, x, base + begins(0).map_or(0.0, |s| s.body) + before - ui.px(4.0), ui.px(4.0), clip(0));
         }
-        tool_runs(ui, &a.folder, &runs[0], run_id(0), open, &mut run_folds, run_at(x, base + begins(0).map_or(0.0, |s| s.body)), Some(clip(0)), now);
     }
     for (i, (text, color)) in rows.iter().enumerate() {
         let (wrap, h, y) = (wrap_at(i), own[i], y + tops[i]);

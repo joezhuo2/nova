@@ -3943,6 +3943,14 @@ impl State {
             if let Some(distro) = line.as_ref().filter(|l| l["type"] == "nova_woke").and_then(|l| l["distro"].as_str()) {
                 self.woken.insert(distro.into(), Instant::now());
                 let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waking).into_iter().partition(|w| w.0 == distro);
+            if let Some(l) = line.as_ref().filter(|l| l["type"] == "nova_clip") {
+                self.filming = false;
+                (self.shell.notice_ok, self.shell.notice) = match l["saved"].as_str() {
+                    Some(path) => (true, Some(format!("Saved the replay to {}", privacy::place(std::path::Path::new(path))))),
+                    None => (false, Some(format!("Could not make the replay: {}", l["error"].as_str().unwrap_or_default()))),
+                };
+                continue;
+            }
                 self.waking = later;
                 for (_, action) in due {
                     self.act(Some(action));
@@ -4546,6 +4554,23 @@ impl State {
             Some(Action::SignIn(id, login)) => self.sign_in(id, login),
             Some(Action::UseLogin(id, name)) => self.use_login(id, name),
             Some(Action::Slash(agent, name, args)) => self.slash(agent, &name, &args),
+            Some(Action::Clip(id, title)) => {
+                let (tx, home, roots, proxy) = (self.lines.0.clone(), std::env::home_dir().unwrap_or_default(), self.shell.roots.clone(), self.proxy.clone());
+                if self.filming {
+                    (self.shell.notice_ok, self.shell.notice) = (false, Some("A replay is being made already: wait until it is saved".into()));
+                    return;
+                }
+                self.filming = true;
+                (self.shell.notice_ok, self.shell.notice) = (true, Some("Making the replay: it is saved to Downloads in a minute or less".into()));
+                std::thread::spawn(move || {
+                    let said = match std::panic::catch_unwind(|| clip::save(&home, &roots, &id, &title)).unwrap_or_else(|_| Err("the graphics driver did not draw it".into())) {
+                        Ok(path) => serde_json::json!({"type": "nova_clip", "saved": path}),
+                        Err(e) => serde_json::json!({"type": "nova_clip", "error": e}),
+                    };
+                    _ = tx.send((String::new(), Some(said)));
+                    _ = proxy.send_event(UserEvent::Lines);
+                });
+            }
             Some(Action::ContextUse(id)) => self.ask_context(id),
             Some(Action::TaskOutput(agent, task)) => self.ask_task(agent, "task_output", task),
             Some(Action::StopTask(agent, task)) => self.ask_task(agent, "stop_task", task),
@@ -6141,6 +6166,10 @@ impl ApplicationHandler<UserEvent> for App {
             pressed: HashSet::new(),
             waits: Vec::new(),
             steered: HashMap::new(),
+            seconds: HashMap::new(),
+            edited: HashMap::new(),
+            budgeted: None,
+            filming: false,
             tracked: !self.args.demo && Args::plain(),
             running: Vec::new(),
             interrupted: Vec::new(),
@@ -6166,10 +6195,6 @@ impl ApplicationHandler<UserEvent> for App {
                     (crash::Last::Update, chats) if !chats.is_empty() => s.resuming = Some((chats, Instant::now(), [0; 2])),
                     _ => {}
                 }
-            seconds: HashMap::new(),
-            edited: HashMap::new(),
-            budgeted: None,
-            filming: false,
             }
             s.store.called = s.shell.config.projects.iter().filter(|p| !p.coordinator.is_empty()).flat_map(|p| p.threads.iter().map(|t| (t.id.clone(), p.coordinator.clone()))).collect();
             for l in &s.shell.team.loops {

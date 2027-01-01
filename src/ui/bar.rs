@@ -672,6 +672,11 @@ pub enum Action {
     Launch(String),
     Send(String, String),
     Work(String, String, crate::workflows::Act),
+    Ping(Option<String>, Vec<crate::ping::Pick>, String),
+    Second(String),
+    Clip(String, String),
+    Backup,
+    Restore,
     Answer(String, bool, Option<Value>),
     Change(String, Pick, String),
     Tray(TrayEvent),
@@ -6593,6 +6598,9 @@ impl Shell {
         if a.parent.is_none() && crate::agents::acp::provider(&a.model).is_none() {
             chat.push((format!("{NEW_FOLDER} Add a folder\tLet this chat read and edit another folder too · /add-dir"), "add-dir"));
             chat.extend(a.dirs.iter().map(|d| (format!("{REMOVE} Remove {}\tAn extra folder of this chat: {}", crate::config::folder_shown(d).unwrap_or_default(), privacy::place(d)), "dir")));
+            if crate::agents::acp::provider(&a.model).is_none() && a.cloud.is_none() {
+                chat.push((format!("{EXPORT} Save a replay\tDraws this session in Orbit as a 15 second video, with the waiting cut out, and saves it in Downloads"), "clip"));
+            }
         }
         for part in [git, chat].into_iter().filter(|p| !p.is_empty()) {
             if !items.is_empty() {
@@ -6618,6 +6626,8 @@ impl Shell {
                 ui.input.pressed = false;
             }
             "open" => ui.link = a.cloud.clone(),
+            "second" => action = Some(Action::Second(id.clone())),
+            "clip" => action = Some(Action::Clip(id.clone(), a.title.clone())),
             "preview" => {
                 let own = self.panels.iter_mut().rev().find(|p| p.aim.as_deref() == Some(id.as_str()));
                 own.into_iter().for_each(|p| p.flip_preview(&mut self.previews));
