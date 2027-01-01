@@ -947,12 +947,12 @@ mod tests {
         let full = base.join("outside.md").display().to_string();
         let bad = [
             "", "..", "../outside.md", "work/../../outside.md", "..\\outside.md", "/etc/x.md", "\\\\server\\share\\x.md", "\\\\?\\C:\\x.md", "CON.md", "nul.md", "work/COM1.md", "lpt9.notes.md",
-            "aux .md", "com¹.md", "conout$.md", "a.md.", "a.md ./b.md", ".git/x.md", ".trash/x.md", ".obsidian/d.md", "private/c.md", "private/new.md", "e.txt", "work", ".md", "a\0.md", "a\n.md", full.as_str(),
+            "aux .md", "com¹.md", "conout$.md", "a.md.", "a.md ./b.md", ".git/x.md", ".trash/x.md", ".obsidian/d.md", "private/c.md", "private/new.md", "e.txt", "work", ".md", "a\0.md", "a\n.md", "a.md::$DATA", full.as_str(),
         ];
         for asked in bad {
             assert!(resolve(&place, asked).is_err(), "{asked:?} is refused");
         }
-        for asked in ["C:\\x.md", "C:x.md", "a.md:hidden.md", "a.md::$DATA", "file:///x.md"] {
+        for asked in ["C:\\x.md", "C:x.md", "a.md:hidden.md", "file:///x.md"] {
             assert!(resolve(&place, asked).map_or(cfg!(windows), |p| !cfg!(windows) && p.starts_with(&root)), "{asked:?} is refused on Windows and a plain name elsewhere");
         }
         if link(&base, &place.root.join("way")) {

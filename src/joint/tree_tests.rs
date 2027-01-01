@@ -137,6 +137,7 @@ fn merged_squashed_and_picked_work_can_go_and_the_rest_stays() {
     commit(&root, "s.rs", "s\nt\nlater\n");
     let undone = thread(&root, "undone");
     let back = commit(&undone, "u.rs", "u\n");
+    commit(&root, "m.rs", "m\n");
     git(&root, &["cherry-pick", &back]);
     assert_eq!(kept(&root, &undone), "");
     git(&root, &["revert", "--no-edit", "HEAD"]);
