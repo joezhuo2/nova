@@ -218,6 +218,11 @@ pub fn attach_console() {
     }
 }
 
+pub fn low_priority(idle: bool) {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_IDLE};
+    unsafe { SetThreadPriority(GetCurrentThread(), if idle { THREAD_PRIORITY_IDLE } else { THREAD_PRIORITY_BELOW_NORMAL }) };
+}
+
 pub fn trim_heap() {
     unsafe extern "system" {
         fn GetProcessHeap() -> *mut std::ffi::c_void;

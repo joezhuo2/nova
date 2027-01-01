@@ -239,6 +239,7 @@ pub fn scan(found: Vec<(PathBuf, Kind)>, old: Vec<Transcript>, progress: &(dyn F
     std::thread::scope(|s| {
         for _ in 0..std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 4) {
             s.spawn(|| {
+                crate::platform::low_priority(false);
                 while let Some((path, kind, size, modified)) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let mut all = read(path, *kind);
                     if all.is_empty() {

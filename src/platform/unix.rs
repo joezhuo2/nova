@@ -143,6 +143,13 @@ pub fn input_tick() -> u32 {
 
 pub fn attach_console() {}
 
+pub fn low_priority(_idle: bool) {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::nice(if _idle { 19 } else { 5 });
+    }
+}
+
 pub fn trim_heap() {}
 
 pub fn private_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {

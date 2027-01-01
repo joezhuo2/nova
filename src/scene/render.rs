@@ -286,16 +286,6 @@ impl Renderer {
             contents: bytemuck::cast_slice(&scene.stars),
             usage: wgpu::BufferUsages::STORAGE,
         });
-        let star_pipe = pipeline(&device, None, &scene_mod, "vs_star", "fs_star", HDR, Some(ADD));
-        let nucleus_pipe = pipeline(&device, None, &scene_mod, "vs_nucleus", "fs_nucleus", HDR, Some(ADD));
-        let strand_pipe = pipeline_of(wgpu::PrimitiveTopology::TriangleStrip, &device, None, &scene_mod, "vs_strand", "fs_strand", HDR, Some(ADD));
-        let note_pipe = pipeline(&device, None, &scene_mod, "vs_note", "fs_note", HDR, Some(ADD));
-        let link_pipe = pipeline(&device, None, &scene_mod, "vs_link", "fs_link", HDR, Some(ADD));
-        let g = globals.as_entire_binding();
-        let star_bg = bind_group(&device, &star_pipe.get_bind_group_layout(0), &[g.clone(), stars.as_entire_binding()]);
-        let nucleus_bg = bind_group(&device, &nucleus_pipe.get_bind_group_layout(0), &[g.clone()]);
-        let (points, strands, strand_bg) = Self::strand_buffers(&device, &globals, &strand_pipe, FIRST_STRANDS);
-
         let post_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("post"),
             entries: &[
@@ -322,10 +312,27 @@ impl Renderer {
             bind_group_layouts: &[Some(&post_bgl)],
             immediate_size: 0,
         });
-        let down_first = pipeline(&device, Some(&post_layout), &post_mod, "vs_full", "fs_down_first", HDR, None);
-        let down = pipeline(&device, Some(&post_layout), &post_mod, "vs_full", "fs_down", HDR, None);
-        let up = pipeline(&device, Some(&post_layout), &post_mod, "vs_full", "fs_up", HDR, Some(ADD));
-        let composite = pipeline(&device, None, &post_mod, "vs_full", "fs_composite", config.format, None);
+        let (dev, scene_mod, post_mod, layout, format) = (&device, &scene_mod, &post_mod, Some(&post_layout), config.format);
+        let scene_pipe = |vs, fs| pipeline(dev, None, scene_mod, vs, fs, HDR, Some(ADD));
+        let (star_pipe, nucleus_pipe, strand_pipe, note_pipe, link_pipe, down_first, down, up, composite, mut ui) = std::thread::scope(|s| {
+            let star = s.spawn(move || scene_pipe("vs_star", "fs_star"));
+            let nucleus = s.spawn(move || scene_pipe("vs_nucleus", "fs_nucleus"));
+            let strand = s.spawn(move || pipeline_of(wgpu::PrimitiveTopology::TriangleStrip, dev, None, scene_mod, "vs_strand", "fs_strand", HDR, Some(ADD)));
+            let note = s.spawn(move || scene_pipe("vs_note", "fs_note"));
+            let link = s.spawn(move || scene_pipe("vs_link", "fs_link"));
+            let down_first = s.spawn(move || pipeline(dev, layout, post_mod, "vs_full", "fs_down_first", HDR, None));
+            let down = s.spawn(move || pipeline(dev, layout, post_mod, "vs_full", "fs_down", HDR, None));
+            let up = s.spawn(move || pipeline(dev, layout, post_mod, "vs_full", "fs_up", HDR, Some(ADD)));
+            let composite = s.spawn(move || pipeline(dev, None, post_mod, "vs_full", "fs_composite", format, None));
+            let ui = UiRenderer::new(dev, &queue, format);
+            let made = |h: std::thread::ScopedJoinHandle<wgpu::RenderPipeline>| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+            (made(star), made(nucleus), made(strand), made(note), made(link), made(down_first), made(down), made(up), made(composite), ui)
+        });
+        let g = globals.as_entire_binding();
+        let star_bg = bind_group(&device, &star_pipe.get_bind_group_layout(0), &[g.clone(), stars.as_entire_binding()]);
+        let nucleus_bg = bind_group(&device, &nucleus_pipe.get_bind_group_layout(0), &[g.clone()]);
+        let (points, strands, strand_bg) = Self::strand_buffers(&device, &globals, &strand_pipe, FIRST_STRANDS);
+
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
