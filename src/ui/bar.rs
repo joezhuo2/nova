@@ -3897,7 +3897,7 @@ impl Shell {
         self.read_usage();
     }
 
-    fn read_usage(&self) {
+    pub fn read_usage(&self) {
         if self.repos.demo.is_none() {
             let roots = self.roots.iter().cloned().chain(crate::accounts::bases("codex")).collect();
             return crate::usage::refresh(&self.history.hub, roots, std::env::home_dir(), crate::usage::cache_path());

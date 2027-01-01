@@ -283,6 +283,7 @@ pub struct Project {
     pub design_file: String,
     pub design: crate::design::Fields,
     pub notes: Option<PathBuf>,
+    pub budget: [String; 2],
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -761,7 +762,7 @@ fn parse(text: &str) -> Config {
         let threads = p.get("threads").and_then(Value::as_array).into_iter().flatten().filter_map(thread).collect();
         let paused = p.get("paused").and_then(Value::as_bool).unwrap_or(false);
         let design_off = p.get("design_off").and_then(Value::as_bool).unwrap_or(false);
-        Some(Project { notes: Some(text("notes")).filter(|f| !f.is_empty()).map(PathBuf::from), design_off, design_file: crate::design::clean(0, &text("design_file")), design: crate::design::read(p.get("design")), name: text("name"), folder: PathBuf::from(p.get("folder")?.as_str()?), folders: paths("folders"), pinned: paths("pinned"), model: text("model"), effort: text("effort"), mode: text("mode"), paused, coordinator: text("coordinator"), threads })
+        Some(Project { budget: [text("budget_day"), text("budget_month")], notes: Some(text("notes")).filter(|f| !f.is_empty()).map(PathBuf::from), design_off, design_file: crate::design::clean(0, &text("design_file")), design: crate::design::read(p.get("design")), name: text("name"), folder: PathBuf::from(p.get("folder")?.as_str()?), folders: paths("folders"), pinned: paths("pinned"), model: text("model"), effort: text("effort"), mode: text("mode"), paused, coordinator: text("coordinator"), threads })
     };
     c.projects = t.get("projects").and_then(Value::as_array).into_iter().flatten().filter_map(project).collect();
     (c.auto_fix, c.auto_merge, c.auto_comments) = (flag("auto_fix", false), flag("auto_merge", false), flag("auto_comments", false));
@@ -992,6 +993,9 @@ pub fn render(c: &Config) -> String {
         row.insert("threads".into(), Value::Array(p.threads.iter().map(thread).collect()));
         if p.design_off {
             row.insert("design_off".into(), Value::Boolean(true));
+        for (k, v) in ["budget_day", "budget_month"].into_iter().zip(&p.budget).filter(|b| !b.1.is_empty()) {
+            row.insert(k.into(), Value::String(v.clone()));
+        }
         }
         if let Some(f) = &p.notes {
             row.insert("notes".into(), path(f));
@@ -1496,7 +1500,7 @@ impl Config {
     }
 
     pub fn paused(&self, id: &str) -> bool {
-        self.project_of(id).is_some_and(|p| p.paused)
+        self.project_of(id).is_some_and(|p| p.paused || self.over.iter().any(|o| o.0 == p.folder))
     }
 
     pub fn thread(&mut self, id: &str) -> Option<&mut Thread> {

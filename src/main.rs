@@ -25,6 +25,10 @@ mod review;
 mod report;
 mod roles;
 mod rules;
+mod ping;
+mod backup;
+mod budget;
+mod clip;
 mod pr;
 mod pulls;
 mod quick;
@@ -195,6 +199,7 @@ fn turn_began(line: &Value) -> bool {
     matches!(line["type"].as_str(), Some("assistant" | "user" | "stream_event" | "result")) || line["subtype"] == "init"
 }
 
+const BUDGET_EVERY: Duration = Duration::from_secs(60);
 const WAKERS: [&str; 2] = ["ScheduleWakeup", "CronCreate"];
 
 fn rested(since: &mut HashMap<String, Instant>, idle: Vec<String>, now: Instant, after: Duration) -> Vec<String> {
@@ -525,6 +530,10 @@ struct State {
     starts: HashMap<String, Start>,
     calling: VecDeque<calls::Call>,
     called_at: Instant,
+    seconds: HashMap<String, String>,
+    edited: HashMap<String, u32>,
+    budgeted: Option<Instant>,
+    filming: bool,
     nudged: HashSet<String>,
     heard: HashSet<String>,
     resets: Vec<(String, u64)>,
@@ -754,6 +763,12 @@ impl State {
         }
         if let Some(args) = goal::command(text) {
             self.slash(Some(id.into()), "goal", args);
+        if let Some(folder) = self.store.get(id).map(|a| a.folder.clone())
+            && self.overspent(&folder)
+        {
+            return false;
+        }
+        let project = self.shell.config.project_of(id);
             return true;
         }
         if let Some(w) = self.persisting.get_mut(id) {
@@ -1704,6 +1719,9 @@ impl State {
             self.shell.roots = roots;
         }
         for watcher in &mut self.watchers {
+            if first {
+                self.budgets();
+            }
             watcher.limit = self.shell.config.max_strands as usize;
             watcher.poll(&mut self.store);
         }
@@ -3230,6 +3248,7 @@ impl State {
             let due = schedule::due(&mut self.shell.config.schedules, now, platform::utc_offset());
             for i in due.into_iter().filter(|_| fire && self.schedules) {
                 if !self.schedule_paused(&self.shell.config.schedules[i]) {
+            self.budgets();
                     self.shell.config.schedules[i].waiting.get_or_insert(now);
                 }
             }
@@ -3412,6 +3431,9 @@ impl State {
         let own = c.worktree && !self.demo && !make::is(&c.model) && agents::acp::provider(&c.model).is_some();
         let folder = own.then(|| joint::tree::plan(&folder, &agents::named(prompt))).flatten().unwrap_or(folder);
         let home = config::home_of(&folder);
+        if self.overspent(&folder) {
+            return None;
+        }
         let dirs = c.dirs_for(&home);
         let c = Config { add_dirs: dirs, ..c };
         let (mut args, sent) = (c.launch_args(Some(&folder)), if make::is(&c.model) { prompt.into() } else { c.with_pins(&home, prompt) });
@@ -6144,6 +6166,10 @@ impl ApplicationHandler<UserEvent> for App {
                     (crash::Last::Update, chats) if !chats.is_empty() => s.resuming = Some((chats, Instant::now(), [0; 2])),
                     _ => {}
                 }
+            seconds: HashMap::new(),
+            edited: HashMap::new(),
+            budgeted: None,
+            filming: false,
             }
             s.store.called = s.shell.config.projects.iter().filter(|p| !p.coordinator.is_empty()).flat_map(|p| p.threads.iter().map(|t| (t.id.clone(), p.coordinator.clone()))).collect();
             for l in &s.shell.team.loops {
