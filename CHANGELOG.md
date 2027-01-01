@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.8.10] - 2026-12-31
+
+- Nova's code is tidier inside: the two largest files are split into one file per card, menu and job, and repeated helpers are merged. Nothing looks or works differently.
+
 ## [0.8.9] - 2026-12-31
 
 **New**
