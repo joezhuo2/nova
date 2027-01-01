@@ -92,7 +92,7 @@ pub fn restore(from: &Path) -> Result<(), String> {
     let config = std::fs::read_to_string(&file).unwrap_or_default();
     let (next, notes) = unpack(&std::fs::read_to_string(from).map_err(|e| e.to_string())?, &config, &home())?;
     let keep = |path: &Path| match path.is_file() {
-        true => std::fs::copy(path, path.with_extension(format!("before-{}", crate::context::now()))).map(|_| ()).map_err(|e| format!("could not keep a copy of {}: {e}", path.display())),
+        true => std::fs::copy(path, path.with_extension(format!("before-{}", crate::util::now()))).map(|_| ()).map_err(|e| format!("could not keep a copy of {}: {e}", path.display())),
         false => Ok(()),
     };
     keep(&file)?;

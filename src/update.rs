@@ -1,3 +1,4 @@
+use crate::util::lock;
 use crate::platform::{self, TrayEvent};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -29,11 +30,11 @@ pub enum State {
 static STATE: Mutex<State> = Mutex::new(State::Current);
 
 pub fn state() -> State {
-    STATE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    lock(&STATE).clone()
 }
 
 fn set(s: State) {
-    *STATE.lock().unwrap_or_else(|e| e.into_inner()) = s;
+    *lock(&STATE) = s;
 }
 
 #[cfg(windows)]

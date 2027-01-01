@@ -1,3 +1,4 @@
+use crate::util::{lock, strings};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::fs;
@@ -76,7 +77,7 @@ pub type States = Vec<(&'static str, St)>;
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn writing() -> std::sync::MutexGuard<'static, ()> {
-    WRITING.lock().unwrap_or_else(|e| e.into_inner())
+    lock(&WRITING)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -106,10 +107,6 @@ fn refs(s: &str) -> Vec<(String, bool)> {
 
 fn whole(s: &str) -> Option<&str> {
     s.strip_prefix("${")?.strip_suffix('}').filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
-}
-
-fn strings(v: &Value) -> Vec<String> {
-    v.as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect()
 }
 
 fn pairs(v: &Value) -> Vec<(String, String)> {

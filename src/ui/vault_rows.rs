@@ -35,7 +35,7 @@ impl Shell {
 
     pub(super) fn notes_moved(&mut self) {
         self.config.save();
-        crate::vault::lock(&self.vault).keep_only(&self.config.notes_places());
+        lock(&self.vault).keep_only(&self.config.notes_places());
     }
 
     pub fn choose_notes(&mut self, project: Option<&Path>, dir: PathBuf) {

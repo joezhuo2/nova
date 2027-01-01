@@ -1,3 +1,4 @@
+use super::icons::{COPY, PICTURE};
 use super::{DIM, Font, LINE, Rect, Src, TEXT, TextKey, Ui, attrs, diagram, input, math, media, syntax, ROUND, ROW_LIST, S12, S16, S8};
 use glam::Vec2;
 use glyphon::{Attrs, Buffer, Color, Metrics, Shaping, Weight};
@@ -8,10 +9,8 @@ use std::path::Path;
 use crate::privacy;
 use std::rc::Rc;
 
-const COPY: &str = "\u{E8C8}";
 const COPIED: &str = "\u{E73E}";
 const SOURCE: &str = "\u{E943}";
-const PICTURE: &str = "\u{E91B}";
 const PLAY: &str = "\u{E76C}";
 const RUN: &str = "\u{E756}";
 const COPIED_SECONDS: f32 = 1.5;

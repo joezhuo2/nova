@@ -1,3 +1,4 @@
+use crate::util::{lock, word};
 use crate::agents::diff::Hunk;
 use crate::agents::git::Ci;
 use crate::pr::{clean, quote};
@@ -5,7 +6,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 const LINE_CHARS: usize = 2_000;
 const BODY_CHARS: usize = 60_000;
@@ -165,10 +166,6 @@ pub struct Load {
 
 pub type Hub = Arc<Mutex<Load>>;
 
-pub fn lock(hub: &Hub) -> MutexGuard<'_, Load> {
-    hub.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 pub fn trouble(stderr: &str, stdout: &str) -> String {
     let low = stderr.to_lowercase();
     let said = |v: &Value| {
@@ -235,16 +232,12 @@ pub fn prose(text: &str) -> String {
     crate::ui::markdown::harmless(&clean(&text.replace('\t', "    "), BODY_CHARS)).trim().to_string()
 }
 
-fn word<'a>(v: &'a Value, k: &str) -> &'a str {
-    v[k].as_str().unwrap_or_default()
-}
-
 fn said(v: &Value) -> Said {
     let at = ["createdAt", "submittedAt"].iter().find_map(|k| crate::agents::parse::instant(v[*k].as_str()?)).unwrap_or(0);
     Said { author: clean(v["author"]["login"].as_str().unwrap_or("someone"), 60), text: prose(word(v, "body")), at }
 }
 
-fn list<'a>(v: &'a Value) -> impl Iterator<Item = &'a Value> {
+fn list(v: &Value) -> impl Iterator<Item = &Value> {
     v["nodes"].as_array().into_iter().flatten()
 }
 
@@ -595,7 +588,7 @@ pub fn parse(text: &str) -> All {
 }
 
 fn store(name: &str) -> Option<PathBuf> {
-    crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join(name))
+    crate::config::own_file(name)
 }
 
 static HELD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -617,7 +610,7 @@ fn saved(path: &Path) -> Result<Option<String>, String> {
     match copy(path) {
         Ok(()) => Err(format!("{name} {why}. Your old drafts are kept in {name}.bad")),
         Err(_) => {
-            HELD.lock().unwrap_or_else(|e| e.into_inner()).push(path.into());
+            lock(&HELD).push(path.into());
             Err(format!("{name} {why}. Nova saves nothing over it until it has a copy"))
         }
     }
@@ -630,13 +623,13 @@ pub fn fetch(name: &str) -> Result<Option<String>, String> {
 static UNSAVED: Mutex<BTreeMap<&str, String>> = Mutex::new(BTreeMap::new());
 
 pub fn unsaved(name: &str) -> Option<String> {
-    UNSAVED.lock().unwrap_or_else(|e| e.into_inner()).get(name).map(|e| format!("Nova could not save this on your computer: {e}. It is kept only while Nova runs"))
+    lock(&UNSAVED).get(name).map(|e| format!("Nova could not save this on your computer: {e}. It is kept only while Nova runs"))
 }
 
 fn write(name: &'static str, path: &Path, text: &str) {
     let part = path.with_extension("part");
     let kept = {
-        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        let mut held = lock(&HELD);
         let ok = if held.iter().any(|p| p == path) { copy(path) } else { Ok(()) };
         if ok.is_ok() {
             held.retain(|p| p != path);
@@ -644,7 +637,7 @@ fn write(name: &'static str, path: &Path, text: &str) {
         ok
     };
     let done = kept.and_then(|()| path.parent().map_or(Ok(()), std::fs::create_dir_all)).and_then(|()| std::fs::write(&part, text)).and_then(|()| std::fs::rename(&part, path));
-    let mut all = UNSAVED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = lock(&UNSAVED);
     match done {
         Ok(()) => _ = all.remove(name),
         Err(e) => _ = all.insert(name, e.to_string().trim_end_matches('.').into()),
@@ -655,13 +648,13 @@ pub fn keep(name: &'static str, text: String, wait: bool) {
     static WRITING: Mutex<(u64, u64)> = Mutex::new((0, 0));
     let Some(path) = store(name) else { return };
     let turn = {
-        let mut w = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        let mut w = lock(&WRITING);
         w.0 += 1;
         w.0
     };
     let job = move || {
         static LAST: Mutex<BTreeMap<&str, u64>> = Mutex::new(BTreeMap::new());
-        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        let mut last = lock(&LAST);
         if last.get(name).is_some_and(|t| *t > turn) {
             return;
         }
@@ -691,7 +684,7 @@ pub fn prompt(p: &Pull) -> String {
 
 pub fn demo(repo: &str, number: u64) -> Pull {
     const CODE: &str = "@@ -1,8 +1,13 @@\n use crate::auth::Key;\n-use std::time::Instant;\n+use std::collections::HashMap;\n+use std::time::{Duration, Instant};\n \n-pub struct Limits;\n+/// Requests a key may still make in the current window, and when that window ends for every caller that shares the key.\n+pub struct Limits {\n+    left: HashMap<Key, (u32, Instant)>,\n+}\n \n impl Limits {\n-    pub fn allow(&self) -> bool { true }\n+    pub fn allow(&mut self, key: &Key) -> bool {\n+        self.left.entry(key.clone()).or_insert((60, Instant::now())).0 > 0\n     }\n@@ -40,6 +45,7 @@ impl Limits {\n     fn reset(&mut self) {\n         self.left.clear();\n     }\n+    fn window() -> Duration { Duration::from_secs(60) }\n }\n \n #[cfg(test)]";
-    let now = crate::context::now();
+    let now = crate::util::now();
     let patch = |path: &str, status: &str, added: u32, removed: u32, patch: Option<&str>| json!({"filename": path, "status": status, "sha": format!("sha-{path}"), "additions": added, "deletions": removed, "changes": added + removed, "patch": patch, "previous_filename": if status == "renamed" { "docs/limits.md" } else { "" }});
     let many = number == 40;
     let mut list = vec![patch("src/limits.rs", "modified", 11, 3, Some(CODE)), patch("docs/rate-limits.md", "renamed", 0, 0, None), patch("assets/limits.png", "added", 0, 0, None), patch("Cargo.lock", "modified", 4120, 3977, None)];

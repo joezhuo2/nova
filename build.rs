@@ -16,6 +16,9 @@ fn main() {
 fn literals(dir: &std::path::Path, out: &mut std::collections::BTreeSet<String>) {
     for entry in std::fs::read_dir(dir).expect("read src").flatten() {
         let path = entry.path();
+        if path.file_stem().is_some_and(|s| s == "tests") {
+            continue;
+        }
         if path.is_dir() {
             literals(&path, out);
         } else if path.extension().is_some_and(|e| e == "rs") && !matches!(entry.file_name().to_str(), Some("demo.rs" | "fake.rs" | "privacy.rs")) {

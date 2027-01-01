@@ -456,8 +456,8 @@ impl Ui {
             _ => {
                 self.fill(shown, self.px(ROUND), super::KEY);
                 let size = self.px(16.0);
-                let w = self.measure(super::bar::IMAGE, size, super::Font::Icon);
-                self.text_in(super::bar::IMAGE, Rect { x: rect.x + (rect.w - w) * 0.5, ..rect }, size, super::DIM, super::Font::Icon, Some(shown));
+                let w = self.measure(super::icons::IMAGE, size, super::Font::Icon);
+                self.text_in(super::icons::IMAGE, Rect { x: rect.x + (rect.w - w) * 0.5, ..rect }, size, super::DIM, super::Font::Icon, Some(shown));
             }
         }
         self.hint(shown, &format!("{name}, click to enlarge"));

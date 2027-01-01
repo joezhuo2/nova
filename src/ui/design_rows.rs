@@ -253,7 +253,7 @@ impl Shell {
         let (words, tone) = match value.is_empty() {
             true if notes => (ghost.to_string(), DIM),
             true => (format!("e.g. {ghost}"), DIM),
-            false => (if k == FILE { crate::privacy::file(&value) } else { value.clone() }, if global.is_some() { DIM } else { TEXT }),
+            false => (if k == FILE { crate::privacy::file(value) } else { value.clone() }, if global.is_some() { DIM } else { TEXT }),
         };
         let lines = notes.then(|| inner(area));
         if typing {
@@ -308,7 +308,7 @@ impl Shell {
         }
         let node = ui.access.len();
         ui.describe(format!("design-field:{}", FIELDS.get(k).map_or("file", |f| f.id)), Role::Button, format!("{name}, click to change"), shown);
-        ui.access[node].value = Some([if k == FILE { crate::privacy::file(&value) } else { value.clone() }.as_str(), note.map_or("", |n| n.0)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ")).filter(|v| !v.is_empty());
+        ui.access[node].value = Some([if k == FILE { crate::privacy::file(value) } else { value.clone() }.as_str(), note.map_or("", |n| n.0)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ")).filter(|v| !v.is_empty());
         if picked && !over_dot {
             p.typing = Some(i);
             ui.set_input(p.input, &own);
@@ -332,7 +332,7 @@ impl Shell {
             top
         }).collect();
         let keyed = focused && p.typing.is_none() && !picking;
-        let step = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
+        let step = arrow_step(ui, keyed);
         if step != 0 {
             let next = p.row.map_or(0, |r| (r as i32 + step).clamp(0, rows.len() as i32 - 1) as usize);
             p.row = Some(next);
@@ -341,7 +341,7 @@ impl Shell {
         if let Some(n) = p.typing.filter(|&n| focused && n < rows.len() && !ui.input.keys.is_empty()) {
             p.scroll.target = p.scroll.target.clamp((tops[n] + tall(ui, rows[n]) - list.h).min(tops[n]), tops[n]);
         }
-        let space = keyed && ui.input.keys.iter().position(|k| *k == Key::Text(" ".into())).map(|i| ui.input.keys.remove(i)).is_some();
+        let space = keyed && take_space(ui);
         let activate = keyed && (space || ui.key(NamedKey::Enter));
         let y0 = ui.scroll_top(&mut p.scroll, list, total);
         let (inset, w) = (ui.px(S8), list.w.min(ui.px(CONTENT_W) + ui.px(S8) * 2.0));

@@ -60,7 +60,7 @@ impl Shell {
 
     pub fn lessons_fresh(&mut self) {
         let fresh: Vec<Lesson> = {
-            let mut h = lessons::lock(&self.lessons);
+            let mut h = lock(&self.lessons);
             let ids = std::mem::take(&mut h.fresh);
             h.list.iter().filter(|l| l.state == State::Waiting && ids.contains(&l.id)).cloned().collect()
         };
@@ -74,11 +74,11 @@ impl Shell {
         } else {
             (true, "Nova learned something and uses it from now on. See or remove it in More > Code > Lessons".into())
         };
-        lessons::lock(&self.lessons).said.push(said);
+        lock(&self.lessons).said.push(said);
     }
 
     pub(super) fn lessons_news(&mut self) {
-        let said = std::mem::take(&mut lessons::lock(&self.lessons).said);
+        let said = std::mem::take(&mut lock(&self.lessons).said);
         if let Some((ok, text)) = said.into_iter().next_back() {
             (self.notice_ok, self.notice) = (ok, Some(text));
         }
@@ -140,12 +140,12 @@ impl Shell {
             }
             Form::Memory => "Chats where this lesson fits are told it from now on".into(),
         };
-        lessons::lock(&self.lessons).accept(&l.id, &file)?;
+        lock(&self.lessons).accept(&l.id, &file)?;
         Ok(said)
     }
 
     fn lesson_drop(&mut self, l: &Lesson) -> Result<(), String> {
-        lessons::lock(&self.lessons).change(&l.id, |x| x.state = State::Skipped)?;
+        lock(&self.lessons).change(&l.id, |x| x.state = State::Skipped)?;
         if l.state == State::On && l.form == Form::Rule {
             let rule = deny(l);
             self.rules.retain(|r| *r != rule);
@@ -166,7 +166,7 @@ impl Shell {
             crate::rules::save(&self.rules);
         }
         let id = l.id.clone();
-        match lessons::lock(&self.lessons).change(&id, |x| *x = l) {
+        match lock(&self.lessons).change(&id, |x| *x = l) {
             Ok(()) => "Put back the lesson".into(),
             Err(e) => e,
         }
@@ -174,7 +174,7 @@ impl Shell {
 
     pub(super) fn lessons_card(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool) {
         let (size, small, bar, row, gap) = (ui.px(13.0), ui.px(12.0), ui.px(ROW), ui.px(ROW + 18.0), ui.px(S8));
-        let all = lessons::lock(&self.lessons).list.clone();
+        let all = lock(&self.lessons).list.clone();
         let groups: Vec<(&str, Vec<&Lesson>)> = GROUPS.iter().map(|(s, name)| (*name, all.iter().rev().filter(|l| l.state == *s).collect::<Vec<_>>())).filter(|g| !g.1.is_empty()).collect();
         let rows: Vec<&Lesson> = groups.iter().flat_map(|g| g.1.iter().copied()).collect();
         if self.lessons_view.open.as_ref().is_some_and(|id| !rows.iter().any(|l| l.id == *id)) {
@@ -220,7 +220,7 @@ impl Shell {
                 return;
             }
             let free = focused && !editing;
-            let step = if free { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
+            let step = arrow_step(ui, free);
             if step != 0 {
                 p.row = Some(p.row.map_or(0, |r| (r as i32 + step).clamp(0, rows.len() as i32 - 1) as usize));
             }
@@ -312,7 +312,7 @@ impl Shell {
             let (save, cancel) = (focused && ui.key(NamedKey::Enter), focused && ui.key(NamedKey::Escape));
             if focused { ui.input_field(p.input, inner, size) } else { ui.input_text(p.input, inner, size) }
             let text = ui.inputs[p.input].text();
-            lessons::lock(&self.lessons).draft(&l.id, if text == target(l) { "" } else { &text });
+            lock(&self.lessons).draft(&l.id, if text == target(l) { "" } else { &text });
             if save || cancel {
                 self.lesson_edited(ui, p, l, save);
             }
@@ -335,7 +335,7 @@ impl Shell {
         }
         lines.push((format!("Why: {}", l.why), DIM));
         let count = |n: usize| if n == 1 { "1 chat".to_string() } else { format!("{n} chats") };
-        lines.push((format!("Learned {} from {}", since(crate::context::now(), l.at), count(l.chats.len())), DIM));
+        lines.push((format!("Learned {} from {}", since(crate::util::now(), l.at), count(l.chats.len())), DIM));
         if l.state == State::On && l.file.is_empty() && l.form != Form::Rule {
             let back = if l.back + l.missed > 0 { format!(". The mistake came back {}", times(l.back + l.missed)) } else { String::new() };
             lines.push((format!("{}{back}", if l.shown == 0 { "Not told to a chat yet".to_string() } else { format!("Told to chats {}", times(l.shown)) }), DIM));
@@ -417,7 +417,7 @@ impl Shell {
         if let Some(why) = bad {
             return (self.notice_ok, self.notice) = (false, Some(why));
         }
-        let done = lessons::lock(&self.lessons).change(&l.id, |x| {
+        let done = lock(&self.lessons).change(&l.id, |x| {
             x.draft.clear();
             match (save, x.form) {
                 (false, _) => {}
@@ -470,7 +470,7 @@ mod tests {
         click(&mut ui, &mut shell, "lessons-switch");
         assert!(shell.config.lessons && ui.access.iter().any(|a| a.key == "lessons-none" && a.label == EMPTY));
         let base = Lesson { state: State::Waiting, scope: Scope::Project, folder: "/work/api".into(), why: "It rewrote 100 files".into(), when: "formatting".into(), ..Lesson::default() };
-        lessons::lock(&shell.lessons).list = vec![
+        lock(&shell.lessons).list = vec![
             Lesson { id: "r".into(), form: Form::Rule, rule: "Never run cargo fmt".into(), pattern: "Bash(cargo fmt:*)".into(), ..base.clone() },
             Lesson { id: "m".into(), rule: "Tests need release".into(), ..base.clone() },
         ];
@@ -481,20 +481,20 @@ mod tests {
         ui.set_input(input, "Tests need the release build");
         settle(&mut ui, &mut shell);
         click(&mut ui, &mut shell, "lesson:1");
-        assert!(!has(&ui, "lessons-field") && lessons::lock(&shell.lessons).list[1].draft == "Tests need the release build", "a half-done edit is kept");
+        assert!(!has(&ui, "lessons-field") && lock(&shell.lessons).list[1].draft == "Tests need the release build", "a half-done edit is kept");
         click(&mut ui, &mut shell, "lessons-accept");
         assert_eq!(shell.rules, [Rule { verdict: Verdict::Deny, pattern: "Bash(cargo fmt:*)".into(), folder: Some("/work/api".into()) }]);
         click(&mut ui, &mut shell, "lessons-remove");
-        assert!(shell.rules.is_empty() && lessons::lock(&shell.lessons).list[0].state == State::Skipped);
+        assert!(shell.rules.is_empty() && lock(&shell.lessons).list[0].state == State::Skipped);
         shell.take_back(&mut ui);
-        assert!(shell.rules.len() == 1 && lessons::lock(&shell.lessons).list[0].state == State::On);
+        assert!(shell.rules.len() == 1 && lock(&shell.lessons).list[0].state == State::On);
         click(&mut ui, &mut shell, "lesson:0");
         click(&mut ui, &mut shell, "lessons-edit");
         draw(&mut ui, &mut shell, Vec2::new(1280.0, 800.0), vec![Key::Named(NamedKey::Enter)], None);
         settle(&mut ui, &mut shell);
-        assert_eq!(lessons::lock(&shell.lessons).list[1].rule, "Tests need the release build");
+        assert_eq!(lock(&shell.lessons).list[1].rule, "Tests need the release build");
         click(&mut ui, &mut shell, "lessons-accept");
-        assert_eq!(lessons::lock(&shell.lessons).list[1].state, State::On);
+        assert_eq!(lock(&shell.lessons).list[1].state, State::On);
         click(&mut ui, &mut shell, "lessons-switch");
         assert!(!shell.config.lessons && has(&ui, "lesson:0"), "off, but the kept lessons stay in sight");
     }
@@ -505,12 +505,12 @@ mod tests {
         let mut shell = Shell::new(&mut ui, Config { lessons: true, ..Config::default() });
         let rule = |id: &str, pattern: &str| Lesson { id: id.into(), state: State::Waiting, form: Form::Rule, rule: "Never run it".into(), pattern: pattern.into(), ..Lesson::default() };
         let come = |shell: &mut Shell, l: Lesson| {
-            let mut h = lessons::lock(&shell.lessons);
+            let mut h = lock(&shell.lessons);
             h.fresh.push(l.id.clone());
             h.list.push(l);
             drop(h);
             shell.lessons_fresh();
-            let h = lessons::lock(&shell.lessons);
+            let h = lock(&shell.lessons);
             (h.list.last().unwrap().state, h.said.last().unwrap().0)
         };
         assert_eq!(come(&mut shell, rule("a", "Bash(cargo fmt:*)")), (State::Waiting, true));

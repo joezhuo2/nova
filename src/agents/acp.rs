@@ -1,3 +1,4 @@
+use crate::util::text;
 use serde_json::{Value, json};
 use crate::modes::{self, Modes};
 use std::collections::HashMap;
@@ -366,10 +367,6 @@ fn back_at(windows: &super::limits::Limits, now: u64) -> u64 {
     windows.iter().filter(|w| w.1.used >= 1.0 && w.1.resets_at > now).map(|w| w.1.resets_at).max().unwrap_or(now + 3600)
 }
 
-fn text(v: &Value) -> String {
-    v.as_str().unwrap_or_default().to_string()
-}
-
 impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
     fn new(p: &'static Provider, id: &str, out: W, emit: F, folder: &Path, model: &str, mode: &str, resume: Option<String>) -> Self {
         Session {
@@ -616,7 +613,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
     fn recall(&mut self, asked: &str) -> Option<String> {
         let dir = crate::calls::memory(&self.mcp).filter(|_| self.p.id != MAKER.id)?;
         let limit = if self.early > 0 { self.size * u64::from(self.early) / 100 } else { self.size };
-        crate::context::before_prompt(&dir, &mut self.heard, asked, (self.used, limit), crate::context::now())
+        crate::context::before_prompt(&dir, &mut self.heard, asked, (self.used, limit), crate::util::now())
     }
 
     fn squeeze(&mut self) -> bool {
@@ -747,7 +744,7 @@ impl<F: Fn(&str, Option<Value>), W: Write> Session<F, W> {
                 }
                 let out = error.is_some() && out_of_usage(&v["error"]);
                 if out || self.limited {
-                    let info = if out { json!({"status": "rejected", "resetsAt": back_at(&self.windows, crate::context::now())}) } else { json!({"status": "allowed"}) };
+                    let info = if out { json!({"status": "rejected", "resetsAt": back_at(&self.windows, crate::util::now())}) } else { json!({"status": "allowed"}) };
                     self.line(json!({"type": "rate_limit_event", "rate_limit_info": info}));
                 }
                 self.limited = out;
@@ -1440,7 +1437,7 @@ mod tests {
         let lines = Mutex::new(Vec::new());
         let mut s = Session::new(provider("codex:").unwrap().0, "a", Vec::new(), |_: &str, l: Option<Value>| lines.lock().unwrap().extend(l), Path::new("/work"), "gpt-6", "manual", None);
         (s.ready, s.sid) = (true, "t".into());
-        let far = crate::context::now() + 9000;
+        let far = crate::util::now() + 9000;
         s.nova(&json!({"type": "user", "message": {"content": "hi"}}));
         s.agent(&json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {"primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": far}, "secondary": null}}}));
         s.agent(&json!({"method": "turn/completed", "params": {"turn": {"error": {"message": "Stopped", "codexErrorInfo": "usageLimitExceeded"}}}}));

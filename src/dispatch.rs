@@ -1,7 +1,8 @@
+use crate::util::lock;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const FIRST_WAIT: u64 = 5;
@@ -21,10 +22,6 @@ pub struct Dispatch {
 }
 
 pub type Hub = Arc<Mutex<Dispatch>>;
-
-pub fn lock(hub: &Hub) -> MutexGuard<'_, Dispatch> {
-    hub.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 impl Dispatch {
     pub fn up(&self) -> bool {

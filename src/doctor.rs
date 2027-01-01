@@ -1,7 +1,8 @@
+use crate::util::lock;
 use crate::agents::{acp, settings as cs, slash};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 const REPORT_LINES: usize = 80;
 const LINE_CHARS: usize = 300;
@@ -29,10 +30,6 @@ pub struct Doctor {
 }
 
 pub type Hub = Arc<Mutex<Doctor>>;
-
-pub fn lock(hub: &Hub) -> MutexGuard<'_, Doctor> {
-    hub.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 pub struct Found {
     pub cli: Option<String>,
@@ -124,7 +121,7 @@ pub fn report(out: &str) -> Vec<String> {
 fn gather(setup: &crate::setup::Hub, env: &[(String, String)], folder: Option<&Path>) -> Found {
     crate::setup::detect(setup, env);
     let (cli, newest) = {
-        let s = crate::setup::lock(setup);
+        let s = lock(setup);
         (s.version.clone(), s.newest.clone())
     };
     let user = env.iter().rev().find(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| PathBuf::from(v)).or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from));

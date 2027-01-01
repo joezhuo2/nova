@@ -1,7 +1,8 @@
+use crate::util::lock;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const KEPT: usize = 500;
@@ -68,10 +69,6 @@ pub struct List {
 }
 
 pub type Hub = Arc<Mutex<List>>;
-
-pub fn lock(hub: &Hub) -> MutexGuard<'_, List> {
-    hub.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 pub fn repo(text: &str) -> Option<String> {
     let (owner, name) = text.split_once('/')?;
@@ -258,7 +255,7 @@ fn merge(rows: &mut Vec<Row>, found: Vec<Found>, origins: &HashMap<PathBuf, Stri
 }
 
 fn path() -> Option<PathBuf> {
-    crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join("pulls.json"))
+    crate::config::own_file("pulls.json")
 }
 
 fn render(rows: &[Row]) -> Value {
@@ -379,7 +376,7 @@ pub fn refresh(hub: &Hub) {
 }
 
 pub fn demo() -> Vec<Row> {
-    let now = crate::context::now();
+    let now = crate::util::now();
     let row = |repo: &str, number, issue, did: &str, mins: u64, title: &str, state: &str, chat: &str, chat_title: &str| Row { repo: format!("example/{repo}"), number, issue, did: did.into(), at: now.saturating_sub(mins * 60), title: title.into(), state: state.into(), home: repo.into(), chat: chat.into(), chat_title: chat_title.into() };
     vec![
         row("orbit-api", 42, false, "Made", 4, "Limit requests per API key", "Open", "demo-0", "Add rate limiting to the API"),

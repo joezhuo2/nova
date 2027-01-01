@@ -1,10 +1,11 @@
+use crate::util::lock;
 use crate::privacy::Mask;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const OPEN: &str = "<nova-lessons>";
@@ -237,10 +238,6 @@ pub struct Turn {
 
 pub fn model(id: &str) -> &str {
     id.trim_end_matches("[1m]")
-}
-
-pub fn lock(hub: &Shared) -> MutexGuard<'_, Hub> {
-    hub.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub fn open(file: Option<PathBuf>) -> Shared {

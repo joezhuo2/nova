@@ -1,3 +1,4 @@
+use crate::util::lock;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -20,7 +21,7 @@ fn opens(need: Need, running: impl FnOnce() -> bool, since: Option<Duration>) ->
 
 pub fn open_for(need: Need) {
     std::thread::spawn(move || {
-        let mut at = OPENED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut at = lock(&OPENED);
         if opens(need, crate::platform::browser_running, at.map(|t| t.elapsed())) {
             *at = Some(Instant::now());
             crate::platform::browse_chrome(PAGE);

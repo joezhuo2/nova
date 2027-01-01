@@ -1,5 +1,6 @@
+use crate::util::lock;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 const MANAGED: &str = "C:\\Program Files\\ClaudeCode\\CLAUDE.md";
 const MOST_FILES: usize = 200;
@@ -65,16 +66,12 @@ pub struct Hub {
 
 pub type Shared = Arc<Mutex<Hub>>;
 
-pub fn lock(hub: &Shared) -> MutexGuard<'_, Hub> {
-    hub.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 pub fn roots(env: &[(String, String)], folder: Option<&Path>, demo: bool) -> Option<Roots> {
     let var = |k: &str| env.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.clone()).filter(|v| !v.trim().is_empty());
     // shortcut: a remote folder shows only this computer's memory, read the remote's files over ssh when someone needs them
     let project = folder.filter(|f| crate::config::folder_name(f).is_some() && crate::remote::split(f).is_none()).map(Path::to_path_buf);
     if demo {
-        let base = crate::config::dir().filter(|_| !cfg!(test))?.join("demo");
+        let base = crate::config::own_file("demo")?;
         let project = project.and_then(|p| Some(base.join(p.file_name()?)));
         return Some(Roots { home: base.join("memory-home").join(".claude"), project, managed: base.join("memory-managed").join("CLAUDE.md"), name: None, demo: true, nova: None });
     }

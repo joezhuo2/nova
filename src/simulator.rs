@@ -1,3 +1,4 @@
+use crate::util::lock;
 use crate::ui::media::Raster;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -196,7 +197,7 @@ fn helper() -> Option<&'static str> {
 fn axe(list: &[String], input: Option<&str>) -> Result<String, String> {
     static HANDS: Mutex<()> = Mutex::new(());
     let program = helper().ok_or_else(|| format!("Tapping and typing need AXe, a free command-line tool. Ask the user to install it: {INSTALL}"))?;
-    let _one = HANDS.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&HANDS);
     unsent(RETRY, || exec(program, list, input, QUICK))
 }
 
@@ -240,7 +241,7 @@ fn shot(d: &Device) -> Result<String, String> {
     let (w, h) = crate::computer::fit(img.width(), img.height());
     let path = std::env::temp_dir().join(format!("nova-simulator-{}-{}.png", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     img.thumbnail_exact(w, h).into_rgb8().save(&path).map_err(|e| format!("Could not save the screenshot: {e}"))?;
-    SIZES.lock().unwrap_or_else(|e| e.into_inner()).insert(d.udid.clone(), [w, h]);
+    lock(&SIZES).insert(d.udid.clone(), [w, h]);
     Ok(format!("{}\n{} ({}), {w}x{h}; x and y are pixels in this image.", path.display(), d.name, d.system))
 }
 
@@ -272,7 +273,7 @@ pub fn run(tool: &str, args: &Value, folder: &Path) -> Result<String, String> {
     if !d.booted() {
         return Err(format!("{} is not started: call simulator_boot first", d.name));
     }
-    let size = || SIZES.lock().unwrap_or_else(|e| e.into_inner()).get(&d.udid).copied().ok_or_else(|| "Call simulator_screenshot first: x and y are pixels in it".to_string());
+    let size = || lock(&SIZES).get(&d.udid).copied().ok_or_else(|| "Call simulator_screenshot first: x and y are pixels in it".to_string());
     match tool {
         "simulator_screenshot" => return shot(&d),
         "simulator_install" => {
@@ -419,10 +420,6 @@ pub struct Simulators {
     pub on: bool,
     still: bool,
     live: Arc<Mutex<Live>>,
-}
-
-fn lock(live: &Mutex<Live>) -> MutexGuard<'_, Live> {
-    live.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Simulators {

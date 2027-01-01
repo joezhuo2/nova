@@ -11,7 +11,7 @@ pub struct Outcome {
 }
 
 pub fn path() -> Option<PathBuf> {
-    crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join("outcomes.log"))
+    crate::config::own_file("outcomes.log")
 }
 
 pub fn line(o: &Outcome) -> String {
@@ -35,7 +35,7 @@ pub fn of(model: &str, kind: &str, result: &str, at: u64) -> Outcome {
 
 pub fn record(model: &str, kind: &str, results: &[&str]) {
     let Some(path) = path().filter(|_| !crate::config::DEMO.load(std::sync::atomic::Ordering::Relaxed) && !results.is_empty()) else { return };
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now = crate::util::now();
     let text: String = results.iter().map(|r| line(&of(model, kind, r, now))).collect();
     std::thread::spawn(move || {
         _ = path.parent().map(std::fs::create_dir_all);

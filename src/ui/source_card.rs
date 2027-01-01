@@ -18,8 +18,8 @@ pub struct Code {
 impl Code {
     pub fn names(&self, each: &mut dyn FnMut(crate::privacy::Name)) {
         use crate::privacy::{Kind, Name};
-        worktrees_card::lock(&self.trees).names(each);
-        for r in &pulls::lock(&self.pulls).rows {
+        lock(&self.trees).names(each);
+        for r in &lock(&self.pulls).rows {
             if let Some((owner, name)) = r.repo.split_once('/') {
                 each(Name::Text(Kind::Account, "", owner));
                 each(Name::Text(Kind::Project, "", name));
@@ -123,7 +123,7 @@ pub(super) fn listed(ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool, key:
         return None;
     }
     let order = arranged(*sort, heads.get(sort.by).copied().unwrap_or_default(), lines);
-    let step = if focused { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
+    let step = arrow_step(ui, focused);
     if step != 0 {
         let at = p.row.map_or(if step > 0 { 0 } else { order.len() as i32 - 1 }, |r| (r as i32 + step).clamp(0, order.len() as i32 - 1)) as usize;
         p.row = Some(at);
@@ -153,7 +153,7 @@ pub(super) fn listed(ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool, key:
             ui.hint(c.intersect(&list), &format!("{word}\n{tip}"));
             ui.describe(name, Role::Button, format!("{word}: {}", l.text), c.intersect(&list));
             if ui.clicked(c.intersect(&list)) || (enter && lit && n == 0 && !l.click) {
-                press = Some(Press::Chip(i, *word));
+                press = Some(Press::Chip(i, word));
             }
         }
         let hit = Rect { w: (right - shown.x).max(0.0), ..shown };
@@ -212,7 +212,7 @@ impl Shell {
     }
 
     pub(super) fn note_code(&mut self, time: f32, store: &Store) {
-        if let Some((ok, said)) = worktrees_card::lock(&self.code.trees).said.pop() {
+        if let Some((ok, said)) = lock(&self.code.trees).said.pop() {
             (self.notice_ok, self.notice) = (ok, Some(said));
         }
         if self.repos.demo.is_some() || self.code.synced.is_some_and(|s| time - s.0 < SYNC_SECS) {
@@ -240,14 +240,14 @@ impl Shell {
         if !demo {
             pulls::refresh(&self.code.pulls);
         }
-        let l = pulls::lock(&self.code.pulls);
+        let l = lock(&self.code.pulls);
         (if demo { pulls::demo() } else { l.rows.iter().filter(|r| r.state != pulls::GONE).cloned().collect() }, l.busy, l.error.clone(), l.loaded || demo || cfg!(test))
     }
 
     pub(super) fn source_card(&mut self, ui: &mut Ui, v: &View, p: &mut Panel, area: Rect, focused: bool) -> Option<Action> {
         let demo = self.repos.demo.is_some();
         let (rows, busy, error, loaded) = self.known_pulls();
-        let now = crate::context::now();
+        let now = crate::util::now();
         let lines: Vec<Line> = rows
             .iter()
             .map(|r| {

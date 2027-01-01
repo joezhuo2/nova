@@ -1,3 +1,4 @@
+use crate::util::lock;
 use crate::agents::{Agent, AgentEvent, Source, Status, Store};
 use crate::setup::{self, Hub, Job};
 use serde_json::{Value, json};
@@ -510,7 +511,7 @@ pub static ASKING: Mutex<()> = Mutex::new(());
 static SERVER: OnceLock<Option<(u16, String)>> = OnceLock::new();
 
 fn asks() -> MutexGuard<'static, Asks> {
-    ASKS.lock().unwrap_or_else(|e| e.into_inner())
+    lock(&ASKS)
 }
 
 fn server() -> Option<(u16, String)> {
@@ -722,14 +723,14 @@ fn detect(hub: &Hub, folder: &Path) {
     let (version, status) = text.split_once("@@nova").unwrap_or((&text, ""));
     let status = serde_json::from_str::<Value>(status.trim()).unwrap_or_default();
     let who = status["email"].as_str().filter(|e| e.len() <= 200 && !e.chars().any(char::is_control)).map(str::to_string);
-    let mut s = setup::lock(hub);
+    let mut s = lock(hub);
     let reached = out.is_ok_and(|o| o.status.code() != Some(255));
     (s.version, s.signed_in, s.account, s.checked, s.checking) = (setup::version(version), status["loggedIn"] == true, who, true, false);
     s.failed = (!reached).then(|| (Job::Install, "Could not reach this remote: check the address, the network and the key or password".into()));
 }
 
 pub fn check(hub: &Hub, folder: PathBuf) {
-    if cfg!(test) || std::mem::replace(&mut setup::lock(hub).checking, true) {
+    if cfg!(test) || std::mem::replace(&mut lock(hub).checking, true) {
         return;
     }
     let hub = hub.clone();
@@ -879,7 +880,7 @@ mod tests {
     #[test]
     fn a_password_is_kept_in_memory_only_until_a_login_with_it_is_refused() {
         let target = "tester@askpass.test";
-        let _one = ASKING.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = lock(&ASKING);
         let rx = ask(target, "tester@askpass.test's password:");
         let again = ask(target, "tester@askpass.test's password:");
         let q = question().filter(|q| q.target == target).expect("the prompt waits for an answer");

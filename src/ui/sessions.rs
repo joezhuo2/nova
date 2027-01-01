@@ -1,4 +1,6 @@
-use super::bar::{Action, CARD_GLASS, CHEVRON_DOWN, CHEVRON_UP, CLOUD, CONFIRM_SECS, CROSS, FRESH, edge_at, model_label, shortcut};
+use super::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, CHEVRON_UP, CLOUD, CROSS, DELETE, VIEW};
+use crate::util::lock;
+use super::bar::{Action, CARD_GLASS, CONFIRM_SECS, FRESH, edge_at, model_label, shortcut};
 use super::inspect::{ago, duration, mark, plural, status_word};
 use super::nest::{self, ACTIVE, Nest, TEMP, Tree};
 use super::{DIM, Font, HOVER, KEY, LINE, Menu, RED, Rect, SELECTED, Scroll, TEXT, Ui, ROUND, ROUND_CARD, ROW, ROW_HEAD, ROW_LIST, S12, S16, S24, S32, S4, S8};
@@ -10,6 +12,7 @@ use crate::config::Config;
 use accesskit::Role;
 use glam::Vec2;
 use super::{FastMap as HashMap, FastSet as HashSet};
+use std::borrow::Borrow;
 use std::ffi::OsStr;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -24,13 +27,10 @@ pub const TOGGLE: &str = "\u{E90C}";
 const SEARCH: &str = "\u{E721}";
 const TOP: &str = "\u{E70E}";
 const RENAME: &str = "\u{E70F}";
-const DELETE: &str = "\u{E74D}";
 pub(super) const MESSAGE: &str = "\u{E724}";
 const ARCHIVE: &str = "\u{E896}";
 const UNARCHIVE: &str = "\u{E898}";
 const FOLDER: &str = "\u{E8B7}";
-const VIEW: &str = "\u{E890}";
-const CHEVRON_RIGHT: &str = "\u{E76C}";
 const STAR: &str = "\u{2605}";
 const UNSTAR: &str = "\u{2606}";
 // past this many subagents under one session the older ones fold into a "+N more" row
@@ -345,21 +345,16 @@ fn pick(picked: &mut Vec<String>, anchor: &mut Option<String>, order: &[&str], i
             }
         }
         None => {
-            if let Some(i) = picked.iter().position(|p| p == id) {
-                picked.remove(i);
-            } else {
-                picked.push(id.into());
-            }
+            flip(picked, id);
             *anchor = Some(id.into());
         }
     }
 }
 
-fn flip(list: &mut Vec<String>, id: &str) {
-    if let Some(i) = list.iter().position(|s| s == id) {
-        list.remove(i);
-    } else {
-        list.push(id.into());
+fn flip<T: PartialEq + ToOwned + ?Sized>(list: &mut Vec<T::Owned>, item: &T) {
+    match list.iter().position(|x| x.borrow() == item) {
+        Some(i) => _ = list.remove(i),
+        None => list.push(item.to_owned()),
     }
 }
 
@@ -374,7 +369,7 @@ pub fn deleted(total: usize, errors: &[&str], cloud: bool) -> (bool, String) {
 }
 
 fn cards_file() -> Option<std::path::PathBuf> {
-    crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join("cards.json"))
+    crate::config::own_file("cards.json")
 }
 
 fn load_cards() -> Value {
@@ -441,7 +436,7 @@ impl Sessions {
     pub fn names(&self, each: &mut dyn FnMut(Name)) {
         self.olds.iter().for_each(|o| old_names(o, each));
         self.kept.iter().for_each(|h| hit_names(h, each));
-        self.found.iter().for_each(|f| f.lock().unwrap_or_else(|e| e.into_inner()).hits.iter().for_each(|h| hit_names(h, each)));
+        self.found.iter().for_each(|f| lock(f).hits.iter().for_each(|h| hit_names(h, each)));
     }
 
     pub fn new(ui: &mut Ui) -> Self {
@@ -511,38 +506,40 @@ impl Sessions {
     }
 
     fn flip_group(&mut self, f: &Path) {
-        flip_path(&mut self.collapsed, f);
+        flip(&mut self.collapsed, f);
         if !self.collapsed.iter().any(|c| c == f) {
             self.unfolded.retain(|key| f.to_str() != Some(key));
         }
     }
 
     pub fn modes(&self) -> std::collections::HashMap<String, String> {
-        let text = |v: &Value| v.as_str().map(String::from);
-        self.cards["modes"].as_array().into_iter().flatten().filter_map(|m| Some((text(&m[0])?, text(&m[1])?))).collect()
+        self.pairs("modes")
     }
 
     pub fn logins(&self) -> std::collections::HashMap<String, String> {
+        self.pairs("logins")
+    }
+
+    fn pairs(&self, kind: &str) -> std::collections::HashMap<String, String> {
         let text = |v: &Value| v.as_str().map(String::from);
-        self.cards["logins"].as_array().into_iter().flatten().filter_map(|l| Some((text(&l[0])?, text(&l[1])?))).collect()
+        self.cards[kind].as_array().into_iter().flatten().filter_map(|p| Some((text(&p[0])?, text(&p[1])?))).collect()
+    }
+
+    fn keep_pair(&mut self, kind: &str, id: &str, value: &str) {
+        let mut list = self.cards[kind].as_array().cloned().unwrap_or_default();
+        list.retain(|p| p[0] != id);
+        list.push(json!([id, value]));
+        let over = list.len().saturating_sub(1000);
+        self.cards[kind] = list.split_off(over).into();
+        save_cards(&self.cards);
     }
 
     pub fn keep_login(&mut self, id: &str, key: &str) {
-        let mut list = self.cards["logins"].as_array().cloned().unwrap_or_default();
-        list.retain(|l| l[0] != id);
-        list.push(json!([id, key]));
-        let over = list.len().saturating_sub(1000);
-        self.cards["logins"] = list.split_off(over).into();
-        save_cards(&self.cards);
+        self.keep_pair("logins", id, key);
     }
 
     pub fn keep_mode(&mut self, id: &str, mode: &str) {
-        let mut list = self.cards["modes"].as_array().cloned().unwrap_or_default();
-        list.retain(|m| m[0] != id);
-        list.push(json!([id, mode]));
-        let over = list.len().saturating_sub(1000);
-        self.cards["modes"] = list.split_off(over).into();
-        save_cards(&self.cards);
+        self.keep_pair("modes", id, mode);
     }
 
     pub fn roles(&self) -> std::collections::HashMap<String, (String, String)> {
@@ -824,7 +821,7 @@ impl Sessions {
             (self.scan, self.scanned) = (Some(import::every(roots.to_vec(), config.providers.clone())), Some(ui.time));
         }
         if let Some(scan) = self.scan.clone() {
-            let mut got = scan.lock().unwrap_or_else(|e| e.into_inner());
+            let mut got = lock(&scan);
             let ready = got.1 || !self.loaded;
             if let Some(all) = got.0.take_if(|_| ready).filter(|all| *all != *self.olds) {
                 self.olds = Arc::new(all);
@@ -883,7 +880,7 @@ impl Sessions {
         }
         let olds = self.nest.1.clone();
         let (mut hits, done) = self.found.as_ref().map_or((Vec::new(), true), |f| {
-            let f = f.lock().unwrap_or_else(|e| e.into_inner());
+            let f = lock(f);
             (self.kept.iter().chain(&f.hits).cloned().collect::<Vec<_>>(), f.done)
         });
         if !hits.is_empty() {
@@ -1684,14 +1681,6 @@ fn shelve_folder(config: &mut Config, folder: &Path) {
         config.archive_folder(folder);
     }
     config.save();
-}
-
-fn flip_path(list: &mut Vec<PathBuf>, path: &Path) {
-    if let Some(i) = list.iter().position(|p| p == path) {
-        list.remove(i);
-    } else {
-        list.push(path.into());
-    }
 }
 
 /// The round button in the bottom right of a scrolled list that takes it back to the top; the list leaves `ui.px(36.0)` free below its end for it.

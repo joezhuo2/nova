@@ -1,3 +1,4 @@
+use crate::util::lock;
 use crate::agents::acp::{self, Msg, Provider};
 use crate::local;
 use serde_json::{Value, json};
@@ -56,14 +57,14 @@ impl Stop {
     }
 
     fn end(&self) {
-        if let Some(mut c) = self.0.1.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(mut c) = lock(&self.0.1).take() {
             _ = c.kill();
             _ = c.wait();
         }
     }
 
     fn holds(&self, child: Child) {
-        *self.0.1.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+        *lock(&self.0.1) = Some(child);
         if self.asked() {
             self.now();
         }
@@ -316,7 +317,7 @@ fn curl(url: &str, key: Option<&str>, args: &[&str], secs: u64, stop: &Stop) -> 
     if stop.asked() {
         return Err("Stopped".into());
     }
-    if let Some(mut c) = stop.0.1.lock().unwrap_or_else(|e| e.into_inner()).take() {
+    if let Some(mut c) = lock(&stop.0.1).take() {
         _ = c.wait();
     }
     let at = said.iter().rposition(|b| *b == b'\n').ok_or("The server did not answer")?;
@@ -552,7 +553,7 @@ fn kept_notes() -> HashMap<String, u64> {
 }
 
 fn notes() -> HashMap<String, &'static str> {
-    let now = crate::context::now();
+    let now = crate::util::now();
     kept_notes().into_iter().filter(|n| n.1 + NOTE_SECS > now).map(|n| (n.0, "no credits left")).collect()
 }
 
@@ -565,7 +566,7 @@ fn note(id: &str, failed: Option<&str>) {
     let Some(file) = notes_file().filter(|_| matches!(parse(id), Some(Maker::Plan { .. }))) else { return };
     let mut all = kept_notes();
     let changed = match failed {
-        Some(why) if broke(why) => all.insert(id.into(), crate::context::now()) != Some(crate::context::now()),
+        Some(why) if broke(why) => all.insert(id.into(), crate::util::now()) != Some(crate::util::now()),
         Some(_) => false,
         None => all.remove(id).is_some(),
     };
@@ -614,7 +615,7 @@ pub fn agent() -> i32 {
     local::set_servers(&config.servers);
     let out = Arc::new(Mutex::new(io::stdout()));
     let say = move |v: Value| {
-        let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
+        let mut o = lock(&out);
         _ = writeln!(o, "{v}").and_then(|()| o.flush());
     };
     let room = Arc::new(Mutex::new(Room { model: config.model.clone(), sid: String::new(), seen: None }));

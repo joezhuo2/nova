@@ -1,3 +1,4 @@
+use super::icons::COPY;
 use super::inspect::status_icon;
 use super::{ACTION_FILL, AMBER, DIM, Font, HOVER, KEY, LINE, ROUND, Rect, S4, S8, S12, S24, TEXT, Ui};
 use crate::agents::Status;
@@ -7,7 +8,6 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use winit::keyboard::NamedKey;
 
-const COPY: &str = "\u{E8C8}";
 const COPIED_SECS: f32 = 1.5;
 const TOLD_SECS: f32 = 6.0;
 const HEAD: f32 = 28.0;

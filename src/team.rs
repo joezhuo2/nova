@@ -1,3 +1,4 @@
+use crate::util::strings;
 use crate::agents::{Agent, git};
 use crate::config::Thread;
 use crate::goal::{SHELL_WAIT, TURN_WAIT};
@@ -184,10 +185,6 @@ fn bullets(list: &[String]) -> String {
 
 fn ids(list: &[u32]) -> String {
     list.iter().map(|i| format!("#{i}")).collect::<Vec<_>>().join(", ")
-}
-
-fn strings(v: &Value) -> Vec<String> {
-    v.as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect()
 }
 
 fn list(args: &Value, key: &str) -> Result<Vec<String>, String> {

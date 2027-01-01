@@ -42,8 +42,8 @@ pub(super) fn chips(ui: &mut Ui, marks: &mut Vec<Mark>, labels: &[(String, f32)]
             if ui.button(hit) {
                 gone = Some(i);
             }
-            let wide = ui.measure(super::bar::CROSS, small, Font::Icon);
-            ui.text_in(super::bar::CROSS, Rect { x: (cross.x + (cross.w - wide) * 0.5).round(), ..cross }, small, DIM, Font::Icon, Some(row));
+            let wide = ui.measure(super::icons::CROSS, small, Font::Icon);
+            ui.text_in(super::icons::CROSS, Rect { x: (cross.x + (cross.w - wide) * 0.5).round(), ..cross }, small, DIM, Font::Icon, Some(row));
             ui.hint(hit, "Remove this note and its pin");
             ui.describe(format!("mark-remove:{i}"), Role::Button, format!("Remove note {}", i + 1), hit);
         }

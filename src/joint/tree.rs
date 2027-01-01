@@ -1,3 +1,4 @@
+use crate::util::lock;
 use crate::agents::git::{self, Tree};
 use crate::agents::relay::clean;
 use std::collections::HashMap;
@@ -54,12 +55,12 @@ pub fn plan(folder: &Path, title: &str) -> Option<PathBuf> {
     }
     let id: String = crate::agents::driver::uuid().chars().take(4).collect();
     let path = trees(&crate::config::home_of(folder)).join(format!("nova-{}-{id}", slug(title)));
-    FROM.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone(), folder.into());
+    lock(&FROM).insert(path.clone(), folder.into());
     Some(path)
 }
 
 pub fn grow(path: &Path) -> io::Result<()> {
-    let from = FROM.lock().unwrap_or_else(|e| e.into_inner()).get(path).cloned();
+    let from = lock(&FROM).get(path).cloned();
     let Some(from) = from.filter(|_| !path.exists()) else { return Ok(()) };
     let root = path.ancestors().nth(3).ok_or_else(|| io::Error::other("the worktree has no repository"))?;
     let made = run(&from, &["rev-parse", "--verify", "HEAD"]).and_then(|base| add(root, path, &branch_of(path), Some(&base)));
@@ -145,7 +146,7 @@ fn open(root: &Path, from: &Path, path: &Path, branch: &str) -> Result<(), Strin
 }
 
 pub fn join(root: &Path, from: &Path, project: &str, parts: &[Part], test: Option<&str>, turn: impl FnOnce()) -> Result<Joined, String> {
-    let _one = JOINING.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&JOINING);
     let path = joined_at(root, project);
     let branch = name(&path);
     open(root, from, &path, &branch)?;

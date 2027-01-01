@@ -214,32 +214,7 @@ impl Shell {
         let name = if self.has_spare(key) { handoff::login_label(key) } else { handoff::label(key) };
         let line = ui.fit(&format!("{k}. {name}"), size, Font::Text, label.w - ui.px(S12 + S8 + 48.0));
         ui.text_in(&line, Rect { x: label.x + ui.px(12.0), w: label.w - ui.px(12.0), ..label }, size, TEXT, Font::Text, Some(view));
-        let (side, far, mut over) = (ui.px(24.0), ui.input.mods.shift_key(), None);
-        for (n, up) in [(2.0, true), (1.0, false)] {
-            let zone = Rect::new(label.x + label.w - side * n, r.y + ((row - side) * 0.5).round(), side, side);
-            let lit = ui.hovered(zone.intersect(&view));
-            if zone.within(&view) {
-                ui.button(zone);
-            }
-            let icon = match (up, far && lit) {
-                (true, false) => CHEVRON_UP,
-                (false, false) => CHEVRON_DOWN,
-                (true, true) => TO_TOP,
-                (false, true) => TO_BOTTOM,
-            };
-            let w = ui.measure(icon, small, Font::Icon);
-            ui.text_in(icon, Rect { x: zone.x + ((side - w) * 0.5).round(), y: r.y, h: row, ..zone }, small, if lit { TEXT } else { DIM }, Font::Icon, Some(view));
-            let what = match (up, far) {
-                (true, false) => "Move up (hold Shift to move it to the top)",
-                (false, false) => "Move down (hold Shift to move it to the bottom)",
-                (true, true) => "Move to the top",
-                (false, true) => "Move to the bottom",
-            };
-            ui.describe(format!("rank-{}:{key}", if up { "up" } else { "down" }), Role::Button, format!("{name}: {what}"), zone.intersect(&view));
-            if lit {
-                over = Some((up, what));
-            }
-        }
+        let (over, far) = move_arrows(ui, ("rank", key, &name), label.x + label.w, (ui.px(24.0), small), Rect { h: row, ..r }, view);
         ui.hint(shown, over.map_or("Nova tries these in order when a chat runs out of usage, and offers them on a chat that stopped on a limit", |o| o.1));
         ui.describe(format!("rank:{key}"), Role::Label, format!("{k}. {name}"), shown);
         if let Some((up, _)) = over.filter(|_| hit) {

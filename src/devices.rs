@@ -1,10 +1,11 @@
+use crate::util::lock;
 use crate::remote::{self, Host, Remote};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::channel;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const FUNCS: &str = r#"exec 2>/dev/null
@@ -116,10 +117,6 @@ pub struct Scan {
 }
 
 pub type Hub = Arc<Mutex<Scan>>;
-
-pub fn lock(hub: &Hub) -> MutexGuard<'_, Scan> {
-    hub.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 struct Said {
     code: Option<i32>,

@@ -9,10 +9,6 @@ pub(super) struct Hub {
     doing: HashSet<String>,
 }
 
-fn lock(hub: &Mutex<Hub>) -> std::sync::MutexGuard<'_, Hub> {
-    hub.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 pub(super) enum Act {
     Push,
     Replace,
@@ -86,7 +82,7 @@ impl Shell {
             let mut h = lock(&hub);
             (h.at, h.survey) = (f32::MIN, Some(share::survey(&roots, &clis)));
             h.doing.remove(&key);
-            ran.lock().unwrap_or_else(|e| e.into_inner()).push(done);
+            lock(&ran).push(done);
         };
         if cfg!(test) { run() } else { _ = std::thread::spawn(run) }
     }

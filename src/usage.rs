@@ -1,10 +1,11 @@
+use crate::util::lock;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub mod outcomes;
@@ -246,7 +247,7 @@ pub fn scan(found: Vec<(PathBuf, Kind)>, old: Vec<Transcript>, progress: &(dyn F
                         all.push(Transcript::default());
                     }
                     let all = all.into_iter().map(|t| Transcript { path: path.clone(), size: *size, modified: *modified, ..t });
-                    parsed.lock().unwrap_or_else(|e| e.into_inner()).extend(all);
+                    lock(&parsed).extend(all);
                     progress(done.fetch_add(1, Ordering::Relaxed) + 1, todo.len());
                 }
             });
@@ -258,7 +259,7 @@ pub fn scan(found: Vec<(PathBuf, Kind)>, old: Vec<Transcript>, progress: &(dyn F
 }
 
 pub fn cache_path() -> Option<PathBuf> {
-    crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join("usage-history.txt"))
+    crate::config::own_file("usage-history.txt")
 }
 
 pub fn render(files: &[Transcript]) -> String {
@@ -539,10 +540,6 @@ pub struct History {
 
 pub type Hub = Arc<Mutex<History>>;
 
-pub fn lock(hub: &Hub) -> MutexGuard<'_, History> {
-    hub.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 fn publish(hub: &Hub, files: Vec<Transcript>, scanning: Option<(usize, usize)>) {
     let mut h = lock(hub);
     (h.files, h.scanning, h.loaded) = (Arc::new(files), scanning, true);
@@ -642,7 +639,7 @@ pub fn demo(now: u64) -> Vec<Transcript> {
 pub fn show_demo(hub: &Hub) {
     let mut h = lock(hub);
     if !h.loaded {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let now = crate::util::now();
         (h.files, h.outcomes, h.loaded, h.version) = (Arc::new(demo(now)), Arc::new(outcomes::demo(now)), true, h.version + 1);
     }
 }

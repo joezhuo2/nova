@@ -567,7 +567,7 @@ impl Agent {
 
     fn say(&mut self, mut m: Message) {
         if m.at == 0 {
-            m.at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            m.at = crate::util::now();
         }
         if self.messages.len() == MESSAGES {
             self.past.extend(self.messages.pop_front());
@@ -615,7 +615,7 @@ impl Agent {
             }
             AgentEvent::Step(mut s) => {
                 if s.at == 0 {
-                    s.at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    s.at = crate::util::now();
                 }
                 if self.steps.len() == STEPS {
                     self.steps.pop_front();
@@ -657,7 +657,7 @@ impl Agent {
             AgentEvent::Served(url) => self.served = Some(url),
             AgentEvent::Made(mut m) => {
                 if m.at == 0 {
-                    m.at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    m.at = crate::util::now();
                 }
                 self.made.retain(|o| if m.path.is_empty() { o.call != m.call } else { o.path != m.path });
                 if self.made.len() == STEPS {
@@ -667,7 +667,7 @@ impl Agent {
             }
             AgentEvent::Pull(mut t) => {
                 if t.at == 0 {
-                    t.at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    t.at = crate::util::now();
                 }
                 crate::pulls::note(&mut self.pulls, t, STEPS);
             }
@@ -1116,7 +1116,7 @@ impl Store {
                     };
                 }
                 if m.at == 0 {
-                    m.at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    m.at = crate::util::now();
                 }
                 let Some(r) = self.agents.iter_mut().find(|a| a.id == root) else { return };
                 // the sender's SendMessage and the receiver's copy of it are one message
@@ -1154,7 +1154,7 @@ impl Store {
     fn browse(&mut self, id: &str, at: u64, set: impl FnOnce(&mut chrome::Web)) {
         let root = crate::root_of(self, id).to_string();
         let Some(a) = self.agents.iter_mut().find(|a| a.id == root) else { return };
-        let at = if at == 0 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs()) } else { at };
+        let at = if at == 0 { crate::util::now() } else { at };
         let web = a.web.get_or_insert_default();
         if at >= web.at {
             web.at = at;

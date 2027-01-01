@@ -23,6 +23,7 @@ pub use app_view::{Embed, Slot};
 pub use sessions::deleted as deleted_notice;
 pub mod syntax;
 pub mod history;
+mod icons;
 mod draft;
 mod draft_card;
 mod marks;
@@ -1773,9 +1774,9 @@ impl Ui {
                 let tone = if on_pin || on { TEXT } else { DIM };
                 let spot = Rect { x: at.x + self.px(5.0), ..at };
                 if on {
-                    self.text_in(bar::PINNED, spot, size, alpha(tone), Font::Icon, Some(visible));
+                    self.text_in(icons::PINNED, spot, size, alpha(tone), Font::Icon, Some(visible));
                 }
-                self.text_in(bar::PIN, spot, size, alpha(tone), Font::Icon, Some(visible));
+                self.text_in(icons::PIN, spot, size, alpha(tone), Font::Icon, Some(visible));
                 if live {
                     let tip = if on { "Unpin from the bar (P)" } else { "Pin to the bar (P)" };
                     self.hint(at.intersect(&visible), tip);

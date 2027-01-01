@@ -1,3 +1,4 @@
+use crate::util::lock;
 use crate::agents::{Agent, Status, Store};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -94,19 +95,19 @@ impl Server {
     }
 
     pub fn bind(&self, token: String, caller: &str, calls: bool) {
-        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).insert(token, (caller.into(), calls));
+        lock(&self.tokens).insert(token, (caller.into(), calls));
     }
 
     pub fn keep(&self, live: impl Fn(&str) -> bool) {
-        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, c| live(&c.0));
+        lock(&self.tokens).retain(|_, c| live(&c.0));
     }
 
     pub fn has(&self, caller: &str) -> bool {
-        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).values().any(|c| c.0 == caller)
+        lock(&self.tokens).values().any(|c| c.0 == caller)
     }
 
     pub fn idle(&self) -> bool {
-        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        lock(&self.tokens).is_empty()
     }
 
     pub fn args(&self, token: &str, calls: bool, computer: bool, timed: bool, context: Option<(&Path, bool)>, role: Option<&str>) -> Vec<String> {
@@ -155,7 +156,7 @@ fn serve(stream: TcpStream, tokens: &Mutex<HashMap<String, (String, bool)>>, tx:
         return;
     }
     let Ok(v) = serde_json::from_str::<Value>(&line) else { return };
-    let caller = v["token"].as_str().and_then(|t| tokens.lock().unwrap_or_else(|e| e.into_inner()).get(t).cloned());
+    let caller = v["token"].as_str().and_then(|t| lock(tokens).get(t).cloned());
     let (tool, args) = (v["tool"].as_str().unwrap_or_default().to_string(), v["args"].clone());
     let Some(caller) = caller.filter(|c| c.1 || tool.starts_with("preview_") || tool.starts_with(crate::computer::PREFIX) || tool.starts_with(crate::simulator::PREFIX) || tool == TIME || tool == crate::goal::TOOL || tool.starts_with(crate::vault::PREFIX) || tool == crate::team::RESULT || crate::joint::open(&tool) || makes(&tool)).map(|c| c.0) else {
         _ = writeln!(&stream, "{}", json!({"error": "This chat can no longer call other chats"}));
@@ -374,7 +375,7 @@ pub fn answer(msg: &Value, calls: bool, computer: bool, timed: bool, context: Op
         "tools/call" => {
             let tool = msg["params"]["name"].as_str().unwrap_or_default();
             let said = match context.filter(|_| tool.starts_with("context_")) {
-                Some(dir) => crate::context::call(dir, tool, &msg["params"]["arguments"], crate::context::now()),
+                Some(dir) => crate::context::call(dir, tool, &msg["params"]["arguments"], crate::util::now()),
                 None => forward(tool, &msg["params"]["arguments"]),
             };
             let screen = tool.starts_with(crate::computer::PREFIX) || tool.starts_with(crate::simulator::PREFIX);
@@ -420,7 +421,7 @@ pub fn mcp() -> i32 {
         let (out, token, context, project) = (out.clone(), token.clone(), context.clone(), project.clone());
         let reply = move || {
             if let Some(v) = answer(&msg, calls, computer, timed, context.as_deref(), project.as_deref(), |tool, args| forward(port, &token, tool, args)) {
-                let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
+                let mut o = lock(&out);
                 _ = writeln!(o, "{v}");
                 _ = o.flush();
             }

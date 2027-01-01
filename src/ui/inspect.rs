@@ -1,4 +1,5 @@
-use super::bar::{effort_label, model_label, remaining, CLOCK, REPAIR};
+use super::icons::{CHEVRON_DOWN, CHEVRON_UP, CLOCK, COMMENT, COPY, EDIT, REPAIR};
+use super::bar::{effort_label, model_label, remaining};
 use super::markdown;
 use super::anim::{bezier, EASE, FAST};
 use super::quote;
@@ -24,7 +25,6 @@ pub fn tabs(a: &Agent, context: bool) -> Vec<&'static str> {
     TABS.iter().copied().chain(context.then_some("Context")).chain(team).collect()
 }
 const FOLDER_GLYPH: &str = "\u{E8B7}";
-const COMMENT: &str = "\u{E90A}";
 const CHEVRON: &str = "\u{E76C}";
 const RUN_SHOWN: usize = 3;
 pub const READING: f32 = 760.0;
@@ -64,11 +64,7 @@ pub fn status_color(status: Status) -> [u8; 4] {
 }
 
 const TODOS: usize = 8;
-const COPY: &str = "\u{E8C8}";
 const REWIND: &str = "\u{E7A7}";
-pub(super) const EDIT: &str = "\u{E70F}";
-const CHEVRON_UP: &str = "\u{E70E}";
-const CHEVRON_DOWN: &str = "\u{E70D}";
 const COPIED_SECS: f32 = 1.5;
 pub(super) const PEEK_LINES: f32 = 8.0;
 const SPARE_LINES: f32 = 3.0;
@@ -817,7 +813,7 @@ pub struct Note {
 pub type Notes = HashMap<String, Vec<Note>>;
 
 fn notes_file() -> Option<std::path::PathBuf> {
-    crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join("comments.json"))
+    crate::config::own_file("comments.json")
 }
 
 pub fn parse_notes(text: &str) -> Notes {
@@ -1902,8 +1898,8 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
                     let alpha = ui.alpha;
                     ui.alpha *= fade;
                     ui.fill(pin, ui.px(ROUND), if ui.hovered(pin) || held { KEY } else { FLOAT });
-                    let w = ui.measure(super::bar::PIN, ui.px(13.0), Font::Icon);
-                    ui.text_in(super::bar::PIN, Rect { x: (pin.x + (pin.w - w) * 0.5).round(), ..pin }, ui.px(13.0), TEXT, Font::Icon, None);
+                    let w = ui.measure(super::icons::PIN, ui.px(13.0), Font::Icon);
+                    ui.text_in(super::icons::PIN, Rect { x: (pin.x + (pin.w - w) * 0.5).round(), ..pin }, ui.px(13.0), TEXT, Font::Icon, None);
                     ui.alpha = alpha;
                     let word = if held { "Unpin from the top of the chat" } else { "Pin to the top of the chat" };
                     ui.hint(pin, word);

@@ -1,3 +1,4 @@
+use crate::util::lock;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,11 +29,11 @@ static FETCH: Mutex<Option<Result<u64, String>>> = Mutex::new(None);
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
 fn fetch() -> MutexGuard<'static, Option<Result<u64, String>>> {
-    FETCH.lock().unwrap_or_else(|e| e.into_inner())
+    lock(&FETCH)
 }
 
 fn home() -> Option<PathBuf> {
-    crate::config::dir().filter(|_| !cfg!(test)).map(|d| d.join("meaning"))
+    crate::config::own_file("meaning")
 }
 
 fn whole(dir: &Path) -> bool {

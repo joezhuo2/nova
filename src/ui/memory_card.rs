@@ -4,7 +4,6 @@ use crate::memory::{self, Entry, Kind};
 use crate::ui::{AMBER, FAINT};
 
 pub(super) const NOTES: &str = "\u{E70B}";
-const DELETE: &str = "\u{E74D}";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Line {
@@ -52,7 +51,7 @@ impl Shell {
     }
 
     fn memory_rescan(&mut self) {
-        let want = memory::lock(&self.memory).want.clone();
+        let want = lock(&self.memory).want.clone();
         if let Some(r) = want {
             memory::refresh(&self.memory, r.with_nova(self.config.unified_instructions.then_some(&self.config.providers[..])));
         }
@@ -64,7 +63,7 @@ impl Shell {
     }
 
     fn nova_level(&self, path: &Path) -> Option<Level> {
-        let want = memory::lock(&self.memory).want.clone();
+        let want = lock(&self.memory).want.clone();
         let own = self.memory_roots(path.parent()).filter(|_| path.ends_with(instructions::FILE));
         let roots = want.into_iter().chain(own).filter(|_| self.config.unified_instructions);
         roots.flat_map(|r| instructions::levels(&r)).find(|l| l.nova == path || l.targets.iter().any(|t| t.path == path))
@@ -185,7 +184,7 @@ impl Shell {
             self.memory_rescan();
         }
         let (project, groups) = {
-            let h = memory::lock(&self.memory);
+            let h = lock(&self.memory);
             (h.want.as_ref().and_then(|r| r.project.clone()), h.found.clone())
         };
         let place = match (&project, p.folder.as_deref().and_then(crate::config::folder_shown)) {
@@ -197,7 +196,7 @@ impl Shell {
 
     pub(super) fn file_list(&mut self, ui: &mut Ui, p: &mut Panel, area: Rect, focused: bool, place: &str, groups: Option<Vec<memory::Group>>) {
         let demo = self.repos.demo.is_some();
-        let levels = memory::lock(&self.memory).want.as_ref().map(instructions::levels).unwrap_or_default();
+        let levels = lock(&self.memory).want.as_ref().map(instructions::levels).unwrap_or_default();
         let readers = |path: &Path| levels.iter().flat_map(|l| &l.targets).find(|t| t.path == path).map(|t| t.clis.iter().map(|c| instructions::name(c)).collect::<Vec<_>>().join(", "));
         let mut lines = vec![Line::Place];
         match &groups {
@@ -239,12 +238,7 @@ impl Shell {
             let heights: Vec<f32> = lines.iter().map(|l| ui.px(match l { Line::Head(_) => ROW, Line::About(_) => S24, _ => ROW_LIST })).collect();
             let keyed = focused && p.adding.is_none() && !p.file.as_ref().is_some_and(|f| f.focus && !f.locked);
             let usable: Vec<usize> = (0..lines.len()).filter(|&i| matches!(lines[i], Line::New(_) | Line::Fix(..)) || entry(lines[i]).is_some()).collect();
-            let step_by = if keyed { ui.key(NamedKey::ArrowDown) as i32 - ui.key(NamedKey::ArrowUp) as i32 } else { 0 };
-            if step_by != 0 && !usable.is_empty() {
-                let at = p.row.and_then(|r| usable.iter().position(|&u| u == r));
-                let next = at.map_or(if step_by > 0 { 0 } else { usable.len() - 1 }, |k| (k as i32 + step_by).clamp(0, usable.len() as i32 - 1) as usize);
-                p.row = Some(usable[next]);
-            }
+            walk_rows(ui, p, keyed, &usable);
             let (activate, erase) = (keyed && ui.key(NamedKey::Enter), keyed && ui.key(NamedKey::Delete));
             if let Some(g) = p.adding.filter(|_| focused) {
                 if ui.key(NamedKey::Escape) {

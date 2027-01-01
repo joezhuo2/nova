@@ -19,7 +19,7 @@ impl Shell {
             (p.scroll.content, p.menu) = (h, None);
             return None;
         }
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let now = crate::util::now();
         let mut open = p.from.as_deref().and_then(|id| v.store.get(id));
         while let Some(up) = open.and_then(|a| a.parent.as_deref()).and_then(|id| v.store.get(id)) {
             open = Some(up);
