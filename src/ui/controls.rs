@@ -265,6 +265,14 @@ pub(in crate::ui) fn fold_tops(open: &[f32], row: f32) -> (Vec<(f32, f32)>, f32)
     (tops, y)
 }
 
+pub(in crate::ui) fn fold_row(ui: &mut Ui, view: Rect, y0: f32, row: f32, (top, open): (f32, f32), (fold, solid): (f32, f32)) -> Option<(Rect, Rect, Rect)> {
+    let r = Rect::new(view.x, y0 + top, view.w, row);
+    let view = if fold < 1.0 { view.intersect(&Rect { h: open, ..r }) } else { view };
+    ui.alpha = solid * fold;
+    let shown = r.intersect(&view);
+    (shown.h >= 1.0).then_some((r, view, shown))
+}
+
 pub(in crate::ui) fn row_name(ui: &mut Ui, name: &str, label: Rect, until: f32, color: [u8; 4], view: Rect) -> f32 {
     let (size, right) = (ui.px(14.0), (until - ui.px(S12)).min(label.x + label.w));
     let words = ui.fit(name, size, Font::Text, (right - label.x).max(0.0));

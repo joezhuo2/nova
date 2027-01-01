@@ -387,13 +387,7 @@ impl Shell {
         let y0 = ui.scroll_top(&mut p.scroll, view, tall);
         let solid = ui.alpha;
         for (i, &line) in lines.iter().enumerate() {
-            let r = Rect::new(view.x, y0 + tops[i].0, view.w, row);
-            let view = if folds[i] < 1.0 { view.intersect(&Rect { h: tops[i].1, ..r }) } else { view };
-            ui.alpha = solid * folds[i];
-            let shown = r.intersect(&view);
-            if shown.h < 1.0 {
-                continue;
-            }
+            let Some((r, view, shown)) = fold_row(ui, view, y0, row, tops[i], (folds[i], solid)) else { continue };
             let inset = ui.px(8.0);
             let label = Rect { x: r.x + inset, w: r.w - inset * 2.0, ..r };
             let typing = line == Line::Hand && p.adding.is_some();
