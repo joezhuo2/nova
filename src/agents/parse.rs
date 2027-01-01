@@ -371,6 +371,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
             let trigger = m["trigger"].as_str().map_or(String::new(), |t| format!(" · {t}"));
             let before = m["pre_tokens"].as_u64().or(m["preTokens"].as_u64()).map_or(String::new(), |n| format!(" · {} tokens before", crate::ui::inspect::count(n)));
             emit(own, marker(format!("Conversation compacted{trigger}{before}")));
+            emit(own, AgentEvent::Compacted(m["post_tokens"].as_u64().or(m["postTokens"].as_u64()).unwrap_or(0)));
         }
         ("system", "task_notification") => {
             let end = AgentEvent::TurnEnd {
@@ -964,6 +965,7 @@ mod tests {
         live.apply_live("s", &json!({"type": "system", "subtype": "status", "status": null, "compact_result": "success"}));
         live.apply_live("s", &json!({"type": "system", "subtype": "compact_boundary", "compact_metadata": {"trigger": "manual", "pre_tokens": 45846, "post_tokens": 14490}}));
         live.apply_live("s", &json!({"type": "user", "message": {"role": "user", "content": summary}, "isSynthetic": true, "uuid": "u9"}));
+        assert_eq!(live.get("s").unwrap().context_tokens, 14490);
         assert_eq!(said(&live), [("Conversation compacted · manual · 45.8k tokens before".to_string(), true, false)], "the boundary takes its place and the summary stays hidden");
         live.apply_live("s", &json!({"type": "system", "subtype": "status", "status": "compacting"}));
         live.apply_live("s", &json!({"type": "system", "subtype": "status", "status": null, "compact_result": "failed", "compact_error": "Not enough messages"}));
