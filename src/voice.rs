@@ -1005,7 +1005,7 @@ mod tests {
     #[ignore = "opens the microphone"]
     fn microphone_opens_and_stops() {
         let (sound, heard) = channel();
-        let mic = std::thread::spawn(move || mic(&sound, "", &channel().0));
+        let mic = std::thread::spawn(move || mic(&sound, "", &channel().0, false));
         let got: usize = (0..20).map(|_| heard.recv().unwrap().unwrap().len()).sum();
         drop(heard);
         mic.join().unwrap();
