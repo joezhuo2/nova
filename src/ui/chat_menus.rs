@@ -114,8 +114,12 @@ impl Shell {
         }
         let mut chat: Vec<(String, &str)> = Vec::new();
         if let Some(url) = &a.cloud {
-            chat.push((format!("{CLOUD} Teleport\tBring this cloud session into a new chat in {place} · {}", self.config.key("teleport")), "teleport"));
-            chat.push((format!("{GLOBE} Open on claude.ai\t{url}"), "open"));
+            if crate::agents::cloud::ours(url) {
+                chat.push((format!("{CLOUD} Teleport\tBring this cloud session into a new chat in {place} · {}", self.config.key("teleport")), "teleport"));
+            }
+            if let Some(link) = crate::agents::cloud::url(url) {
+                chat.push((format!("{GLOBE} Open {}\t{link}", crate::agents::cloud::place(url)), "open"));
+            }
         }
         if a.parent.is_none() && a.cloud.is_none() && ((v.live)(&id) || self.repos.demo.is_some()) {
             chat.push((format!("{HANDOFF} Handoff\tSummarise this chat and carry on in a fresh chat in {place} with that summary, on this model or another provider's · {}", self.config.key("handoff")), "handoff"));
@@ -184,7 +188,7 @@ impl Shell {
                 self.open_handoff(a, anchor);
                 ui.input.pressed = false;
             }
-            "open" => ui.link = a.cloud.clone(),
+            "open" => ui.link = a.cloud.as_deref().and_then(crate::agents::cloud::url).map(String::from),
             "preview" => {
                 let own = self.panels.iter_mut().rev().find(|p| p.aim.as_deref() == Some(id.as_str()));
                 own.into_iter().for_each(|p| p.flip_preview(&mut self.previews));

@@ -362,7 +362,7 @@ fn flip<T: PartialEq + ToOwned + ?Sized>(list: &mut Vec<T::Owned>, item: &T) {
 pub fn deleted(total: usize, errors: &[&str], cloud: bool) -> (bool, String) {
     match (total, errors.first()) {
         (1, Some(e)) => (false, e.to_string()),
-        (1, None) if cloud => (true, "Removed from the list: the cloud session stays on claude.ai/code".into()),
+        (1, None) if cloud => (true, "Removed from the list: the session stays in its cloud".into()),
         (1, None) => (true, "Moved the session to the Recycle Bin".into()),
         (_, None) => (true, format!("Moved {} to the Recycle Bin", plural(total, "session"))),
         (_, Some(e)) => (false, format!("Deleted {} of {total}: {e}", total - errors.len())),
@@ -740,6 +740,7 @@ impl Sessions {
         let items = if nested { grouped(&subs, &list, &rest, &tree, query, &self.unfolded, &shut, docked.then_some(DOCK_ROWS), &config.folder_order) } else { rows(&subs, &list, query, &self.unfolded, false) };
         let mut slots = slots(store, &items);
         if shelf.is_some() {
+            slots.retain(|s| !matches!(s, Slot::Group(f, 0, _) if config.archived_folders.iter().any(|a| f.starts_with(&a.0))));
             self.stored(&mut slots, store, &subs, &shelves, query, docked, shut.contains(Path::new(ARCHIVED)));
         }
         let put_away: HashSet<&str> = config.archived.iter().map(String::as_str).collect();
@@ -1354,7 +1355,7 @@ impl Sessions {
                     ui.text_in(&said, title, small, DIM, Font::Text, Some(title.intersect(&view)));
                     if !on_back {
                         ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &match stored {
-                            Some((root, sub)) => format!("{name}\n{}", crate::privacy::place(&root.join(sub))),
+                            Some((root, sub)) => format!("{name}\n{}", crate::privacy::place(&if sub.is_empty() { root.to_path_buf() } else { root.join(sub) })),
                             None => format!("{name}\nChats the agents of this session ran in a folder of their own"),
                         });
                     }
@@ -1529,7 +1530,7 @@ impl Sessions {
             }
             if !on_back {
                 let (model, folder) = (model_label(&a.model), if place.is_empty() { "No folder".into() } else { crate::privacy::place(&a.folder) });
-                let state = if a.cloud.is_some() { "Cloud session on claude.ai/code".into() } else { status_word(a.status) };
+                let state = if let Some(c) = &a.cloud { format!("Cloud session {}", crate::agents::cloud::place(c)) } else { status_word(a.status) };
                 let about = [state, model, folder].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
                 ui.hint_beside(Rect { x: rect.x, w: rect.w, ..shown }, &format!("{name}\n{about}"));
             }
@@ -2432,7 +2433,7 @@ mod tests {
     #[test]
     fn the_delete_notice_names_one_session_or_counts_many() {
         assert_eq!(deleted(1, &[], false), (true, "Moved the session to the Recycle Bin".into()));
-        assert!(deleted(1, &[], true).1.contains("claude.ai/code"));
+        assert!(deleted(1, &[], true).1.contains("cloud"));
         assert_eq!(deleted(1, &["Stop the session before deleting it"], false), (false, "Stop the session before deleting it".into()));
         assert_eq!(deleted(3, &[], false), (true, "Moved 3 sessions to the Recycle Bin".into()));
         assert_eq!(deleted(3, &["Stop the session before deleting it"], false), (false, "Deleted 2 of 3: Stop the session before deleting it".into()));

@@ -153,7 +153,11 @@
   call and keeps it in memory only, until the chat is closed or rests. Nova
   never captures the Chrome window itself and never sends it input; a click on
   the picture reads the titles of your open windows to find Chrome.
-- A cloud session runs on Anthropic's servers: Claude Code uploads the
+- While a schedule waits for a failed CI run, a comment or an issue, Nova asks
+  GitHub about the folder's repository once a minute through `gh`.
+- A cloud session of Codex, Kiro or Copilot runs on that company's servers. Nova
+  sends it your prompt, and for Kiro the name of the folder's GitHub repository.
+- A Claude cloud session runs on Anthropic's servers: Claude Code uploads the
   folder's repository to start it, as `claude --cloud` does in a terminal.
 - Diff tab comments and card sizes are saved in `%APPDATA%/nova`.
 - Shared memory files stay in the project's `.nova/context` folder. Nova's

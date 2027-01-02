@@ -397,6 +397,7 @@ pub mod os {
         Ok((out, w, h))
     }
 
+    #[allow(non_upper_case_globals)]
     pub fn control(tool: &str, args: &Value) -> Option<Control> {
         use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
         use windows::Win32::UI::Accessibility::*;

@@ -20,7 +20,7 @@ pub const NATIVE: [(&str, &str); 29] = [
     ("export", "Save the transcript to Downloads"),
     ("rename", "Name this session: /rename NEW NAME"),
     ("schedule", "Run a prompt in this chat on a timer: /schedule every 30m PROMPT or daily 09:00 PROMPT, or when something happens: /schedule on ci-failed PROMPT (also comment, issue, chat-done, signal:NAME); /schedule new every 30m PROMPT starts a new chat each time"),
-    ("cloud", "Send a prompt to a new cloud session on claude.ai/code: /cloud PROMPT"),
+    ("cloud", "Send a prompt to a new cloud session on claude.ai/code: /cloud PROMPT, or to another cloud: /cloud codex: PROMPT, kiro: or copilot:"),
     ("login", "Sign in to Claude in the Installation card"),
     ("doctor", "Check the Claude Code install, sign-in, settings and MCP servers"),
     ("stats", "Show tokens by day and by project in the Usage history card"),

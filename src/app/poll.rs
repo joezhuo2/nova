@@ -355,9 +355,18 @@ impl State {
                     Some(e) => (false, Some(format!("No cloud session: {e}"))),
                     None => {
                         self.add_cloud(PathBuf::from(text("folder")), &text("prompt"), &text("url"), &text("title"));
+                        if let Some(key) = l["key"].as_str() {
+                            let id = text("url");
+                            self.store.apply(&id, AgentEvent::Status(Status::Working));
+                            self.clouds.insert(key.into(), id);
+                        }
                         (true, Some(format!("Cloud session started: find it in the session list ({})", self.shell.config.key("sessions"))))
                     }
                 };
+                continue;
+            }
+            if let Some(l) = line.as_ref().filter(|l| l["type"] == "nova_cloud_said" || l["type"] == "nova_cloud_end") {
+                self.cloud_said(l);
                 continue;
             }
             if line.as_ref().is_some_and(|l| l["type"] == "nova_remote_lost") {

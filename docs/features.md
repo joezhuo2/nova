@@ -668,7 +668,13 @@ Proposed notes are decided in Orbit or Console's Notes tab.
 - `/cloud PROMPT`, the **Cloud session** tab of the **Code** card or `Alt+K` sends a
   prompt to a new cloud session on claude.ai/code. It shows in the session
   list with a cloud icon and its link. **Teleport** in its ⋯ menu, or `Alt+T`,
-  brings it into a local chat. Nova lists only the cloud sessions it started,
+  brings it into a local chat. With Codex, Kiro or Copilot on under **Providers**,
+  the card has a menu for whose cloud runs it, and `/cloud kiro: PROMPT` (or
+  `codex:`, `copilot:`) picks it in a message. Kiro and Codex answer in the
+  session's chat when they are done. Kiro works on what is pushed to the folder's
+  GitHub repository, and its tools run without asking. Copilot opens a pull
+  request. Only Claude's sessions can be teleported, and the others take no
+  more messages from Nova. Nova lists only the cloud sessions it started,
   until it restarts.
 - `Enter` on a working agent holds the message in Nova until the turn ends:
   a row above the message box shows it with **Edit**, which puts it back in
@@ -1196,6 +1202,15 @@ Proposed notes are decided in Orbit or Console's Notes tab.
   many runs pass. If the chat is gone, cannot be resumed or is open in
   another program, or a new chat cannot start, the schedule stays and shows
   why, with **Try again**.
+  `/schedule on ci-failed PROMPT` runs the prompt when something happens instead:
+  `ci-failed`, `comment` (a new comment on an issue or pull request), `issue` (a new
+  issue), `chat-done` (another chat in the folder or below it finishes) or
+  `signal:NAME` (a program on this computer sends it over the status channel).
+  The run gets your prompt, then what happened as quoted text. Nova asks GitHub once
+  a minute through `gh`, only while such a schedule exists. Only people with access
+  to the repository count, never strangers or forks, and your own comments do not.
+  What happened while Nova was closed is not caught up. Events that come before
+  the run starts are one run, and a schedule runs at most 5 times an hour.
   `/schedule` alone, or the **Scheduled prompts** tab of the **Manage** card,
   lists them soonest first. Each has a menu for **New chat each time**,
   **Keep one chat** (the next run starts a chat and later runs continue it)

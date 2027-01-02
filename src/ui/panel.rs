@@ -436,7 +436,7 @@ impl Shell {
         let greets = self.main.filter(|_| agent.is_none() && !p.card() && !p.slotted && ui.flat > 0.0);
         let w = greets.filter(|_| ui.flat >= 1.0).map_or(w, |m| w.min(m.w - ui.px(48.0)));
         let unable = agent.filter(|a| a.parent.is_some()).and_then(|a| crate::agents::relay::able(v.store, a).err());
-        let blocked = unable.as_deref().or(agent.and_then(|a| a.cloud.as_ref().map(|_| "A cloud session: teleport it from ⋯ to chat here")));
+        let blocked = unable.as_deref().or(agent.and_then(|a| a.cloud.as_ref().map(|c| if crate::agents::cloud::ours(c) { "A cloud session: teleport it from ⋯ to chat here" } else { "A cloud session: it answers here, and takes no more messages" })));
         let sub = agent.filter(|a| a.parent.is_some() && blocked.is_none());
         let waits = agent.is_some_and(|a| a.parent.is_none() && !(v.live)(&a.id) && a.source == Source::External && a.busy());
         let resumes = blocked.is_none() && sub.is_none() && !waits && agent.is_some_and(|a| !(v.live)(&a.id));

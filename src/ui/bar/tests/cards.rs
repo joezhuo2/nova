@@ -1049,6 +1049,28 @@ fn the_more_menu_opens_release_notes_and_feedback_and_the_commands_open_doctor_a
 }
 
 #[test]
+fn the_cloud_card_picks_whose_cloud_runs_the_prompt() {
+    let mut ui = Ui::new();
+    let mut shell = Shell::new(&mut ui, Config { providers: vec!["kiro".into()], ..Config::default() });
+    let store = Store::default();
+    frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+K".into())], &store, false);
+    ui.set_input(shell.top().input, "fix the build");
+    let tap = |ui: &mut Ui, shell: &mut Shell, key: &str| {
+        let r = ui.access.iter().find(|a| a.key.contains(key) || a.label.starts_with(key)).map(|a| a.rect).unwrap_or_else(|| panic!("{key} is not on screen: {:?}", ui.access.iter().map(|a| &a.key).collect::<Vec<_>>()));
+        (ui.input.cursor, ui.input.pressed) = (Some(Vec2::new(r.x + r.w * 0.5, r.y + r.h * 0.5)), true);
+        let action = frame_with(ui, shell, Vec::new(), &store, false);
+        ui.input.pressed = false;
+        (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, false)));
+        action
+    };
+    (0..30).for_each(|_| drop(frame_with(&mut ui, &mut shell, Vec::new(), &store, false)));
+    tap(&mut ui, &mut shell, "cloud-host");
+    tap(&mut ui, &mut shell, "menu:1:Kiro");
+    assert_eq!(shell.top().picked_cloud, 1);
+    assert!(matches!(tap(&mut ui, &mut shell, "cloud-send"), Some(Action::Slash(None, _, text)) if text == "kiro: fix the build"));
+}
+
+#[test]
 fn alt_k_starts_a_cloud_prompt_and_a_cloud_session_teleports_from_alt_t_or_its_menu() {
     let mut ui = Ui::new();
     let mut shell = Shell::new(&mut ui, Config::default());

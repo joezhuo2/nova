@@ -42,8 +42,8 @@ impl State {
             }
             return carried;
         }
-        if a.cloud.is_some() {
-            let said = format!("This is a cloud session: teleport it ({}) to send it messages here", self.shell.config.key("teleport"));
+        if let Some(cloud) = &a.cloud {
+            let said = if !agents::cloud::ours(cloud) { format!("This session runs {}: Nova cannot send it messages", agents::cloud::place(cloud)) } else { format!("This is a cloud session: teleport it ({}) to send it messages here", self.shell.config.key("teleport")) };
             (self.shell.notice_ok, self.shell.notice) = (false, Some(said));
             return false;
         }

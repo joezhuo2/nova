@@ -965,6 +965,7 @@ struct Panel {
     typing: Option<usize>,
     row: Option<usize>,
     menu: Option<(usize, Rect, Menu)>,
+    picked_cloud: usize,
     file: Option<FileView>,
     kept: Vec<FileView>,
     memory: bool,
@@ -2094,7 +2095,7 @@ impl Shell {
         if let (true, Some(a)) = (shortcut(ui, self.config.key("remote")), target.filter(|a| crate::local::claude(&a.model))) {
             action = Some(Action::Remote(a.id.clone()));
         }
-        if let (true, Some(a)) = (shortcut(ui, self.config.key("teleport")), focus.filter(|a| a.cloud.is_some())) {
+        if let (true, Some(a)) = (shortcut(ui, self.config.key("teleport")), focus.filter(|a| a.cloud.as_deref().is_some_and(crate::agents::cloud::ours))) {
             action = Some(Action::Teleport(a.id.clone()));
         }
         if shortcut(ui, self.config.key("handoff")) {

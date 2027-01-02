@@ -371,6 +371,7 @@ struct State {
     cli_at: Option<Instant>,
     show_key: String,
     events: events::Events,
+    clouds: HashMap<String, String>,
     #[cfg(windows)]
     pilot_key: String,
     #[cfg(windows)]
@@ -605,6 +606,7 @@ impl ApplicationHandler<UserEvent> for App {
             cli_at: None,
             show_key: String::new(),
             events: Default::default(),
+            clouds: HashMap::new(),
             #[cfg(windows)]
             pilot_key: String::new(),
             #[cfg(windows)]
