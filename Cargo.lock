@@ -1671,7 +1671,7 @@ dependencies = [
 
 [[package]]
 name = "nova"
-version = "0.8.12"
+version = "0.8.13"
 dependencies = [
  "accesskit",
  "accesskit_winit",

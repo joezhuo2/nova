@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.8.13] - 2027-01-01
+
+**Added**
+
+- **Control the computer by voice.** Hold `Ctrl+Alt+V`, say what you want ("open the browser and search for flights") and let go. Claude clicks, types and scrolls for you, and a small pill shows what it is doing. It asks before it sends, buys or deletes something. Windows only, on the main screen, and it needs Claude.
+- **Interrupt a voice chat.** Start speaking while Nova reads an answer aloud and it stops and listens.
+- **Schedules that start when something happens**, such as a new issue or a failed check on GitHub, with `/schedule on`. Only people with access to the repository can start a run, at most 5 an hour, and only while Nova is open.
+- **Cloud sessions on Codex, Kiro and GitHub Copilot**, next to Claude. Pick one in the Cloud card, or type `/cloud kiro: <task>`. Copilot opens a pull request.
+- **Archived folders** have a group of their own at the end of the session list, with their subfolders and sessions.
+
+**Fixed**
+
+- An opened tool call shows the whole call. Long commands were cut to one short line.
+
 ## [0.8.12] - 2027-01-01
 
 **Fixed**
