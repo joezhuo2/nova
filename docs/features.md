@@ -124,7 +124,10 @@ rows stay, and so does the thinking orb.
   unfolded rows are the same after a restart. **Archive**, also a button on a folder's row
   while you rest on it, hides the folder, its subfolders and all their
   sessions and strands. Only a session that failed or needs permission still
-  shows. The eye button shows archived folders, dimmed, with **Unarchive**, and
+  shows. The **Archived folders** group at the end of the list, shut until you
+  open it, holds each archived folder with its sessions, and its subfolders with
+  theirs; rest on a folder there for its **Unarchive** button. The eye button
+  shows archived folders in their usual places instead, dimmed, with **Unarchive**, and
   a new chat in the folder or below it brings the whole folder back. Each folder lists its 5 newest main
   chats, then **Show N more**. The list holds every saved session, not only
   the ones in the scene: **Finished strands fade after** and **Most strands in
@@ -608,7 +611,8 @@ Proposed notes are decided in Orbit or Console's Notes tab.
   and Context open from the chat's ⋯ menu, and the arrow beside the view's name
   goes back to the messages; in the Console layout they are tabs. Tool calls show under the message they
   followed: the last three, with the earlier ones behind a click. Click a cut
-  call to see all of it: a tool name too long for its column ends in `…` and
+  call to see all of it, such as every line of a command and the call's other
+  inputs, up to 8,000 characters: a tool name too long for its column ends in `…` and
   is shown whole above the call's text. A setting gives them their own tab
   instead. File changes get rows of the same kind with their added and removed
   lines: click one to open the file at the changed line, and close the file to

@@ -354,6 +354,7 @@ Library (Artifacts, Skills, Plugins, Connectors, Permission rules, Claude Code s
 |  [dot] session title  [*][a][r][x] |  rows (star, archive, rename, delete)
 |     subagent row                   |
 |     > work · 3 chats               |  folder its agents made (folds)
+| > Archived folders           N     |  last, shut at first; folders, then sub folders
 | [back to top]                      |
 | N selected        [Delete N] [x]   |  bulk bar (Ctrl/Shift click, Ctrl+A)
 +------------------------------------+
@@ -367,6 +368,7 @@ Library (Artifacts, Skills, Plugins, Connectors, Permission rules, Claude Code s
 | Star, archive, group by project | Starred first, archived hidden (also from the scene), folder headers; saved in `config.toml` | `ui/sessions.rs`, `scene/live.rs` | `fn shelved`, `fn grouped`, `fn group_name`, `Sessions::hidden`; `set_hidden` |
 | Active work | The first group: main chats that are working or waiting on you, with their folder at the right; a chat goes back to its folder a few seconds after it rests | `ui/sessions.rs`, `ui/nest.rs` | `ACTIVE`, `LINGER`, `Tree::active`, `fn grouped` |
 | Archive a folder | On a hovered folder row in place of its count, and in its right-click menu; takes everything under the folder, and a new chat there brings it back | `ui/sessions.rs`, `ui/nest.rs`, `config.rs` | `fn shelve_folder`, `Sessions::settle`, `Nest::away`; `Config::archived_folders`, `fn put_away`, `fn bring_back` |
+| Archived folders | The last group, shut until you open it: each archived folder with its sessions, and its sub folders with theirs, all folding; a hovered folder has an Unarchive button. Not there while the eye shows archived folders in their usual places | `ui/sessions.rs`, `ui/nest.rs` | `ARCHIVED`, `Sessions::stored`, `Nest::shelves`, `Seat::shelf` |
 | Folder dropped on a folder | The middle half of a folder row fills while another folder is held over it; the drop moves all its chats there, and "Take out X" in the right-click menu undoes it | `ui/sessions.rs`, `ui/nest.rs`, `config.rs` | `INTO`, `fn movable`, `Config::merge_folder` |
 | Group and show-archived toggles | Two icon buttons right of the search field | `ui/sessions.rs` | `Sessions::build` (the `toggles` array) |
 | Multi-select and Delete N bar | Ctrl/Shift click, Ctrl+A, bottom bar that asks once more | `ui/sessions.rs` | `fn pick`, `Sessions::bulk_bar`, `fn confirm_bulk` |
