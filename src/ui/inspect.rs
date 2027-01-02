@@ -1249,8 +1249,9 @@ pub fn counts(stat: crate::agents::FileStat) -> String {
     [part('+', stat.added), part('−', stat.removed)].into_iter().flatten().collect::<Vec<_>>().join(" ")
 }
 
-fn step_text(s: &Step) -> Cow<'_, str> {
-    if s.rule.is_empty() { s.arg.as_str().into() } else { format!("{} · allowed by the Nova rule {}", s.arg, s.rule).into() }
+fn step_text(s: &Step, whole: bool) -> Cow<'_, str> {
+    let said = if whole && !s.whole.is_empty() { &s.whole } else { &s.arg };
+    if s.rule.is_empty() { said.as_str().into() } else { format!("{said} · allowed by the Nova rule {}", s.rule).into() }
 }
 
 fn step_place(s: &Step) -> u64 {
@@ -1298,7 +1299,7 @@ fn tool_run(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open:
             }
             ui.place = step_place(s);
             let detail = if s.detail.is_empty() { 0.0 } else { gap + ui.markdown_height(&s.detail, size, room) };
-            let (name, said) = (if *cut { ui.wrapped_height(&s.tool, size, full) } else { 0.0 }, step_text(s));
+            let (name, said) = (if *cut { ui.wrapped_height(&s.tool, size, full) } else { 0.0 }, step_text(s, true));
             let body = if *cut && said.is_empty() { 0.0 } else { ui.wrapped_height(&said, size, room) };
             row + (name + body - line + detail).max(0.0) * grown
         })
@@ -1361,9 +1362,10 @@ fn tool_run(ui: &mut Ui, folder: &Path, steps: &[(usize, &Step)], id: u64, open:
             }
             continue;
         }
-        let (text, wide) = (step_text(s), open.contains(key));
+        let (text, wide) = (step_text(s, false), open.contains(key));
         let fitted = ui.fit(&text.lines().map(str::trim).collect::<Vec<_>>().join(" "), size, Font::Text, room);
-        let can = fitted != *text || !s.detail.is_empty() || cut[n];
+        let can = fitted != *text || !s.whole.is_empty() || !s.detail.is_empty() || cut[n];
+        let text = if folds[key] > 0.0 { step_text(s, true) } else { text };
         let hit = if wide { Rect { w: text_x - view.x, h: mine.h.min(row), ..mine } } else { mine };
         if can && ui.hovered(hit) {
             let left = x - ui.px(S4);
@@ -1513,7 +1515,7 @@ pub fn history(ui: &mut Ui, a: &Agent, t: &Touched, tab: usize, tools_in: bool, 
     let sent: Vec<_> = a.messages.iter().map(|m| if tab == 0 && m.typed() { ui.attached(shown_text(m, &pins)) } else { None }).collect();
     let mut rows: Vec<(Cow<str>, [u8; 4])> = match tab {
         0 => a.messages.iter().zip(&sent).map(|(m, s)| if let Some(s) = s { (Cow::from(s.0.as_str()), TEXT) } else if m.thinking { (thought(m), DIM) } else if m.by != By::User { (Cow::from(m.text.as_str()), DIM) } else { (Cow::from(shown_text(m, &pins)), if m.marker { DIM } else { TEXT }) }).collect(),
-        1 => a.steps.iter().map(|s| (step_text(s), DIM)).collect(),
+        1 => a.steps.iter().map(|s| (step_text(s, false), DIM)).collect(),
         _ => t.files.keys().map(|path| (shown(path).into(), DIM)).collect(),
     };
     let said_by = |i: usize| a.messages.get(i).filter(|m| tab == 0 && !m.aside() && !m.marker && !m.draft).map(|m| !m.user);

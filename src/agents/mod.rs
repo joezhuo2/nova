@@ -100,6 +100,8 @@ pub struct FileStat {
 pub struct Step {
     pub tool: String,
     pub arg: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub whole: String,
     pub path: String,
     pub at: u64,
     pub detail: String,
