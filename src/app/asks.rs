@@ -77,6 +77,11 @@ impl State {
     }
 
     pub(crate) fn shared(&mut self, act: &channel::Act) -> channel::Said {
+        if let Some((signal, text)) = act.signal() {
+            let text = format!("A program on this computer sent the signal {signal}{}{}", if text.is_empty() { "" } else { ":\n" }, pr::clean(text, 4_000));
+            let event = schedule::Event::Signal(signal.into());
+            return if self.schedules && self.happened(&event, None, None, &text, util::now()) > 0 { Ok(()) } else { Err(channel::NO_SIGNAL) };
+        }
         let a = channel::asker(&self.store, act)?;
         if act.opens() {
             self.show();

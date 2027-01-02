@@ -114,8 +114,13 @@
 - Dictation and voice chat turn speech into text with a Whisper model that
   runs on this PC; no audio leaves it. The model is downloaded once from
   huggingface.co. The microphone is open only while the mic button shows the
-  listening orb. Voice chat reads replies with the Windows voice, also on
-  this PC.
+  listening orb, or while you hold the keys that control your computer by voice.
+  Voice chat reads replies with the Windows voice, also on this PC.
+- Control by voice sends what you said, a picture of your main screen before each
+  step, and the phrases and last 8 requests it keeps to Claude Haiku on your
+  plan. Those phrases and requests are in `%APPDATA%\nova\voice.json`; say "forget
+  everything", or delete the file, to clear them. Short commands it knows send
+  nothing.
 - Dispatch from phone runs `claude remote-control`, so sessions started from
   your phone run on this PC in the bar's folder with the bar's permission
   mode. With **Dispatch into: All projects** they can also run in the folders
@@ -148,7 +153,11 @@
   call and keeps it in memory only, until the chat is closed or rests. Nova
   never captures the Chrome window itself and never sends it input; a click on
   the picture reads the titles of your open windows to find Chrome.
-- A cloud session runs on Anthropic's servers: Claude Code uploads the
+- While a schedule waits for a failed CI run, a comment or an issue, Nova asks
+  GitHub about the folder's repository once a minute through `gh`.
+- A cloud session of Codex, Kiro or Copilot runs on that company's servers. Nova
+  sends it your prompt, and for Kiro the name of the folder's GitHub repository.
+- A Claude cloud session runs on Anthropic's servers: Claude Code uploads the
   folder's repository to start it, as `claude --cloud` does in a terminal.
 - Diff tab comments and card sizes are saved in `%APPDATA%/nova`.
 - Shared memory files stay in the project's `.nova/context` folder. Nova's

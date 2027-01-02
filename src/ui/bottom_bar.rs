@@ -110,7 +110,7 @@ impl Shell {
             "lessons" => "What Nova learned from your corrections and from what went wrong: accept, edit or remove it".into(),
             "tasks" => format!("The shells and agents your chats left running, with their output · {} · {}", if tasks > 0 { format!("{tasks} running") } else { "None running".into() }, self.config.key("tasks")),
             "schedules" => format!("Prompts that run on a timer, in one chat or a new one each time; add one with /schedule · {}", if self.config.schedules.is_empty() { "None scheduled".into() } else { format!("{} scheduled", self.config.schedules.len()) }),
-            "cloud" => format!("Send a prompt to a new session on claude.ai/code that runs in Anthropic's cloud; teleport it here later · {}", self.config.key("cloud")),
+            "cloud" => format!("Send a prompt to a new session that runs in the cloud of Claude, Codex, Kiro or Copilot; teleport Claude's here later · {}", self.config.key("cloud")),
             "projects" => "Folders with their own instructions, pinned files, memory, coordinator and threads".into(),
             "source" => "Pull requests and issues your agents made, commented on, viewed or merged on GitHub".into(),
             "worktrees" => "The extra git worktrees of your projects, with their branch, changes and chat: open or remove them".into(),

@@ -35,14 +35,32 @@ impl State {
         }
     }
 
-    pub(crate) fn cloud(&mut self, folder: PathBuf, prompt: &str) {
+    pub(crate) fn cloud(&mut self, folder: PathBuf, args: &str) {
+        let (host, prompt) = agents::cloud::aimed(args);
         let said = match prompt {
             "" => (false, "Type the task after /cloud".to_string()),
             _ if remote::split(&folder).is_some() => (false, "Cloud sessions start from a folder on this computer".into()),
             _ if self.demo => {
-                let url = format!("https://claude.ai/code/session_01DEMO{}", self.store.agents.len());
+                let n = self.store.agents.len();
+                let url = if host == "claude" { format!("https://claude.ai/code/session_01DEMO{n}") } else { format!("{host}:demo-{n}") };
                 self.add_cloud(folder, prompt, &url, "");
                 (true, "The demo starts no cloud session: this one is pretend".into())
+            }
+            _ if host != "claude" => {
+                let (tx, proxy, env, prompt) = (self.lines.0.clone(), Mutex::new(self.proxy.clone()), self.shell.config.agent_env(), prompt.to_string());
+                let key = calls::random();
+                std::thread::spawn(move || {
+                    let send = |line: Value| {
+                        _ = tx.send((String::new(), Some(line)));
+                        _ = util::lock(&proxy).send_event(UserEvent::Lines);
+                    };
+                    let end = agents::cloud::run(host, &folder, &prompt, &env, |t| send(match t {
+                        agents::cloud::Told::Begun(url) => serde_json::json!({"type": "nova_cloud", "key": key, "folder": folder, "prompt": prompt, "url": url, "title": ""}),
+                        agents::cloud::Told::Said(text) => serde_json::json!({"type": "nova_cloud_said", "key": key, "text": text}),
+                    }));
+                    send(serde_json::json!({"type": "nova_cloud_end", "key": key, "error": end.err()}));
+                });
+                (true, format!("Starting a session {}…", agents::cloud::place(&format!("{host}:"))))
             }
             _ => {
                 let (tx, proxy, env, prompt) = (self.lines.0.clone(), self.proxy.clone(), self.shell.config.agent_env(), prompt.to_string());
@@ -63,7 +81,11 @@ impl State {
     pub(crate) fn add_cloud(&mut self, folder: PathBuf, prompt: &str, url: &str, title: &str) {
         let id = agents::cloud::id(url).unwrap_or(url).to_string();
         let title = if title.is_empty() { agents::named(prompt) } else { title.to_string() };
-        let text = format!("**Running in the cloud:** [{url}]({url})\n\nTeleport it from ⋯ ({}) to carry on in a chat here.", self.shell.config.key("teleport"));
+        let text = match (agents::cloud::ours(url), agents::cloud::url(url)) {
+            (true, _) => format!("**Running in the cloud:** [{url}]({url})\n\nTeleport it from ⋯ ({}) to carry on in a chat here.", self.shell.config.key("teleport")),
+            (_, Some(link)) => format!("**Running {}:** [{link}]({link})", agents::cloud::place(url)),
+            _ => format!("**Running {}.** Its answer appears here when it is done. Nova cannot send it more messages.", agents::cloud::place(url)),
+        };
         self.store.apply(&id, AgentEvent::Init { source: Source::Spawned, folder, model: String::new(), mode: String::new() });
         self.store.apply(&id, AgentEvent::Title(title));
         self.store.apply(&id, AgentEvent::Cloud(Some(url.into())));
@@ -72,8 +94,34 @@ impl State {
         self.scene.sync(&self.store);
     }
 
+    pub(crate) fn cloud_said(&mut self, l: &Value) {
+        let text = |k: &str| l[k].as_str().unwrap_or_default().to_string();
+        let chat = self.clouds.get(&text("key")).cloned();
+        let error = l["error"].as_str();
+        if l["type"] == "nova_cloud_end" {
+            self.clouds.remove(&text("key"));
+        }
+        let Some(id) = chat else {
+            if let Some(e) = error {
+                (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("No cloud session: {e}")));
+            }
+            return;
+        };
+        match l["type"] == "nova_cloud_end" {
+            true => {
+                error.into_iter().for_each(|e| self.store.apply(&id, AgentEvent::Failed(e.into())));
+                self.store.apply(&id, AgentEvent::TurnEnd { duration_ms: 0, windows: Vec::new(), error: error.is_some() });
+            }
+            false => self.store.apply(&id, AgentEvent::Text(Message { user: false, text: text("text"), ..Default::default() })),
+        }
+        self.scene.sync(&self.store);
+    }
+
     pub(crate) fn teleport(&mut self, from: &str) {
         let Some((folder, url)) = self.store.get(from).and_then(|a| Some((a.folder.clone(), a.cloud.clone()?))) else { return };
+        if !agents::cloud::ours(&url) {
+            return (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("Only Claude's cloud sessions can be teleported: this one stays {}", agents::cloud::place(&url))));
+        }
         if self.demo {
             return (self.shell.notice_ok, self.shell.notice) = (true, Some("The demo teleports nothing".into()));
         }

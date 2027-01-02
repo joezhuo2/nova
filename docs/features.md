@@ -124,7 +124,10 @@ rows stay, and so does the thinking orb.
   unfolded rows are the same after a restart. **Archive**, also a button on a folder's row
   while you rest on it, hides the folder, its subfolders and all their
   sessions and strands. Only a session that failed or needs permission still
-  shows. The eye button shows archived folders, dimmed, with **Unarchive**, and
+  shows. The **Archived folders** group at the end of the list, shut until you
+  open it, holds each archived folder with its sessions, and its subfolders with
+  theirs; rest on a folder there for its **Unarchive** button. The eye button
+  shows archived folders in their usual places instead, dimmed, with **Unarchive**, and
   a new chat in the folder or below it brings the whole folder back. Each folder lists its 5 newest main
   chats, then **Show N more**. The list holds every saved session, not only
   the ones in the scene: **Finished strands fade after** and **Most strands in
@@ -608,7 +611,8 @@ Proposed notes are decided in Orbit or Console's Notes tab.
   and Context open from the chat's ⋯ menu, and the arrow beside the view's name
   goes back to the messages; in the Console layout they are tabs. Tool calls show under the message they
   followed: the last three, with the earlier ones behind a click. Click a cut
-  call to see all of it: a tool name too long for its column ends in `…` and
+  call to see all of it, such as every line of a command and the call's other
+  inputs, up to 8,000 characters: a tool name too long for its column ends in `…` and
   is shown whole above the call's text. A setting gives them their own tab
   instead. File changes get rows of the same kind with their added and removed
   lines: click one to open the file at the changed line, and close the file to
@@ -655,14 +659,22 @@ Proposed notes are decided in Orbit or Console's Notes tab.
   still being heard are kept.
 - `Alt+Shift+V` starts voice chat with the open chat: Nova sends what you say
   when you pause, reads the reply aloud without its code blocks, then listens
-  again. What the microphone hears while the agent works or Nova speaks is
-  thrown away. Settings > **Voice** sets the microphone, the pause and
+  again. Speak while it reads to cut it off: what you say is your next message.
+  Speak while the agent works to add something; it gets that after its current
+  step. Say "stop" to stop it. Nova takes its own voice out of what the microphone
+  hears, so it does not answer itself. Settings > **Voice** sets the microphone, the pause and
   the voice that reads.
   `Esc`, `Alt+Shift+V` or `Alt+V` ends it.
 - `/cloud PROMPT`, the **Cloud session** tab of the **Code** card or `Alt+K` sends a
   prompt to a new cloud session on claude.ai/code. It shows in the session
   list with a cloud icon and its link. **Teleport** in its ⋯ menu, or `Alt+T`,
-  brings it into a local chat. Nova lists only the cloud sessions it started,
+  brings it into a local chat. With Codex, Kiro or Copilot on under **Providers**,
+  the card has a menu for whose cloud runs it, and `/cloud kiro: PROMPT` (or
+  `codex:`, `copilot:`) picks it in a message. Kiro and Codex answer in the
+  session's chat when they are done. Kiro works on what is pushed to the folder's
+  GitHub repository, and its tools run without asking. Copilot opens a pull
+  request. Only Claude's sessions can be teleported, and the others take no
+  more messages from Nova. Nova lists only the cloud sessions it started,
   until it restarts.
 - `Enter` on a working agent holds the message in Nova until the turn ends:
   a row above the message box shows it with **Edit**, which puts it back in
@@ -932,6 +944,22 @@ Proposed notes are decided in Orbit or Console's Notes tab.
   it. Pages far off screen are closed and load again when you scroll back, so
   what you typed in one can be lost. A chat reopened after a restart shows the
   tool's text, as macOS and Linux do.
+- **Control your computer by voice** (Windows, while **Computer use** is on).
+  Hold `Ctrl+Alt+V` in any app, say what you want ("open the calculator", "reply
+  to Ana that I am late") and let go. Claude Haiku looks at your main screen and
+  does it with the mouse and the keyboard. A small bar at the bottom of the
+  screen shows what it heard and does. Common commands, such as "scroll
+  down", "copy" or "open Notepad", run at once without a model.
+  - Before it sends, posts, deletes, buys, installs or runs something, it asks:
+    hold the keys again and say yes. Anything else stops it. It never types in a
+    password field, and your Computer permission rules that deny hold here too.
+    It knows a button by its name, so a button that hides what it does is not
+    caught: watch it when it matters.
+  - Press `Esc` twice or move the mouse to stop it.
+  - Teach it your words: "when I say ship it, I mean press control enter". "Forget
+    ship it" takes that back, "forget everything" all of it. A short request that
+    led to the same key twice in an app runs at once the next time.
+  - It sees the main screen only, and uses your Claude plan.
 - **Computer use** (Settings > Behaviour, off by default, Windows only) gives
   new chats on any provider tools to see your main screen and to click, move,
   drag, scroll, type and press keys in your apps. A chat has the tools from
@@ -1174,6 +1202,15 @@ Proposed notes are decided in Orbit or Console's Notes tab.
   many runs pass. If the chat is gone, cannot be resumed or is open in
   another program, or a new chat cannot start, the schedule stays and shows
   why, with **Try again**.
+  `/schedule on ci-failed PROMPT` runs the prompt when something happens instead:
+  `ci-failed`, `comment` (a new comment on an issue or pull request), `issue` (a new
+  issue), `chat-done` (another chat in the folder or below it finishes) or
+  `signal:NAME` (a program on this computer sends it over the status channel).
+  The run gets your prompt, then what happened as quoted text. Nova asks GitHub once
+  a minute through `gh`, only while such a schedule exists. Only people with access
+  to the repository count, never strangers or forks, and your own comments do not.
+  What happened while Nova was closed is not caught up. Events that come before
+  the run starts are one run, and a schedule runs at most 5 times an hour.
   `/schedule` alone, or the **Scheduled prompts** tab of the **Manage** card,
   lists them soonest first. Each has a menu for **New chat each time**,
   **Keep one chat** (the next run starts a chat and later runs continue it)

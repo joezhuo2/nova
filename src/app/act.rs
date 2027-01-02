@@ -396,13 +396,18 @@ impl State {
                     }
                     let title = root.as_ref().and_then(|id| self.store.get(id)).map(ui::bar::source_card::title).unwrap_or_default();
                     let now = util::now();
-                    let (next, folder) = (when.after(now, now, platform::utc_offset()), a.map(|a| a.folder.clone()));
+                    let (next, folder) = (when.after(now, now, platform::utc_offset()), a.map(|a| a.folder.clone()).or_else(|| self.shell.config.folder.clone()));
+                    if matches!(&when, schedule::When::On(e) if e.github()) && folder.is_none() {
+                        return notice(&mut self.shell, false, "Pick a folder with a GitHub repository first, then use /schedule on".into());
+                    }
+                    let off = matches!(when, schedule::When::On(schedule::Event::Signal(_))) && !self.shell.config.status_channel;
+                    let said = format!("Scheduled {} in {}: {}{}", when.shown(), if root.is_some() { "this chat" } else { "a new chat each time" }, ui::inspect::short(prompt, 48), if off { ". Turn on Settings > Behaviour > Let other local apps show and answer chats, so an app can send the signal" } else { "" });
                     let c = &mut self.shell.config;
-                    c.schedules.push(schedule::Schedule { when, prompt: prompt.into(), folder: folder.or_else(|| c.folder.clone()), model: c.model.clone(), effort: c.effort.clone(), mode: c.mode.clone(), next, chat: root.clone(), title, failed: None, waiting: None, queued: false, stall: None });
+                    c.schedules.push(schedule::Schedule { when, prompt: prompt.into(), folder, model: c.model.clone(), effort: c.effort.clone(), mode: c.mode.clone(), next, chat: root.clone(), title, failed: None, waiting: None, queued: false, stall: None, news: String::new() });
                     c.save();
-                    notice(&mut self.shell, true, format!("Scheduled {} in {}: {}", when.label(), if root.is_some() { "this chat" } else { "a new chat each time" }, ui::inspect::short(prompt, 48)));
+                    notice(&mut self.shell, !off, said);
                 }
-                None => notice(&mut self.shell, false, "Use /schedule every 30m PROMPT or /schedule daily 09:00 PROMPT, with here or new before the time to pick the chat".into()),
+                None => notice(&mut self.shell, false, "Use /schedule every 30m PROMPT, daily 09:00 PROMPT, or on ci-failed, on comment, on issue, on chat-done or on signal:NAME and a prompt, with here or new first to pick the chat".into()),
             },
             "cloud" => self.cloud(folder, args),
             "clear" => {

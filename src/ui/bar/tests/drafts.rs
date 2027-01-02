@@ -513,11 +513,11 @@ fn voice_chat_sends_what_was_said_reads_the_reply_and_listens_again() {
     shell.open_aimed(&mut ui, "a".into());
     frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
     let (tx, d) = Dictation::fake();
-    (shell.dictation, shell.talk) = (Some((shell.top().input, d)), Some(Talk::Listening));
+    (shell.dictation, shell.talk) = (Some((shell.top().input, d)), Some(Talk::Listening(None)));
     tx.send(Heard::Text("run the tests".into())).unwrap();
     let sent = frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
     assert!(matches!(sent, Some(Action::Send(ref id, ref text)) if id == "a" && text == "run the tests"), "a pause sends what was said");
-    assert!(matches!(shell.talk, Some(Talk::Thinking(false))) && shell.dictation.as_ref().is_some_and(|d| d.1.paused()), "the mic rests while Claude works");
+    assert!(matches!(shell.talk, Some(Talk::Thinking(false))));
     store.apply("a", AgentEvent::Status(crate::agents::Status::Working));
     frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
     store.apply("a", AgentEvent::Text(Message { user: true, text: "run the tests".into(), ..Default::default() }));
@@ -529,11 +529,42 @@ fn voice_chat_sends_what_was_said_reads_the_reply_and_listens_again() {
     while matches!(shell.talk, Some(Talk::Speaking(_))) {
         frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
     }
-    assert!(matches!(shell.talk, Some(Talk::Listening)) && !shell.dictation.as_ref().unwrap().1.paused(), "listens again after the reply");
+    assert!(matches!(shell.talk, Some(Talk::Listening(Some(_)))), "listens again after the reply");
+    tx.send(Heard::Text("All 42 pass.".into())).unwrap();
+    assert!(frame_with(&mut ui, &mut shell, Vec::new(), &store, true).is_none(), "the end of the reply, heard from the speakers, is not sent");
     frame_with(&mut ui, &mut shell, vec![Key::Named(NamedKey::Escape)], &store, true);
     assert!(shell.talk.is_none() && shell.dictation.is_none() && shell.prompt_open(), "Esc ends voice chat and keeps the chat open");
     frame_with(&mut ui, &mut shell, vec![Key::Shortcut("Alt+Shift+V".into())], &store, true);
-    assert!(matches!(shell.talk, Some(Talk::Listening)) || shell.notice.as_deref().is_some_and(|n| n.contains("no speech model") || cfg!(unix)), "its hotkey starts it, and tests download no model");
+    assert!(matches!(shell.talk, Some(Talk::Listening(_))) || shell.notice.as_deref().is_some_and(|n| n.contains("no speech model") || cfg!(unix)), "its hotkey starts it, and tests download no model");
+}
+
+#[test]
+fn speaking_during_voice_chat_cuts_the_reading_short_steers_the_turn_or_stops_it() {
+    use crate::voice::{Dictation, Heard, Speech};
+    let mut ui = Ui::new();
+    let mut shell = Shell::new(&mut ui, Config::default());
+    let mut store = Store::default();
+    store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "m".into(), mode: "auto".into() });
+    shell.open_aimed(&mut ui, "a".into());
+    frame_with(&mut ui, &mut shell, Vec::new(), &store, true);
+    let (tx, d) = Dictation::fake();
+    shell.dictation = Some((shell.top().input, d));
+    let reading = || Some(Talk::Speaking(Speech::say("The tests pass and the server is up.".into(), Default::default())));
+    let mut hear = |shell: &mut Shell, store: &Store, heard: Heard| {
+        tx.send(heard).unwrap();
+        frame_with(&mut ui, shell, Vec::new(), store, true)
+    };
+    shell.talk = reading();
+    assert!(hear(&mut shell, &store, Heard::Partial("no wait".into())).is_none() && matches!(shell.talk, Some(Talk::Listening(Some(_)))), "the first words stop the reading");
+    assert!(matches!(hear(&mut shell, &store, Heard::Text("no wait, restart it".into())), Some(Action::Send(_, t)) if t == "no wait, restart it"), "and the whole phrase is sent");
+    shell.talk = reading();
+    hear(&mut shell, &store, Heard::Partial("stop".into()));
+    assert!(hear(&mut shell, &store, Heard::Text("Stop.".into())).is_none() && matches!(shell.talk, Some(Talk::Listening(_))), "stop only ends the reading");
+    store.apply("a", AgentEvent::Status(crate::agents::Status::Working));
+    shell.talk = Some(Talk::Thinking(true));
+    assert!(hear(&mut shell, &store, Heard::Text("Um.".into())).is_none() && matches!(shell.talk, Some(Talk::Thinking(true))));
+    assert!(matches!(hear(&mut shell, &store, Heard::Text("use the other port".into())), Some(Action::Send(_, t)) if t == "use the other port"), "words during a turn steer it");
+    assert!(matches!(hear(&mut shell, &store, Heard::Text("Stop".into())), Some(Action::Stop(id)) if id == "a") && matches!(shell.talk, Some(Talk::Listening(None))), "stop during a turn stops it");
 }
 
 #[test]
@@ -572,7 +603,7 @@ fn a_draft_follows_its_chat_back_and_joins_what_is_there() {
 fn a_waiting_message_is_kept_as_a_draft_but_a_schedule_that_waits_is_not() {
     let mut ui = Ui::new();
     let mut shell = Shell::new(&mut ui, Config::default());
-    shell.config.schedules = vec![crate::schedule::Schedule { when: crate::schedule::When::Every(1800), prompt: "run the tests".into(), folder: None, model: String::new(), effort: String::new(), mode: String::new(), next: u64::MAX, chat: Some("a".into()), title: String::new(), failed: None, waiting: Some(1), queued: true, stall: None }];
+    shell.config.schedules = vec![crate::schedule::Schedule { when: crate::schedule::When::Every(1800), prompt: "run the tests".into(), folder: None, model: String::new(), effort: String::new(), mode: String::new(), next: u64::MAX, chat: Some("a".into()), title: String::new(), failed: None, waiting: Some(1), queued: true, stall: None, news: String::new() }];
     shell.queued.insert("a".into(), "run the tests".into());
     shell.queued.insert("b".into(), "typed by hand".into());
     let kept: Vec<(String, String)> = shell.drafts_now(&ui).into_iter().map(|(id, d)| (id, d.text)).collect();

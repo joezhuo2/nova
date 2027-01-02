@@ -8,12 +8,33 @@ use std::path::{Path, PathBuf};
 
 pub const TEMP: &str = "Temporary folders";
 pub const ACTIVE: &str = "Active work";
+pub const ARCHIVED: &str = "Archived folders";
+const STORED: &str = "archived:";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seat {
     pub parent: String,
     pub name: String,
     pub key: String,
+}
+
+impl Seat {
+    pub fn stored(root: &Path, sub: &str) -> Seat {
+        let key = format!("{STORED}{}", root.display());
+        match sub {
+            "" => Seat { parent: String::new(), name: String::new(), key },
+            _ => Seat { name: sub.into(), key: format!("{key}\n{sub}"), parent: key },
+        }
+    }
+
+    pub fn shelf(&self) -> Option<(&Path, &str)> {
+        let (root, sub) = self.key.strip_prefix(STORED).map(|k| k.split_once('\n').unwrap_or((k, "")))?;
+        Some((Path::new(root), sub))
+    }
+}
+
+pub fn closed(collapsed: &[PathBuf], f: &Path) -> bool {
+    collapsed.iter().any(|c| c == f) != (f == Path::new(ARCHIVED))
 }
 
 #[derive(Default)]
@@ -93,6 +114,31 @@ pub fn arrange<'a>(nest: &'a Nest, list: &mut Vec<&'a Agent>, rest: &mut Vec<(&'
         }
     }
     tree
+}
+
+pub type Shelf<'a> = (&'a Path, std::collections::BTreeMap<String, (Vec<&'a Agent>, Vec<&'a Old>)>);
+
+impl Nest {
+    pub fn shelves<'a>(&'a self, folders: &'a [(PathBuf, u64)], chats: &[&'a Agent], olds: &[&'a Old]) -> Vec<Shelf<'a>> {
+        let mut out: Vec<(&Path, u64, _)> = folders.iter().map(|f| (f.0.as_path(), f.1, std::collections::BTreeMap::new())).collect();
+        out.sort_by_key(|s| std::cmp::Reverse(s.1));
+        let mut out: Vec<Shelf> = out.into_iter().map(|s| (s.0, s.2)).collect();
+        let homes: HashMap<&str, &Path> = chats.iter().map(|a| (a.id.as_str(), a.home.as_path())).chain(olds.iter().map(|o| (o.id.as_str(), o.home.as_path()))).collect();
+        let home = |id: &str| self.homes.get(id).map(PathBuf::as_path).filter(|f| *f != Path::new(TEMP)).into_iter().chain(homes.get(id).copied()).collect::<Vec<_>>();
+        let find = |id: &str| home(id).into_iter().find_map(|h| folders.iter().find_map(|f| Some((f.0.as_path(), h.strip_prefix(&f.0).ok()?))));
+        let spot = |id: &str| match self.under.get(id) {
+            Some(s) if find(&s.parent).is_some() => find(&s.parent).map(|(root, _)| (root, s.name.clone())),
+            _ => find(id).map(|(root, sub)| (root, sub.iter().map(|c| c.to_string_lossy()).collect::<Vec<_>>().join("/"))),
+        };
+        let mut seat = |id: &str, put: &dyn Fn(&mut (Vec<&'a Agent>, Vec<&'a Old>))| {
+            if let Some((root, sub)) = spot(id) && let Some(s) = out.iter_mut().find(|s| s.0 == root) {
+                put(s.1.entry(sub).or_default());
+            }
+        };
+        chats.iter().for_each(|&a| seat(&a.id, &|s| s.0.push(a)));
+        olds.iter().for_each(|&o| seat(&o.id, &|s| s.1.push(o)));
+        out
+    }
 }
 
 fn roots(store: &Store) -> impl Iterator<Item = &Agent> {

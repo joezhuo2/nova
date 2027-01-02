@@ -37,6 +37,7 @@ impl State {
             }
         }
         goals_fired(&self.shell.goals, &mut fired);
+        self.chats_done(&fired);
         self.joint_turns(&fired);
         self.seconded(&fired);
         fired.iter().filter(|f| matches!(f.1, Alert::Finished | Alert::Failed)).for_each(|f| self.learn(&f.0));

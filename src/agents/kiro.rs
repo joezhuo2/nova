@@ -113,7 +113,8 @@ fn tool(name: &str) -> &str {
 fn steps(name: &str, args: &Value) -> Vec<AgentEvent> {
     let keys: &[&str] = if tool(name) == "Bash" { &["command"] } else { &["path", "file_path", "targetFile", "query", "pattern", "url"] };
     let path = keys.iter().find_map(|k| args[*k].as_str()).or(args["files"][0]["path"].as_str()).or(args["operations"][0]["path"].as_str()).unwrap_or_default();
-    let mut out = vec![AgentEvent::Step(Step { tool: tool(name).into(), arg: path.chars().take(200).collect(), ..Default::default() })];
+    let whole = if path.chars().count() > 200 { path.chars().take(super::parse::WHOLE).collect() } else { String::new() };
+    let mut out = vec![AgentEvent::Step(Step { tool: tool(name).into(), arg: path.chars().take(200).collect(), whole, ..Default::default() })];
     let (old, new) = match (args["oldStr"].as_str(), name) {
         (Some(old), _) => (old.to_string(), text(&args["newStr"])),
         (None, "fs_write" | "fs_append") => (String::new(), text(&args["text"])),

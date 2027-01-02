@@ -11,7 +11,7 @@ impl Shell {
         let row = line * 2.0 + ui.px(S4);
         let view = ui.well(area);
         if self.config.schedules.is_empty() {
-            let none = "Nothing scheduled. Type /schedule every 30m PROMPT or /schedule daily 09:00 PROMPT in a chat to continue it, or /schedule new every 30m PROMPT to start a new chat each time";
+            let none = "Nothing scheduled. Type /schedule every 30m PROMPT or /schedule daily 09:00 PROMPT in a chat to continue it, or /schedule new every 30m PROMPT to start a new chat each time. To run one when something happens, type /schedule on ci-failed PROMPT, or comment, issue, chat-done or signal:NAME in place of ci-failed";
             let inset = ui.px(S8);
             let h = ui.wrapped_height(none, size, view.w - inset * 2.0) + inset * 2.0;
             ui.wrapped(none, Vec2::new(view.x + inset, view.y + inset), size, DIM, Font::Text, view.w - inset * 2.0, Some(view));
@@ -46,8 +46,8 @@ impl Shell {
             let at = Rect { x: r.x + ui.px(S8), w: r.w - ui.px(46.0), ..top };
             ui.text_in(CLOCK, at, small, DIM, Font::Icon, Some(shown));
             let prompt = inspect::short(&s.prompt, 200);
-            let next = if s.waiting.is_some() { "waiting for its chat".to_string() } else { format!("in {}", inspect::ago(ui.count_until(&format!("schedule:{i}:{}", s.prompt), s.next, now).saturating_sub(now))) };
-            let side = ui.fit(&format!("{} · {next}", s.when.label()), small, Font::Text, at.w * 0.45);
+            let next = if s.waiting.is_some() { "waiting for its chat".to_string() } else if matches!(s.when, crate::schedule::When::On(_)) { "watching".to_string() } else { format!("in {}", inspect::ago(ui.count_until(&format!("schedule:{i}:{}", s.prompt), s.next, now).saturating_sub(now))) };
+            let side = ui.fit(&format!("{} · {next}", s.when.shown()), small, Font::Text, at.w * 0.45);
             let sw = ui.measure(&side, small, Font::Text);
             let name = Rect { x: at.x + ui.px(S24), w: (at.w - ui.px(S32) - sw).max(0.0), ..at };
             let fitted = ui.fit(&prompt, size, Font::Text, name.w);
@@ -67,8 +67,8 @@ impl Shell {
             let failed = why.as_ref().map_or(String::new(), |e| format!(". Did not run: {e}"));
             let whole: String = s.prompt.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(600).collect();
             let hit = Rect { w: kill.x - r.x, ..top }.intersect(&view);
-            let about = format!("{whole}\n{}, {next}, {how}{failed}", s.when.label());
-            ui.describe(format!("schedule:{i}"), if bound.is_some() { Role::Button } else { Role::Label }, format!("{prompt}, {}, {next}, {how}{failed}", s.when.label()), hit);
+            let about = format!("{whole}\n{}, {next}, {how}{failed}", s.when.shown());
+            ui.describe(format!("schedule:{i}"), if bound.is_some() { Role::Button } else { Role::Label }, format!("{prompt}, {}, {next}, {how}{failed}", s.when.shown()), hit);
 
             let value = match bound {
                 _ if s.chat.is_none() => NEW,

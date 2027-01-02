@@ -113,7 +113,10 @@ impl Shell {
                 let mut next: Vec<_> = self.config.schedules.iter().enumerate().collect();
                 next.sort_by_key(|s| s.1.next);
                 rows.extend(next.into_iter().map(|(i, s)| {
-                    let left = format!("in {}", inspect::ago(ui.count_until(&format!("dash:schedule:{i}:{}", s.prompt), s.next, v.now).saturating_sub(v.now)));
+                    let left = match s.when {
+                        crate::schedule::When::On(_) => s.when.shown(),
+                        _ => format!("in {}", inspect::ago(ui.count_until(&format!("dash:schedule:{i}:{}", s.prompt), s.next, v.now).saturating_sub(v.now))),
+                    };
                     let row = line(i.to_string(), inspect::short(&s.prompt, 200), if s.failed.is_some() { "did not run".into() } else { left }, Go::Section(id));
                     Line { tone: if s.failed.is_some() { crate::ui::AMBER } else { row.tone }, ..row }
                 }));

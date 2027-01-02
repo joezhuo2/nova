@@ -83,6 +83,8 @@ impl State {
                 }
             }
             "quick" => platform::send(TrayEvent::Quick),
+            #[cfg(windows)]
+            "pill" if self.demo => pill::demo(arg),
             "gpu-lost" if self.demo => self.renderer.lose(),
             "leave" => self.shell.ask_leave(&mut self.ui, arg == "update"),
             "line" if self.demo => {
@@ -390,6 +392,16 @@ impl State {
                 self.shell.notice = Some(format!("{quick} is taken by another app, so it cannot start a chat from anywhere"));
             }
             self.quick.key = quick.to_string();
+        }
+        #[cfg(windows)]
+        {
+            let pilot = if self.shell.config.computer && !self.demo { self.shell.config.key("pilot") } else { "" };
+            if pilot != self.pilot_key {
+                if self.tray.as_ref().is_some_and(|t| !t.set_hotkey(platform::PILOT_HOTKEY, pilot)) && !pilot.is_empty() {
+                    (self.shell.notice_ok, self.shell.notice) = (false, Some(format!("{pilot} is taken by another app, so it cannot control your computer by voice: pick another key in Settings > Hotkeys")));
+                }
+                self.pilot_key = pilot.to_string();
+            }
         }
         self.show_cursor();
         let access = &mut self.access;

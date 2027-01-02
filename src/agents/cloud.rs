@@ -19,6 +19,121 @@ fn quote(arg: &str) -> String {
     out
 }
 
+pub const HOSTS: [(&str, &str, &str); 4] = [("claude", "Claude", "on claude.ai/code"), ("codex", "Codex", "on Codex Cloud"), ("kiro", "Kiro", "in Kiro's cloud"), ("copilot", "Copilot", "on GitHub")];
+
+pub fn aimed(args: &str) -> (&'static str, &str) {
+    let named = args.trim().split_once(':').and_then(|(h, rest)| Some((HOSTS.iter().find(|x| x.0 == h)?.0, rest.trim())));
+    named.unwrap_or((HOSTS[0].0, args.trim()))
+}
+
+pub fn place(cloud: &str) -> &'static str {
+    let host = HOSTS.iter().find(|h| cloud.strip_prefix(h.0).is_some_and(|r| r.starts_with(':'))).unwrap_or(&HOSTS[0]);
+    host.2
+}
+
+pub fn ours(cloud: &str) -> bool {
+    id(cloud).is_some()
+}
+
+pub fn url(cloud: &str) -> Option<&str> {
+    cloud.find("https://").map(|i| &cloud[i..])
+}
+
+pub enum Told {
+    Begun(String),
+    Said(String),
+}
+
+fn first_link(text: &str) -> Option<String> {
+    let at = text.find("https://github.com/").or_else(|| text.find("https://chatgpt.com/"))?;
+    Some(text[at..].split(|c: char| c.is_whitespace() || "\"')>".contains(c)).next()?.trim_end_matches(['.', ',']).to_string())
+}
+
+fn read(host: &str, line: &str) -> Option<Told> {
+    let plain = line.trim();
+    match host {
+        "kiro" => plain.strip_prefix("[cloud] session ").map(|id| Told::Begun(format!("kiro:{}", id.trim()))),
+        "copilot" => first_link(plain).map(|l| Told::Begun(format!("copilot:{l}"))),
+        _ => {
+            let v: serde_json::Value = serde_json::from_str(plain).ok()?;
+            match v["type"].as_str()? {
+                "thread.started" => Some(Told::Begun(format!("codex:{}", first_link(plain).or_else(|| v["thread_id"].as_str().map(String::from))?))),
+                "item.completed" if v["item"]["type"] == "agent_message" => Some(Told::Said(v["item"]["text"].as_str()?.into())),
+                _ => None,
+            }
+        }
+    }
+}
+
+pub fn run(host: &'static str, folder: &Path, prompt: &str, env: &[(String, String)], tell: impl Fn(Told) + Sync) -> Result<(), String> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::Stdio;
+    let (cmd, name) = match host {
+        "copilot" => ("gh", "GitHub CLI"),
+        "kiro" => ("kiro-cli", "Kiro"),
+        _ => ("codex", "Codex"),
+    };
+    let exe = super::acp::find(cmd).ok_or_else(|| format!("{name} is not installed"))?;
+    let repo = crate::pulls::origin_of(folder);
+    let mut c = std::process::Command::new(exe);
+    match host {
+        "copilot" => _ = c.args(["agent-task", "create", "-F", "-"]),
+        "kiro" => {
+            c.args(["chat", "--cloud", "--no-interactive"]);
+            repo.iter().for_each(|r| _ = c.args(["--repo", r]));
+            c.args(["--", prompt]);
+        }
+        _ => _ = c.args(["exec", "--cloud", "--json", "--skip-git-repo-check", "-"]),
+    }
+    if host == "copilot" && repo.is_none() {
+        return Err("Copilot works in a GitHub repository: pick a folder that has one".into());
+    }
+    c.envs(env.iter().map(|(k, v)| (k, v))).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    crate::remote::hidden(&mut c);
+    let mut child = c.spawn().map_err(|e| format!("Could not run {name}: {e}"))?;
+    if let Some(mut input) = child.stdin.take().filter(|_| host != "kiro") {
+        _ = input.write_all(prompt.as_bytes());
+    }
+    let (out, err) = (child.stdout.take().ok_or("no output")?, child.stderr.take().ok_or("no output")?);
+    let (mut said, mut wrong) = (String::new(), String::new());
+    let begun = std::sync::atomic::AtomicBool::new(false);
+    let pass = |line: &str| match read(host, line) {
+        Some(Told::Begun(_)) if begun.swap(true, std::sync::atomic::Ordering::Relaxed) => {}
+        Some(t) => tell(t),
+        None => {}
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for line in BufReader::new(err).lines().map_while(Result::ok) {
+                pass(&line);
+                if !line.starts_with('[') {
+                    wrong = format!("{wrong}{line}\n");
+                }
+            }
+        });
+        if host == "kiro" {
+            _ = BufReader::new(out).read_to_string(&mut said);
+        } else {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                pass(&line);
+            }
+        }
+    });
+    let ended = child.wait().map_err(|e| e.to_string())?;
+    if !ended.success() {
+        let why = wrong.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("it gave no reason");
+        let denied = if host == "codex" && why.contains("code: 7,") { ". Your OpenAI account or workspace may not have Codex Cloud: check chatgpt.com/codex" } else { "" };
+        return Err(format!("{name} could not run it: {}{denied}", crate::ui::inspect::short(why, 200)));
+    }
+    if !begun.load(std::sync::atomic::Ordering::Relaxed) {
+        tell(Told::Begun(format!("{host}:{}", crate::calls::random())));
+    }
+    if !said.trim().is_empty() {
+        tell(Told::Said(said.trim().into()));
+    }
+    Ok(())
+}
+
 pub fn id(url: &str) -> Option<&str> {
     let tail = url.split("/code/").nth(1)?;
     let id = tail.split(['?', '#', '/']).next()?;
@@ -80,6 +195,25 @@ mod tests {
         assert_eq!(quote("Reply with ok"), r#""Reply with ok""#);
         assert_eq!(quote(r#"say "hi" in C:\dir\"#), r#""say \"hi\" in C:\dir\\""#);
         assert_eq!(quote(r#"a\"b"#), r#""a\\\"b""#);
+    }
+
+    #[test]
+    fn a_prompt_names_its_cloud_and_each_cli_tells_its_session() {
+        assert_eq!(aimed("kiro: fix it"), ("kiro", "fix it"));
+        assert_eq!(aimed("Fix this: it breaks"), ("claude", "Fix this: it breaks"));
+        assert_eq!(aimed("codex docs are old"), ("claude", "codex docs are old"));
+        let begun = |host: &str, line: &str| match read(host, line) {
+            Some(Told::Begun(c)) => c,
+            _ => String::new(),
+        };
+        assert_eq!(begun("kiro", "[cloud] session 6c0d-1\r"), "kiro:6c0d-1");
+        assert_eq!(begun("copilot", "https://github.com/a/b/pull/27/agent-sessions/5e."), "copilot:https://github.com/a/b/pull/27/agent-sessions/5e");
+        assert_eq!(begun("codex", r#"{"type":"thread.started","thread_id":"t1"}"#), "codex:t1");
+        assert!(matches!(read("codex", r#"{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}"#), Some(Told::Said(t)) if t == "ok"));
+        assert!(read("codex", "not json").is_none() && read("kiro", "[tool] status: Completed").is_none());
+        assert_eq!((place("kiro:1"), place("https://claude.ai/code/session_1")), ("in Kiro's cloud", "on claude.ai/code"));
+        assert_eq!((url("copilot:https://github.com/a"), url("kiro:1")), (Some("https://github.com/a"), None));
+        assert!(ours("https://claude.ai/code/session_1") && !ours("kiro:1"));
     }
 
     #[test]

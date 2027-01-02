@@ -1,13 +1,13 @@
 use crate::util::lock;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 #[cfg(windows)]
 use std::path::PathBuf;
 #[cfg(windows)]
 use std::time::Duration;
 #[cfg(windows)]
-use windows::Win32::Media::{Audio::*, Speech::*};
+use windows::Win32::Media::{Audio::*, DxMediaObjects::*, Speech::*};
 #[cfg(windows)]
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, STGM_READ};
 #[cfg(windows)]
@@ -38,6 +38,10 @@ const SETTLE: usize = 25;
 const LONGEST: usize = RATE * 25;
 #[cfg(windows)]
 const SLACK: usize = 256;
+const BEHIND: usize = 240;
+const AHEAD: usize = 60;
+const FILLER: [&str; 21] = ["um", "uh", "hmm", "hm", "mm", "mhm", "ah", "oh", "so", "you", "the", "a", "yeah", "okay", "ok", "right", "thank", "thanks", "for", "watching", "bye"];
+const STOPS: [&str; 17] = ["stop", "stop it", "stop that", "stop now", "stop talking", "stop reading", "wait", "wait a second", "hold on", "quiet", "be quiet", "shut up", "enough", "thats enough", "pause", "cancel", "never mind"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Setup {
@@ -148,9 +152,17 @@ pub enum Heard {
     Failed(String),
 }
 
+type Held = Box<dyn Fn() -> bool + Send>;
+
+#[cfg_attr(unix, allow(dead_code))]
+enum Ear {
+    Dictate,
+    Talk,
+    Hold(Held),
+}
+
 pub struct Dictation {
     stop: Arc<AtomicBool>,
-    paused: Arc<AtomicBool>,
     hint: Arc<Mutex<String>>,
     heard: Receiver<Heard>,
     pub live: Option<Live>,
@@ -178,14 +190,27 @@ impl Live {
 
 impl Dictation {
     pub fn start(hint: String, setup: Setup) -> Self {
-        let (stop, paused, hint, (tx, heard)) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(hint)), channel());
-        let (quit, held, said) = (stop.clone(), paused.clone(), hint.clone());
+        Self::open(hint, setup, Ear::Dictate)
+    }
+
+    pub fn talk(hint: String, setup: Setup) -> Self {
+        Self::open(hint, setup, Ear::Talk)
+    }
+
+    #[cfg(windows)]
+    pub fn hold(hint: String, setup: Setup, held: impl Fn() -> bool + Send + 'static) -> Self {
+        Self::open(hint, setup, Ear::Hold(Box::new(held)))
+    }
+
+    fn open(hint: String, setup: Setup, ear: Ear) -> Self {
+        let (stop, hint, (tx, heard)) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(hint)), channel());
+        let (quit, said) = (stop.clone(), hint.clone());
         std::thread::spawn(move || {
-            if let Err(e) = run(&quit, &held, &said, &setup, &tx) {
+            if let Err(e) = run(&quit, &said, &setup, &tx, ear) {
                 _ = tx.send(Heard::Failed(e));
             }
         });
-        Self { stop, paused, hint, heard, live: None, ended: false }
+        Self { stop, hint, heard, live: None, ended: false }
     }
 
     pub fn finish(&self) {
@@ -206,8 +231,9 @@ impl Dictation {
         }
     }
 
-    pub fn pause(&self, on: bool) {
-        self.paused.store(on, Ordering::Relaxed);
+    #[cfg(windows)]
+    pub fn wait(&self) -> Option<Heard> {
+        self.heard.recv().ok()
     }
 
     pub fn hint(&self, hint: String) {
@@ -219,11 +245,7 @@ impl Dictation {
 impl Dictation {
     pub fn fake() -> (Sender<Heard>, Self) {
         let (tx, heard) = channel();
-        (tx, Self { stop: Arc::default(), paused: Arc::default(), hint: Arc::default(), heard, live: None, ended: false })
-    }
-
-    pub fn paused(&self) -> bool {
-        self.paused.load(Ordering::Relaxed)
+        (tx, Self { stop: Arc::default(), hint: Arc::default(), heard, live: None, ended: false })
     }
 }
 
@@ -234,24 +256,44 @@ impl Drop for Dictation {
 }
 
 #[cfg(unix)]
-fn run(_: &AtomicBool, _: &AtomicBool, _: &Mutex<String>, _: &Setup, _: &Sender<Heard>) -> Result<(), String> {
+fn run(_: &AtomicBool, _: &Mutex<String>, _: &Setup, _: &Sender<Heard>, _: Ear) -> Result<(), String> {
     Err("Dictation runs on Windows only, so it is not available on this system".into())
 }
 
 #[cfg(windows)]
-fn run(stop: &AtomicBool, paused: &AtomicBool, hint: &Mutex<String>, setup: &Setup, tx: &Sender<Heard>) -> Result<(), String> {
-    let (id, told) = (setup.mic.clone(), tx.clone());
-    listen(&model(tx)?, move |sound| mic(sound, &id, &told), stop, paused, hint, setup.pause, tx)
+fn run(stop: &AtomicBool, hint: &Mutex<String>, setup: &Setup, tx: &Sender<Heard>, ear: Ear) -> Result<(), String> {
+    let (id, told, talk) = (setup.mic.clone(), tx.clone(), matches!(ear, Ear::Talk));
+    let held = if let Ear::Hold(held) = ear { Some(held) } else { None };
+    listen(&model(tx)?, move |sound| mic(sound, &id, &told, talk), stop, hint, setup.pause, held, tx)
 }
 
 #[cfg(windows)]
-fn listen(model: &std::path::Path, mic: impl FnOnce(&Sender<Result<Vec<f32>, String>>) + Send + 'static, stop: &AtomicBool, paused: &AtomicBool, hint: &Mutex<String>, pause: u32, tx: &Sender<Heard>) -> Result<(), String> {
+fn listen(model: &std::path::Path, mic: impl FnOnce(&Sender<Result<Vec<f32>, String>>) + Send + 'static, stop: &AtomicBool, hint: &Mutex<String>, pause: u32, held: Option<Held>, tx: &Sender<Heard>) -> Result<(), String> {
     whisper_rs::install_logging_hooks();
     let (sound, heard) = channel();
     std::thread::spawn(move || mic(&sound));
     let broken = |_| format!("Nova could not load the speech model {}: delete it to download it again", model.display());
     let whisper = whisper_rs::WhisperContext::new_with_params(model, Default::default()).map_err(broken)?;
     let mut state = whisper.create_state().map_err(broken)?;
+    if let Some(held) = held {
+        let mut all = Vec::new();
+        while !stop.load(Ordering::Relaxed) {
+            match heard.recv_timeout(Duration::from_millis(50)) {
+                Ok(got) => all.extend(got?),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => return Err(NO_MIC.into()),
+            }
+            if !held() || all.len() >= LONGEST {
+                all.extend(heard.try_iter().flatten().flatten());
+                all.truncate(LONGEST);
+                let mut cut = Cut::new(pause);
+                let spoke = !cut.push(&all).is_empty() || cut.flush().is_some();
+                _ = tx.send(Heard::Text(if spoke { transcribe(&mut state, &all, &lock(hint).clone(), true) } else { String::new() }));
+                return Ok(());
+            }
+        }
+        return Ok(());
+    }
     let (mut cut, mut shown) = (Cut::new(pause), 0);
     loop {
         let quit = stop.load(Ordering::Relaxed);
@@ -265,10 +307,6 @@ fn listen(model: &std::path::Path, mic: impl FnOnce(&Sender<Result<Vec<f32>, Str
         };
         for more in heard.try_iter() {
             samples.extend(more?);
-        }
-        if paused.load(Ordering::Relaxed) && !quit {
-            (cut, shown) = (Cut::new(pause), 0);
-            continue;
         }
         let mut said = cut.push(&samples);
         said.extend(quit.then(|| cut.flush()).flatten());
@@ -325,12 +363,103 @@ fn model(tx: &Sender<Heard>) -> Result<PathBuf, String> {
 }
 
 #[cfg(windows)]
-fn mic(sound: &Sender<Result<Vec<f32>, String>>, id: &str, told: &Sender<Heard>) {
+fn mic(sound: &Sender<Result<Vec<f32>, String>>, id: &str, told: &Sender<Heard>, talk: bool) {
     unsafe { _ = CoInitializeEx(None, COINIT_MULTITHREADED) };
-    if let Err(e) = capture(sound, id, told) {
+    if !(talk && uncoupled(sound, id).is_ok()) && let Err(e) = capture(sound, id, told) {
         _ = sound.send(Err(e.into()));
     }
     unsafe { CoUninitialize() };
+}
+
+#[cfg(windows)]
+#[windows_core::implement(IMediaBuffer)]
+struct Heap {
+    bytes: std::cell::UnsafeCell<Vec<u8>>,
+    len: std::cell::Cell<u32>,
+}
+
+#[cfg(windows)]
+impl IMediaBuffer_Impl for Heap_Impl {
+    fn SetLength(&self, len: u32) -> windows::core::Result<()> {
+        self.len.set(len.min(unsafe { (*self.bytes.get()).len() } as u32));
+        Ok(())
+    }
+
+    fn GetMaxLength(&self) -> windows::core::Result<u32> {
+        Ok(unsafe { (*self.bytes.get()).len() } as u32)
+    }
+
+    fn GetBufferAndLength(&self, data: *mut *mut u8, len: *mut u32) -> windows::core::Result<()> {
+        unsafe {
+            if !data.is_null() {
+                *data = (*self.bytes.get()).as_mut_ptr();
+            }
+            if !len.is_null() {
+                *len = self.len.get();
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn uncoupled(sound: &Sender<Result<Vec<f32>, String>>, id: &str) -> windows::core::Result<()> {
+    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::Media::MediaFoundation::{CWMAudioAEC, FORMAT_WaveFormatEx, MEDIASUBTYPE_PCM, MEDIATYPE_Audio, SINGLE_CHANNEL_AEC};
+    use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+    use windows::core::Interface;
+    const AEC: windows::core::GUID = windows::core::GUID::from_u128(0x6f52c567_0360_4bd2_9617_ccbf1421c939);
+    const MODE: PROPERTYKEY = PROPERTYKEY { fmtid: AEC, pid: 2 };
+    const DEVICES: PROPERTYKEY = PROPERTYKEY { fmtid: AEC, pid: 4 };
+    unsafe {
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let mics = devices.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
+        let named = |i: u32| mics.Item(i).and_then(|d| d.GetId()).is_ok_and(|p| {
+            let same = p.to_string().is_ok_and(|p| p == id);
+            CoTaskMemFree(Some(p.0 as _));
+            same
+        });
+        let at = (!id.is_empty()).then(|| (0..mics.GetCount().unwrap_or(0)).find(|i| named(*i))).flatten();
+        let dmo: IMediaObject = CoCreateInstance(&CWMAudioAEC, None, CLSCTX_ALL)?;
+        let store: IPropertyStore = dmo.cast()?;
+        store.SetValue(&MODE, &PROPVARIANT::from(SINGLE_CHANNEL_AEC.0))?;
+        if let Some(at) = at {
+            store.SetValue(&DEVICES, &PROPVARIANT::from((0xffff_0000 | at) as i32))?;
+        }
+        let mut wave = WAVEFORMATEX { wFormatTag: 1, nChannels: 1, nSamplesPerSec: RATE as u32, nAvgBytesPerSec: RATE as u32 * 2, nBlockAlign: 2, wBitsPerSample: 16, cbSize: 0 };
+        let kind = DMO_MEDIA_TYPE { majortype: MEDIATYPE_Audio, subtype: MEDIASUBTYPE_PCM, bFixedSizeSamples: true.into(), lSampleSize: 2, formattype: FORMAT_WaveFormatEx, cbFormat: size_of::<WAVEFORMATEX>() as u32, pbFormat: &raw mut wave as _, ..Default::default() };
+        dmo.SetOutputType(0, Some(&kind), 0)?;
+        dmo.AllocateStreamingResources()?;
+        let heap: windows::core::ComObject<Heap> = Heap { bytes: vec![0; RATE * 2].into(), len: 0.into() }.into();
+        let (began, mut any) = (std::time::Instant::now(), false);
+        loop {
+            std::thread::sleep(Duration::from_millis(20));
+            let mut got: Vec<f32> = Vec::new();
+            loop {
+                heap.len.set(0);
+                let mut out = [DMO_OUTPUT_DATA_BUFFER { pBuffer: std::mem::ManuallyDrop::new(Some(heap.to_interface())), ..Default::default() }];
+                let mut status = 0;
+                let did = dmo.ProcessOutput(0, &mut out, &mut status);
+                drop(std::mem::ManuallyDrop::take(&mut out[0].pBuffer));
+                did?;
+                let bytes = &(&*heap.bytes.get())[..heap.len.get() as usize];
+                got.extend(bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0));
+                if out[0].dwStatus & DMO_OUTPUT_DATA_BUFFERF_INCOMPLETE.0 as u32 == 0 {
+                    break;
+                }
+            }
+            any |= !got.is_empty();
+            if !any && began.elapsed() > Duration::from_secs(2) {
+                return Err(windows::Win32::Foundation::E_FAIL.into());
+            }
+            if sound.send(Ok(got)).is_err() {
+                _ = dmo.FreeStreamingResources();
+                return Ok(());
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -395,21 +524,29 @@ fn transcribe(state: &mut whisper_rs::WhisperState, audio: &[f32], hint: &str, l
 pub struct Speech {
     stop: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
+    at: Arc<AtomicUsize>,
+    text: Arc<str>,
 }
 
 impl Speech {
     pub fn say(text: String, setup: Setup) -> Self {
-        let (stop, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let (quit, over) = (stop.clone(), done.clone());
+        let (stop, done, at, text) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)), Arc::<str>::from(text));
+        let (quit, over, place, words) = (stop.clone(), done.clone(), at.clone(), text.clone());
         std::thread::spawn(move || {
             #[cfg(windows)]
             if !cfg!(test) {
-                speak(&text, &setup, &quit);
+                speak(&words, &setup, &quit, &place);
             }
-            _ = (&text, &setup, &quit);
+            _ = (&words, &setup, &quit, &place);
             over.store(true, Ordering::Relaxed);
         });
-        Self { stop, done }
+        Self { stop, done, at, text }
+    }
+
+    pub fn near(&self) -> String {
+        let units: Vec<u16> = self.text.encode_utf16().collect();
+        let at = self.at.load(Ordering::Relaxed).min(units.len());
+        String::from_utf16_lossy(&units[at.saturating_sub(BEHIND)..(at + AHEAD).min(units.len())])
     }
 
     pub fn done(&self) -> bool {
@@ -424,7 +561,7 @@ impl Drop for Speech {
 }
 
 #[cfg(windows)]
-fn speak(text: &str, setup: &Setup, stop: &AtomicBool) -> bool {
+fn speak(text: &str, setup: &Setup, stop: &AtomicBool, at: &AtomicUsize) -> bool {
     let mut picked = setup.voice.is_empty();
     unsafe {
         _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -438,6 +575,7 @@ fn speak(text: &str, setup: &Setup, stop: &AtomicBool) -> bool {
             if voice.Speak(PCWSTR(wide.as_ptr()), (SPF_ASYNC.0 | SPF_IS_NOT_XML.0) as u32, None).is_ok() {
                 let mut status = SPVOICESTATUS::default();
                 while !stop.load(Ordering::Relaxed) && voice.GetStatus(&mut status, std::ptr::null_mut()).is_ok() && status.dwRunningState != SPRS_DONE.0 as u32 {
+                    at.store(status.ulInputWordPos as usize, Ordering::Relaxed);
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 _ = voice.Speak(PCWSTR::null(), SPF_PURGEBEFORESPEAK.0 as u32, None);
@@ -446,6 +584,35 @@ fn speak(text: &str, setup: &Setup, stop: &AtomicBool) -> bool {
         CoUninitialize();
     }
     picked
+}
+
+fn words(text: &str) -> Vec<String> {
+    let text = text.to_lowercase().replace(['\'', '’'], "");
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
+}
+
+pub fn stops(heard: &str) -> bool {
+    let mut said = words(heard);
+    said.retain(|w| !matches!(w.as_str(), "please" | "nova" | "claude" | "no" | "hey" | "okay" | "ok"));
+    said.dedup();
+    STOPS.contains(&said.join(" ").as_str())
+}
+
+pub fn meant(heard: &str) -> bool {
+    words(heard).iter().any(|w| !FILLER.contains(&w.as_str()))
+}
+
+pub fn echo(heard: &str, near: &str) -> bool {
+    let (heard, near) = (words(heard), words(near));
+    match heard.len() {
+        0 => true,
+        1 => near.contains(&heard[0]),
+        n => heard.windows(2).filter(|h| near.windows(2).any(|w| w == *h)).count() * 5 >= (n - 1) * 2,
+    }
+}
+
+pub fn breaks_in(heard: &str, near: &str, whole: bool) -> bool {
+    meant(heard) && !echo(heard, near) && (whole || stops(heard) || words(heard).len() > 1)
 }
 
 pub fn prose(markdown: &str) -> String {
@@ -587,6 +754,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn your_words_break_into_a_reply_and_its_own_echo_does_not() {
+        let near = "All 42 tests pass. I also stopped the old server and moved the config file into the docs folder.";
+        for heard in ["tests pass I also stopped", "the old server", "moved the config file in to the docs", "Um, yeah.", "Thank you.", "", "Thanks for watching!"] {
+            assert!(!breaks_in(heard, near, true), "{heard}");
+        }
+        for heard in ["Stop.", "wait, which folder", "No, put it back", "run the linter too"] {
+            assert!(breaks_in(heard, near, false) && breaks_in(heard, near, true), "{heard}");
+        }
+        assert!(!breaks_in("Yes.", near, false) && breaks_in("Yes.", near, true), "one word counts once the phrase has ended");
+        assert!(["Stop, please.", "Okay, stop stop.", "That's enough", "Nova, hold on!", "never mind"].iter().all(|s| stops(s)));
+        assert!(!["stop using tabs", "don't stop", "wait for the build", ""].iter().any(|s| stops(s)));
+    }
+
+    #[test]
+    fn only_what_was_read_lately_counts_as_an_echo() {
+        let speech = Speech::say(format!("stop {} here", "word ".repeat(200)), Setup::default());
+        assert!(speech.near().starts_with("stop"));
+        speech.at.store(900, Ordering::Relaxed);
+        assert!(!speech.near().contains("stop") && speech.near().len() == BEHIND + AHEAD);
+    }
+
+    #[test]
     fn heard_text_is_spaced_from_the_words_around_the_caret() {
         assert_eq!(spaced((None, None), " hello there "), "hello there");
         assert_eq!(spaced((Some('d'), None), "next"), " next");
@@ -699,7 +888,7 @@ mod tests {
         assert!(!found.voices.is_empty());
         for (name, id) in found.voices {
             let at = std::time::Instant::now();
-            assert!(speak("One two three.", &Setup { voice: id, volume: 0, ..Setup::default() }, &AtomicBool::new(false)), "{name}");
+            assert!(speak("One two three.", &Setup { voice: id, volume: 0, ..Setup::default() }, &AtomicBool::new(false), &AtomicUsize::new(0)), "{name}");
             assert!(at.elapsed() > Duration::from_millis(500), "{name} said nothing");
         }
     }
@@ -781,7 +970,7 @@ mod tests {
             let (tx, rx) = channel();
             let (at, name) = (std::time::Instant::now(), wav.file_name().unwrap().to_string_lossy().into_owned());
             let model = list("NOVA_WHISPER_MODELS", "bin").remove(0);
-            std::thread::spawn(move || listen(&model, play, &AtomicBool::new(false), &AtomicBool::new(false), &Mutex::new("src/agents/watch.rs, WatchEvent, cargo".into()), 800, &tx));
+            std::thread::spawn(move || listen(&model, play, &AtomicBool::new(false), &Mutex::new("src/agents/watch.rs, WatchEvent, cargo".into()), 800, None, &tx));
             while let Ok(h) = rx.recv() {
                 match h {
                     Heard::Partial(t) => eprintln!("{name} | {} ms | {t}", at.elapsed().as_millis()),
@@ -801,11 +990,11 @@ mod tests {
     fn speech_is_heard_and_stops_at_once() {
         let stop = AtomicBool::new(false);
         let at = std::time::Instant::now();
-        speak("Nova reads the reply aloud.", &Setup::default(), &stop);
+        speak("Nova reads the reply aloud.", &Setup::default(), &stop, &AtomicUsize::new(0));
         assert!(at.elapsed() > Duration::from_millis(800), "it waits for the voice to finish");
         let stop = Arc::new(AtomicBool::new(false));
         let quit = stop.clone();
-        let talking = std::thread::spawn(move || speak("This long sentence is cut off after half a second, so you hear only its first words and nothing more.", &Setup::default(), &quit));
+        let talking = std::thread::spawn(move || speak("This long sentence is cut off after half a second, so you hear only its first words and nothing more.", &Setup::default(), &quit, &AtomicUsize::new(0)));
         std::thread::sleep(Duration::from_millis(500));
         let at = std::time::Instant::now();
         stop.store(true, Ordering::Relaxed);
@@ -818,7 +1007,7 @@ mod tests {
     #[ignore = "opens the microphone"]
     fn microphone_opens_and_stops() {
         let (sound, heard) = channel();
-        let mic = std::thread::spawn(move || mic(&sound, "", &channel().0));
+        let mic = std::thread::spawn(move || mic(&sound, "", &channel().0, false));
         let got: usize = (0..20).map(|_| heard.recv().unwrap().unwrap().len()).sum();
         drop(heard);
         mic.join().unwrap();

@@ -17,6 +17,22 @@ pub(super) fn main_arg(input: &Value) -> String {
     arg.and_then(|a| a.lines().next()).unwrap_or_default().chars().take(80).collect()
 }
 
+pub(super) const WHOLE: usize = 8_000;
+const IN_DIFF: [&str; 5] = ["old_string", "new_string", "content", "edits", "new_source"];
+
+pub(super) fn whole_call(input: &Value) -> String {
+    let main = ["file_path", "notebook_path", "command", "pattern", "description", "query", "url", "skill", "prompt"].into_iter().find(|k| input[*k].is_string());
+    let said = |v: &Value| v.as_str().map_or_else(|| v.to_string(), String::from);
+    let rest = input.as_object().into_iter().flatten().filter(|(k, v)| Some(k.as_str()) != main && !IN_DIFF.contains(&k.as_str()) && !v.is_null() && *v != "");
+    let lines: Vec<String> = main.map(|k| said(&input[k]).trim_end().to_string()).into_iter().chain(rest.map(|(k, v)| format!("{k}: {}", said(v)))).collect();
+    let all = lines.join("\n");
+    let short = match all.char_indices().nth(WHOLE) {
+        Some((at, _)) => format!("{}…", &all[..at]),
+        None => all,
+    };
+    if short == main_arg(input) { String::new() } else { short }
+}
+
 fn patch(result: &Value) -> Vec<Hunk> {
     if let (Some(old), Some(new)) = (result["oldText"].as_str(), result["newText"].as_str()) {
         return diff::hunks(old, new);
@@ -548,7 +564,7 @@ pub fn parse(line: &Value, id: &str) -> Vec<(String, AgentEvent)> {
                 }
                 let (name, input) = (b["name"].as_str().unwrap_or_default(), &b["input"]);
                 let detail = if name == "NotebookEdit" { super::notebook::edit(input) } else { String::new() };
-                emit(own, AgentEvent::Step(Step { tool: name.into(), arg: main_arg(input), path: text(if input["file_path"].is_null() { &input["notebook_path"] } else { &input["file_path"] }), detail, id: text(&b["id"]), ..Default::default() }));
+                emit(own, AgentEvent::Step(Step { tool: name.into(), arg: main_arg(input), whole: whole_call(input), path: text(if input["file_path"].is_null() { &input["notebook_path"] } else { &input["file_path"] }), detail, id: text(&b["id"]), ..Default::default() }));
                 if let Some(tool) = name.strip_prefix(super::chrome::TOOLS) {
                     emit(own, AgentEvent::Browsing { doing: super::chrome::doing(tool, input), at: 0 });
                 }
@@ -1098,6 +1114,12 @@ mod tests {
 
     #[test]
     fn steps_show_the_main_argument() {
+        let long = format!("cd /work/api; {}\ncargo test", "echo step; ".repeat(20));
+        assert_eq!(whole_call(&json!({"command": long, "timeout": 5000})), format!("{long}\ntimeout: 5000"), "every line of a long command, and its other inputs");
+        assert_eq!(whole_call(&json!({"command": "cargo test"})), "", "a call that is all shown already is not kept twice");
+        assert_eq!(whole_call(&json!({"file_path": "/work/a.rs", "old_string": "a", "new_string": "b"})), "/work/a.rs", "the change itself is in the diff");
+        assert_eq!(whole_call(&json!({"x": 1, "deep": {"y": [2]}})), "x: 1\ndeep: {\"y\":[2]}");
+        assert_eq!(whole_call(&json!({"command": "é".repeat(9_000)})).chars().count(), WHOLE + 1);
         assert_eq!(main_arg(&json!({"file_path": "C:\\work\\src\\main.rs"})), "main.rs");
         assert_eq!(main_arg(&json!({"command": "cargo test\necho done"})), "cargo test");
         assert_eq!(main_arg(&json!({"other": 1})), "");

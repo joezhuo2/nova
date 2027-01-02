@@ -24,6 +24,7 @@ const HELLO: Duration = Duration::from_secs(5);
 const STUCK: Duration = Duration::from_secs(5);
 const STALE: &str = "stale";
 const UNKNOWN: &str = "unknown_chat";
+pub const NO_SIGNAL: &str = "unknown_signal";
 const BAD: &str = "bad_request";
 pub const FAILED: &str = "failed";
 
@@ -58,6 +59,7 @@ enum What {
     Permission { request: String, allow: bool },
     Answer { request: String, answers: Vec<Reply> },
     Open,
+    Run { signal: String, text: String },
 }
 
 pub struct Act {
@@ -69,6 +71,10 @@ pub struct Act {
 impl Act {
     pub fn opens(&self) -> bool {
         self.what == What::Open
+    }
+
+    pub fn signal(&self) -> Option<(&str, &str)> {
+        if let What::Run { signal, text } = &self.what { Some((signal, text)) } else { None }
     }
 
     pub fn answer(&self, said: Said) {
@@ -268,6 +274,7 @@ fn act(msg: &Value) -> Option<(String, What)> {
         "permission" => What::Permission { request: text("request")?, allow: msg["allow"].as_bool()? },
         "answer" => What::Answer { request: text("request")?, answers: msg["answers"].as_array()?.iter().map(reply).collect::<Option<_>>()? },
         "open" => What::Open,
+        "run" => return Some((String::new(), What::Run { signal: text("signal")?, text: text("text").unwrap_or_default() })),
         _ => return None,
     };
     Some((text("chat")?, what))
