@@ -14,7 +14,8 @@ impl Shell {
         let open = self.panels.iter().flat_map(Panel::all).filter_map(|p| p.draft_key().and_then(|id| draft::kept(&id, p.draft(ui))));
         let mut kept: Vec<(String, Draft)> = closed.chain(open).collect();
         for (id, q) in self.queued.iter().filter(|q| !q.1.trim().is_empty()) {
-            let runs: Vec<&str> = self.config.schedules.iter().filter(|s| s.queued && s.bound() == Some(id.as_str())).map(|s| s.prompt.as_str()).collect();
+            let runs: Vec<String> = self.config.schedules.iter().filter(|s| s.queued && s.bound() == Some(id.as_str())).map(|s| s.text()).collect();
+            let runs: Vec<&str> = runs.iter().map(String::as_str).collect();
             let text = crate::agents::relay::typed_only(q, &runs);
             if text.is_empty() {
                 continue;

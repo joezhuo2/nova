@@ -351,8 +351,9 @@ impl State {
         typed.iter_mut().for_each(|t| *t = t.strip_prefix(pins.as_str()).unwrap_or(t).to_string());
         typed = typed.into_iter().map(|t| agents::relay::typed(&t).unwrap_or(t)).collect();
         typed.extend(self.rewound.iter_mut().find_map(|r| r.1.take_if(|r| r.0 == id)).map(|r| r.1));
-        let waiting: Vec<usize> = self.shell.config.schedules.iter().enumerate().filter(|(_, r)| r.queued && r.bound() == Some(id) && self.shell.queue_holds(id, &r.prompt)).map(|(i, _)| i).collect();
-        let prompts: Vec<&str> = waiting.iter().map(|i| self.shell.config.schedules[*i].prompt.as_str()).collect();
+        let waiting: Vec<usize> = self.shell.config.schedules.iter().enumerate().filter(|(_, r)| r.queued && r.bound() == Some(id) && self.shell.queue_holds(id, &r.text())).map(|(i, _)| i).collect();
+        let prompts: Vec<String> = waiting.iter().map(|i| self.shell.config.schedules[*i].text()).collect();
+        let prompts: Vec<&str> = prompts.iter().map(String::as_str).collect();
         let queued = self.shell.queued.remove(id).map(|q| agents::relay::typed_only(&q, &prompts));
         typed.extend(queued.filter(|q| !q.is_empty()));
         let (old, from) = if s.lead.is_some() { (s.from, None) } else { (None, s.from) };

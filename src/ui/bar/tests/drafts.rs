@@ -603,7 +603,7 @@ fn a_draft_follows_its_chat_back_and_joins_what_is_there() {
 fn a_waiting_message_is_kept_as_a_draft_but_a_schedule_that_waits_is_not() {
     let mut ui = Ui::new();
     let mut shell = Shell::new(&mut ui, Config::default());
-    shell.config.schedules = vec![crate::schedule::Schedule { when: crate::schedule::When::Every(1800), prompt: "run the tests".into(), folder: None, model: String::new(), effort: String::new(), mode: String::new(), next: u64::MAX, chat: Some("a".into()), title: String::new(), failed: None, waiting: Some(1), queued: true, stall: None }];
+    shell.config.schedules = vec![crate::schedule::Schedule { when: crate::schedule::When::Every(1800), prompt: "run the tests".into(), folder: None, model: String::new(), effort: String::new(), mode: String::new(), next: u64::MAX, chat: Some("a".into()), title: String::new(), failed: None, waiting: Some(1), queued: true, stall: None, news: String::new() }];
     shell.queued.insert("a".into(), "run the tests".into());
     shell.queued.insert("b".into(), "typed by hand".into());
     let kept: Vec<(String, String)> = shell.drafts_now(&ui).into_iter().map(|(id, d)| (id, d.text)).collect();

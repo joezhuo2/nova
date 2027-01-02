@@ -430,7 +430,7 @@ fn the_more_menu_opens_background_tasks_and_the_clock_lists_schedules_soonest_fi
     click(&mut ui, &mut shell, "group-tab:schedules");
     settle(&mut ui, &mut shell);
     assert!(shell.top().schedules && ui.access.iter().any(|a| a.key == "schedules-none"));
-    let at = |prompt: &str, next| crate::schedule::Schedule { when: crate::schedule::When::Every(1800), prompt: prompt.into(), folder: None, model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next, chat: None, title: String::new(), failed: None, waiting: None, queued: false, stall: None };
+    let at = |prompt: &str, next| crate::schedule::Schedule { when: crate::schedule::When::Every(1800), prompt: prompt.into(), folder: None, model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next, chat: None, title: String::new(), failed: None, waiting: None, queued: false, stall: None, news: String::new() };
     shell.config.schedules = vec![at("later", u64::MAX), at("sooner", 0)];
     settle(&mut ui, &mut shell);
     let rows: Vec<&str> = ui.access.iter().filter(|a| a.key.starts_with("schedule:")).map(|a| a.key.as_str()).collect();
@@ -454,7 +454,7 @@ fn a_schedule_picks_its_chat_from_a_menu_and_opens_it() {
     store.apply("a", AgentEvent::Init { source: Source::Spawned, folder: "/work".into(), model: "claude-haiku-5-5".into(), mode: "auto".into() });
     store.apply("a", AgentEvent::Title("Fix the build".into()));
     store.apply("a", AgentEvent::Status(Status::Waiting));
-    shell.config.schedules = vec![crate::schedule::Schedule { when: crate::schedule::When::Every(1800), prompt: "go".into(), folder: None, model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: u64::MAX, chat: None, title: String::new(), failed: None, waiting: None, queued: false, stall: None }];
+    shell.config.schedules = vec![crate::schedule::Schedule { when: crate::schedule::When::Every(1800), prompt: "go".into(), folder: None, model: "claude-haiku-5-5".into(), effort: "low".into(), mode: "auto".into(), next: u64::MAX, chat: None, title: String::new(), failed: None, waiting: None, queued: false, stall: None, news: String::new() }];
     shell.open_aimed(&mut ui, "a".into());
     let settle = |ui: &mut Ui, shell: &mut Shell| (0..30).for_each(|_| drop(frame_with(ui, shell, Vec::new(), &store, true)));
     settle(&mut ui, &mut shell);

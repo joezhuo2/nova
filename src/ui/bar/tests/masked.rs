@@ -13,7 +13,7 @@ fn private_shell(ui: &mut Ui, layout: &str, mode: &str, names: [&str; 22], talk:
     let [project, shop, tools, ledger, walrus, marmoset, lab, probe, server, host, wsl, distro, _, news, extra, lane, owner, repo, pull, _, code, late] = names;
     let at = |root: &str, name: &str| PathBuf::from(format!("{root}/{name}"));
     let project = crate::config::Project { name: project.into(), folder: at("/work", shop), folders: vec![at("/work", tools)], design_file: format!("{code}/DESIGN.md"), threads: vec![crate::config::Thread { id: "b".into(), title: walrus.into(), resolved: false }], ..Default::default() };
-    let plan = |folder: &str, chat: Option<&str>, title: &str, failed: Option<String>| crate::schedule::Schedule { when: crate::schedule::When::Daily(540), prompt: "Say hello".into(), folder: Some(at("/work", folder)), model: String::new(), effort: String::new(), mode: String::new(), next: 9, chat: chat.map(Into::into), title: title.into(), failed, waiting: None, queued: false, stall: None };
+    let plan = |folder: &str, chat: Option<&str>, title: &str, failed: Option<String>| crate::schedule::Schedule { when: crate::schedule::When::Daily(540), prompt: "Say hello".into(), folder: Some(at("/work", folder)), model: String::new(), effort: String::new(), mode: String::new(), next: 9, chat: chat.map(Into::into), title: title.into(), failed, waiting: None, queued: false, stall: None, news: String::new() };
     let there = |name: &str, remote| crate::remote::Host { name: name.into(), remote, folder: "~".into(), password: false };
     let config = Config {
         layout: layout.into(),

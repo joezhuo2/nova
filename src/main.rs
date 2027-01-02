@@ -16,6 +16,7 @@ mod crash;
 mod design;
 mod devices;
 mod dispatch;
+mod events;
 mod system;
 mod team;
 mod platform;
@@ -369,6 +370,7 @@ struct State {
     /// When the CLI was last asked for the plan and its models, which change when the plan does.
     cli_at: Option<Instant>,
     show_key: String,
+    events: events::Events,
     #[cfg(windows)]
     pilot_key: String,
     #[cfg(windows)]
@@ -602,6 +604,7 @@ impl ApplicationHandler<UserEvent> for App {
             probes: HashMap::new(),
             cli_at: None,
             show_key: String::new(),
+            events: Default::default(),
             #[cfg(windows)]
             pilot_key: String::new(),
             #[cfg(windows)]
