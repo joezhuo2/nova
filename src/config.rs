@@ -11,7 +11,7 @@ const RECENT_MAX: usize = 8;
 const QUIET: &str = "22:00-07:00";
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const HOTKEYS: [(&str, &str, &str); 62 + cfg!(windows) as usize] = [
+pub const HOTKEYS: [(&str, &str, &str); 62 + 2 * cfg!(windows) as usize] = [
     ("allow", "Allow", "Ctrl+Y"),
     ("deny", "Deny", "Ctrl+N"),
     ("stop", "Stop agent", "Ctrl+."),
@@ -67,6 +67,8 @@ pub const HOTKEYS: [(&str, &str, &str); 62 + cfg!(windows) as usize] = [
     ("close_all", "Close every open card", "Ctrl+Shift+W"),
     ("show", "Show or hide Nova from anywhere", "Ctrl+Alt+N"),
     ("quick", "Start a chat from anywhere", "Ctrl+Alt+Space"),
+    #[cfg(windows)]
+    ("pilot", "Hold and say what to do on your computer, from anywhere (needs Computer use)", "Ctrl+Alt+V"),
     ("auto_fix", "Auto-fix CI on or off", "Alt+Shift+F"),
     ("auto_merge", "Auto-merge when green on or off", "Alt+Shift+M"),
     ("auto_comments", "Auto-send review comments on or off", "Alt+Shift+C"),

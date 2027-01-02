@@ -10,6 +10,7 @@ pub const ACTIONS: [&str; 7] = ["screenshot", "click", "move", "drag", "scroll",
 pub const WATCH: Duration = Duration::from_secs(120);
 #[cfg_attr(not(windows), allow(dead_code))]
 const LONG: u32 = 1568;
+static BUSY: Mutex<()> = Mutex::new(());
 const SETTLE: Duration = Duration::from_millis(300);
 const TWICE: u64 = 600;
 const HALT: u64 = 3000;
@@ -69,8 +70,31 @@ pub fn tools() -> Value {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn fit(w: u32, h: u32) -> (u32, u32) {
+    within(w, h, LONG)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn within(w: u32, h: u32, limit: u32) -> (u32, u32) {
     let long = w.max(h).max(1);
-    if long <= LONG { (w, h) } else { ((w * LONG / long).max(1), (h * LONG / long).max(1)) }
+    if long <= limit { (w, h) } else { ((w * limit / long).max(1), (h * limit / long).max(1)) }
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Role {
+    Press,
+    Field,
+    Text,
+    Page,
+    Other,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Control {
+    pub name: String,
+    pub role: Role,
+    pub secret: bool,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -115,10 +139,33 @@ pub fn stopped() {
     HALTED.store(now() + HALT, Ordering::Relaxed);
 }
 
-pub fn run(tool: &str, args: &Value) -> Result<String, String> {
-    static BUSY: Mutex<()> = Mutex::new(());
+pub fn halted() -> bool {
+    now() < HALTED.load(Ordering::Relaxed)
+}
+
+#[cfg(windows)]
+pub fn act(tool: &str, args: &Value) -> Result<(), String> {
     let _one = lock(&BUSY);
-    let halted = || if now() < HALTED.load(Ordering::Relaxed) { Err(STOPPED.to_string()) } else { Ok(()) };
+    if halted() {
+        return Err("Stopped".into());
+    }
+    arm();
+    os::act(tool, args)
+}
+
+#[cfg(windows)]
+pub fn frame(limit: u32) -> Result<(Vec<u8>, u32, u32), String> {
+    let _one = lock(&BUSY);
+    arm();
+    os::jpeg(limit)
+}
+
+#[cfg(windows)]
+pub use os::{control, size};
+
+pub fn run(tool: &str, args: &Value) -> Result<String, String> {
+    let _one = lock(&BUSY);
+    let halted = || if halted() { Err(STOPPED.to_string()) } else { Ok(()) };
     halted()?;
     arm();
     os::act(tool, args)?;
@@ -133,7 +180,7 @@ pub fn app(tool: &str, args: &Value) -> Option<String> {
     os::app(tool, args)
 }
 
-fn arm() {
+pub fn arm() {
     ARMED.store(now() + WATCH.as_millis() as u64, Ordering::Relaxed);
     if !WATCHING.swap(true, Ordering::SeqCst) {
         std::thread::spawn(watch);
@@ -186,7 +233,7 @@ mod os {
 
 #[cfg(windows)]
 pub mod os {
-    use super::{QUIET, TWICE, fit, keys, now};
+    use super::{Control, QUIET, Role, TWICE, fit, keys, now, within};
     use image::ImageEncoder;
     use serde_json::Value;
     use std::ptr::null_mut;
@@ -339,10 +386,60 @@ pub mod os {
         }
     }
 
-    pub fn shot() -> Result<String, String> {
-        static N: AtomicU32 = AtomicU32::new(0);
+    pub fn size() -> (u32, u32) {
+        fit(screen().0 as u32, screen().1 as u32)
+    }
+
+    pub fn jpeg(limit: u32) -> Result<(Vec<u8>, u32, u32), String> {
+        let (w, h) = within(screen().0 as u32, screen().1 as u32, limit);
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80).write_image(&pixels(w, h)?, w, h, image::ExtendedColorType::Rgb8).map_err(|e| format!("Could not read the screen: {e}"))?;
+        Ok((out, w, h))
+    }
+
+    pub fn control(tool: &str, args: &Value) -> Option<Control> {
+        use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+        use windows::Win32::UI::Accessibility::*;
+        use windows::core::Interface;
+        let role = |e: &IUIAutomationElement| match unsafe { e.CurrentControlType() }.unwrap_or_default() {
+            UIA_ButtonControlTypeId | UIA_SplitButtonControlTypeId | UIA_MenuItemControlTypeId | UIA_CheckBoxControlTypeId => Role::Press,
+            UIA_EditControlTypeId | UIA_ComboBoxControlTypeId => Role::Field,
+            UIA_HyperlinkControlTypeId | UIA_ListItemControlTypeId | UIA_TextControlTypeId | UIA_TabItemControlTypeId | UIA_TreeItemControlTypeId | UIA_DataItemControlTypeId => Role::Text,
+            UIA_DocumentControlTypeId => Role::Page,
+            _ => Role::Other,
+        };
+        let name = |e: &IUIAutomationElement| unsafe { e.CurrentName() }.map(|n| n.to_string()).unwrap_or_default();
+        unsafe {
+            _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let eye: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_ALL).ok()?;
+            _ = (eye.SetConnectionTimeout(1500), eye.SetTransactionTimeout(1500));
+            let eye: IUIAutomation = eye.cast().ok()?;
+            let at = match tool {
+                "computer_type" | "computer_key" => eye.GetFocusedElement().ok()?,
+                _ => {
+                    let p = if tool == "computer_drag" { point(args, "to_x", "to_y") } else { point(args, "x", "y") }.ok()?;
+                    eye.ElementFromPoint(windows::Win32::Foundation::POINT { x: p.x, y: p.y }).ok()?
+                }
+            };
+            let mut found = Control { name: name(&at), role: role(&at), secret: at.CurrentIsPassword().is_ok_and(|p| p.as_bool()) };
+            let (walker, mut up) = (eye.ControlViewWalker().ok()?, at);
+            for _ in 0..4 {
+                if matches!(found.role, Role::Press | Role::Field | Role::Page) {
+                    break;
+                }
+                let Ok(over) = walker.GetParentElement(&up) else { break };
+                let (named, kind) = (name(&over), role(&over));
+                if kind == Role::Press || (kind == Role::Text && found.role == Role::Other) {
+                    found = Control { name: if named.is_empty() { found.name } else { named }, role: kind, ..found };
+                }
+                up = over;
+            }
+            Some(found)
+        }
+    }
+
+    fn pixels(w: u32, h: u32) -> Result<Vec<u8>, String> {
         let (sw, sh) = screen();
-        let (w, h) = fit(sw as u32, sh as u32);
         let mut px = vec![0u8; (w * h * 4) as usize];
         let rows = unsafe {
             let screen = GetDC(null_mut());
@@ -363,7 +460,14 @@ pub mod os {
         if rows == 0 {
             return Err("Windows did not let Nova read the screen".into());
         }
-        let rgb: Vec<u8> = px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
+        Ok(px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect())
+    }
+
+    pub fn shot() -> Result<String, String> {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let (sw, sh) = screen();
+        let (w, h) = fit(sw as u32, sh as u32);
+        let rgb = pixels(w, h)?;
         let path = std::env::temp_dir().join(format!("nova-screen-{}-{}.png", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         let file = std::fs::File::create(&path).map_err(|e| format!("Could not save the screenshot: {e}"))?;
         image::codecs::png::PngEncoder::new_with_quality(std::io::BufWriter::new(file), image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Adaptive)
@@ -390,6 +494,7 @@ mod tests {
         assert_eq!(fit(1920, 1080), (1568, 882));
         assert_eq!(fit(1280, 720), (1280, 720), "a small screen is sent as it is");
         assert_eq!(fit(1440, 2560), (882, 1568), "a tall screen is fitted by its height");
+        assert_eq!(within(2560, 1440, 1280), (1280, 720), "a smaller frame keeps the shape too");
     }
 
     #[test]

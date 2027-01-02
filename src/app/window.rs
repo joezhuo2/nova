@@ -165,8 +165,28 @@ impl State {
                 self.steered.retain(|_, at| at.elapsed() < computer::WATCH);
                 let ids: Vec<String> = self.steered.keys().filter(|id| self.store.get(id).is_some_and(|a| a.status == Status::Working)).cloned().collect();
                 ids.iter().for_each(|id| self.stop(id));
-                if !ids.is_empty() {
+                #[cfg(windows)]
+                let flew = self.flight.take().map(|_| pill::say("Stopped", pill::Mood::Failed)).is_some();
+                #[cfg(not(windows))]
+                let flew = false;
+                if !ids.is_empty() || flew {
                     (self.shell.notice_ok, self.shell.notice) = (true, Some("Esc twice: computer use stopped".into()));
+                    self.window.request_redraw();
+                }
+            }
+            #[cfg(windows)]
+            TrayEvent::Pilot => {
+                if self.shell.config.computer && !self.demo && !self.flight.as_ref().is_some_and(pilot::Flight::answer) {
+                    self.flight = None;
+                    let c = &self.shell.config;
+                    self.flight = Some(pilot::Flight::start(c.key("pilot").into(), c.agent_env(), self.shell.rules.clone(), c.voice.clone()));
+                }
+            }
+            #[cfg(windows)]
+            TrayEvent::Piloted => {
+                if let Some(end) = self.flight.as_ref().and_then(pilot::Flight::over) {
+                    self.flight = None;
+                    (self.shell.notice_ok, self.shell.notice) = (end.is_ok(), Some(end.unwrap_or_else(|e| e)));
                     self.window.request_redraw();
                 }
             }

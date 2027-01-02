@@ -1,9 +1,9 @@
-use super::{HANDED, NOTIFY, QUICK_HOTKEY, QUIET, SHOW_HOTKEY, SINK, TrayEvent, send};
+use super::{HANDED, NOTIFY, PILOT_HOTKEY, QUICK_HOTKEY, QUIET, SHOW_HOTKEY, SINK, TrayEvent, send};
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VkKeyScanW};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VkKeyScanW};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::{
@@ -476,6 +476,17 @@ pub fn foreground() -> usize {
     unsafe { GetForegroundWindow() as usize }
 }
 
+pub fn held(chord: &str) -> bool {
+    let down = |vk: i32| unsafe { GetAsyncKeyState(vk) } < 0;
+    chord.split('+').any(|k| match k {
+        "Ctrl" => down(0x11),
+        "Alt" => down(0x12),
+        "Shift" => down(0x10),
+        "Space" => down(0x20),
+        k => k.encode_utf16().next().map(|c| unsafe { VkKeyScanW(c) }).is_some_and(|vk| vk != -1 && down((vk & 0xff) as i32)),
+    })
+}
+
 pub fn focus(window: usize) {
     if window != 0 {
         unsafe { SetForegroundWindow(window as HWND) };
@@ -602,6 +613,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             return 1;
         }
         WM_HOTKEY if w == QUICK_HOTKEY as usize => send(TrayEvent::Quick),
+        WM_HOTKEY if w == PILOT_HOTKEY as usize => send(TrayEvent::Pilot),
         WM_HOTKEY => send(TrayEvent::Toggle),
         m if m == taskbar_created() => add(hwnd),
         _ => return unsafe { DefWindowProcW(hwnd, msg, w, l) },

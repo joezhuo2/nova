@@ -197,6 +197,7 @@ impl Dictation {
         Self::open(hint, setup, Ear::Talk)
     }
 
+    #[cfg(windows)]
     pub fn hold(hint: String, setup: Setup, held: impl Fn() -> bool + Send + 'static) -> Self {
         Self::open(hint, setup, Ear::Hold(Box::new(held)))
     }
@@ -230,6 +231,7 @@ impl Dictation {
         }
     }
 
+    #[cfg(windows)]
     pub fn wait(&self) -> Option<Heard> {
         self.heard.recv().ok()
     }

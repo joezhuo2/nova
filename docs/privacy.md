@@ -114,8 +114,13 @@
 - Dictation and voice chat turn speech into text with a Whisper model that
   runs on this PC; no audio leaves it. The model is downloaded once from
   huggingface.co. The microphone is open only while the mic button shows the
-  listening orb. Voice chat reads replies with the Windows voice, also on
-  this PC.
+  listening orb, or while you hold the keys that control your computer by voice.
+  Voice chat reads replies with the Windows voice, also on this PC.
+- Control by voice sends what you said, a picture of your main screen before each
+  step, and the phrases and last 8 requests it keeps to Claude Haiku on your
+  plan. Those phrases and requests are in `%APPDATA%\nova\voice.json`; say "forget
+  everything", or delete the file, to clear them. Short commands it knows send
+  nothing.
 - Dispatch from phone runs `claude remote-control`, so sessions started from
   your phone run on this PC in the bar's folder with the bar's permission
   mode. With **Dispatch into: All projects** they can also run in the folders

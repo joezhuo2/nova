@@ -659,8 +659,10 @@ Proposed notes are decided in Orbit or Console's Notes tab.
   still being heard are kept.
 - `Alt+Shift+V` starts voice chat with the open chat: Nova sends what you say
   when you pause, reads the reply aloud without its code blocks, then listens
-  again. What the microphone hears while the agent works or Nova speaks is
-  thrown away. Settings > **Voice** sets the microphone, the pause and
+  again. Speak while it reads to cut it off: what you say is your next message.
+  Speak while the agent works to add something; it gets that after its current
+  step. Say "stop" to stop it. Nova takes its own voice out of what the microphone
+  hears, so it does not answer itself. Settings > **Voice** sets the microphone, the pause and
   the voice that reads.
   `Esc`, `Alt+Shift+V` or `Alt+V` ends it.
 - `/cloud PROMPT`, the **Cloud session** tab of the **Code** card or `Alt+K` sends a
@@ -936,6 +938,22 @@ Proposed notes are decided in Orbit or Console's Notes tab.
   it. Pages far off screen are closed and load again when you scroll back, so
   what you typed in one can be lost. A chat reopened after a restart shows the
   tool's text, as macOS and Linux do.
+- **Control your computer by voice** (Windows, while **Computer use** is on).
+  Hold `Ctrl+Alt+V` in any app, say what you want ("open the calculator", "reply
+  to Ana that I am late") and let go. Claude Haiku looks at your main screen and
+  does it with the mouse and the keyboard. A small bar at the bottom of the
+  screen shows what it heard and does. Common commands, such as "scroll
+  down", "copy" or "open Notepad", run at once without a model.
+  - Before it sends, posts, deletes, buys, installs or runs something, it asks:
+    hold the keys again and say yes. Anything else stops it. It never types in a
+    password field, and your Computer permission rules that deny hold here too.
+    It knows a button by its name, so a button that hides what it does is not
+    caught: watch it when it matters.
+  - Press `Esc` twice or move the mouse to stop it.
+  - Teach it your words: "when I say ship it, I mean press control enter". "Forget
+    ship it" takes that back, "forget everything" all of it. A short request that
+    led to the same key twice in an app runs at once the next time.
+  - It sees the main screen only, and uses your Claude plan.
 - **Computer use** (Settings > Behaviour, off by default, Windows only) gives
   new chats on any provider tools to see your main screen and to click, move,
   drag, scroll, type and press keys in your apps. A chat has the tools from

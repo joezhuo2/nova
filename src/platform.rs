@@ -27,6 +27,10 @@ pub enum TrayEvent {
     AlertSound,
     Handed,
     Escaped,
+    #[cfg(windows)]
+    Pilot,
+    #[cfg(windows)]
+    Piloted,
     Update,
     AutoUpdate,
     #[cfg_attr(unix, allow(dead_code))]
@@ -83,6 +87,8 @@ fn browser_window<'a>(windows: impl Iterator<Item = (&'a str, &'a str)> + Clone,
 
 pub const SHOW_HOTKEY: i32 = 1;
 pub const QUICK_HOTKEY: i32 = 2;
+#[cfg(windows)]
+pub const PILOT_HOTKEY: i32 = 3;
 
 pub static REDUCED: AtomicBool = AtomicBool::new(false);
 pub static AUTO_UPDATE: AtomicBool = AtomicBool::new(true);

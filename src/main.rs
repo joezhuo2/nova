@@ -30,6 +30,10 @@ mod ping;
 mod backup;
 mod budget;
 mod clip;
+#[cfg(windows)]
+mod pilot;
+#[cfg(windows)]
+mod pill;
 mod pr;
 mod pulls;
 mod quick;
@@ -41,6 +45,8 @@ mod stall;
 mod sites;
 mod meaning;
 mod memory;
+#[cfg(windows)]
+mod habits;
 mod instructions;
 mod lessons;
 mod issue;
@@ -363,6 +369,10 @@ struct State {
     /// When the CLI was last asked for the plan and its models, which change when the plan does.
     cli_at: Option<Instant>,
     show_key: String,
+    #[cfg(windows)]
+    pilot_key: String,
+    #[cfg(windows)]
+    flight: Option<pilot::Flight>,
     quick: quick::Quick,
     watch: bool,
     /// Whether this instance starts scheduled prompts: not a demo, and not a second window beside the real one.
@@ -592,6 +602,10 @@ impl ApplicationHandler<UserEvent> for App {
             probes: HashMap::new(),
             cli_at: None,
             show_key: String::new(),
+            #[cfg(windows)]
+            pilot_key: String::new(),
+            #[cfg(windows)]
+            flight: None,
             quick: Default::default(),
             watch: self.args.strands == 0 && !self.args.demo,
             schedules: !self.args.demo && (Args::plain() || !self.args.script.is_empty()),

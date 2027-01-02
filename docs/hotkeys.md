@@ -64,6 +64,7 @@ camera to its strand; a message opens at the words you searched for.
 | Claude in Chrome on or off (the open chat, else new agents) | `Alt+B` |
 | Dictate into the message box | `Alt+V` |
 | Voice chat with the open chat on or off | `Alt+Shift+V` |
+| Hold and say what to do on your computer, from any app (Windows, needs Computer use) | `Ctrl+Alt+V` |
 | Cloud session tab of the Code card, or with text in the new-agent prompt, put `/cloud` before it | `Alt+K` |
 | Teleport the open cloud session into a local chat | `Alt+T` |
 | Hand the open chat off to a fresh chat with its summary | `Alt+G` |
