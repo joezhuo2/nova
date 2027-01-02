@@ -10,7 +10,7 @@ pub(super) fn below(text: &str) -> &'static str {
 }
 
 pub(super) enum Talk {
-    Listening,
+    Listening(Option<(String, std::time::Instant)>),
     Thinking(bool),
     Speaking(crate::voice::Speech),
 }
@@ -18,7 +18,7 @@ pub(super) enum Talk {
 impl Talk {
     fn state(&self) -> &'static str {
         match self {
-            Talk::Listening => "listening",
+            Talk::Listening(_) => "listening",
             Talk::Thinking(_) => "thinking",
             Talk::Speaking(_) => "speaking",
         }
@@ -1362,9 +1362,9 @@ impl Shell {
         });
         let normal = blocked.is_none() && ui.vim_normal(p.input);
         let heard = match &self.talk {
-            Some(Talk::Listening) => "Voice chat: listening, pause to send. Esc ends it".into(),
-            Some(Talk::Thinking(_)) => "Voice chat: waiting for the reply. Esc ends it".into(),
-            Some(Talk::Speaking(_)) => "Voice chat: reading the reply aloud. Esc ends it".into(),
+            Some(Talk::Listening(_)) => "Voice chat: listening, pause to send. Esc ends it".into(),
+            Some(Talk::Thinking(_)) => "Voice chat: working. Speak to add something, or say stop. Esc ends it".into(),
+            Some(Talk::Speaking(_)) => "Voice chat: reading aloud. Speak to cut in. Esc ends it".into(),
             None => format!("Listening: speak, then {dictate_key} or Esc stops"),
         };
         let hint = if listening && blocked.is_none() { &heard } else if normal && !dropping { "Vim normal mode: i to type" } else { hint };
@@ -1379,7 +1379,7 @@ impl Shell {
             (Some(_), true) => ui.input.keys.clear(),
             (None, true) if typing => {
                 use crate::voice::{Heard, Live, spaced};
-                let (mut said, mut failed, vim, talking) = (String::new(), false, ui.vim_normal(p.input), self.talk.is_some());
+                let (mut said, mut partly, mut failed, vim, talking) = (String::new(), String::new(), false, ui.vim_normal(p.input), self.talk.is_some());
                 for (_, d) in self.dictation.iter_mut().chain(self.ending.iter_mut()).filter(|d| d.0 == p.input) {
                     let around = ui.inputs[p.input].around_caret();
                     for h in d.take() {
@@ -1388,7 +1388,10 @@ impl Shell {
                                 said = format!("{said} {t}");
                                 continue;
                             }
-                            Heard::Partial(_) if talking || vim => continue,
+                            Heard::Partial(t) if talking || vim => {
+                                partly = t;
+                                continue;
+                            }
                             Heard::Text(t) => (t, true),
                             Heard::Partial(t) => (t, false),
                             Heard::Note(n) => {
@@ -1434,20 +1437,35 @@ impl Shell {
                 }
                 self.ending.retain(|d| !d.1.ended || d.1.live.is_some());
                 if let (Some(talk), Some(a), Some((_, d))) = (self.talk.as_mut(), agent, self.dictation.as_ref()) {
+                    use crate::voice::{breaks_in, echo, meant, stops};
+                    let late = std::time::Duration::from_millis(3000 + u64::from(self.config.voice.pause));
+                    let (now, text) = (std::time::Instant::now(), said.trim().to_string());
                     match talk {
-                        Talk::Listening if !said.trim().is_empty() => {
-                            action = Some(Action::Send(a.id.clone(), said.trim().to_string()));
+                        Talk::Listening(Some((near, at))) if at.elapsed() < late && (stops(&text) || echo(&text, near)) => {}
+                        Talk::Listening(_) if !text.is_empty() => {
+                            action = Some(Action::Send(a.id.clone(), text));
                             *talk = Talk::Thinking(false);
+                        }
+                        Talk::Thinking(_) if a.busy() && stops(&text) => {
+                            action = Some(Action::Stop(a.id.clone()));
+                            *talk = Talk::Listening(None);
+                        }
+                        Talk::Thinking(_) if a.busy() && meant(&text) => {
+                            action = Some(Action::Send(a.id.clone(), text));
+                            *talk = Talk::Thinking(true);
                         }
                         Talk::Thinking(started) if a.busy() => *started = true,
                         Talk::Thinking(true) => {
                             d.hint(self::hint(agent, ""));
                             *talk = Talk::Speaking(crate::voice::Speech::say(reply(a), self.config.voice.clone()));
                         }
-                        Talk::Speaking(s) if s.done() => *talk = Talk::Listening,
+                        Talk::Speaking(s) if breaks_in(&text, &s.near(), true) && !stops(&text) => {
+                            action = Some(Action::Send(a.id.clone(), text));
+                            *talk = Talk::Thinking(false);
+                        }
+                        Talk::Speaking(s) if s.done() || breaks_in(&text, &s.near(), true) || breaks_in(&partly, &s.near(), false) => *talk = Talk::Listening(Some((s.near(), now))),
                         _ => {}
                     }
-                    d.pause(!matches!(talk, Talk::Listening));
                     said.clear();
                 }
                 if said.trim().is_empty() {
@@ -1491,8 +1509,8 @@ impl Shell {
         } else if cfg!(unix) {
             (self.notice_ok, self.notice) = (false, Some("Voice chat uses Windows speech, so it is not available on this system".into()));
         } else if let Some(a) = agent {
-            self.dictation = Some((input, crate::voice::Dictation::start(hint(agent, typed), self.config.voice.clone())));
-            self.talk = Some(if a.busy() { Talk::Thinking(true) } else { Talk::Listening });
+            self.dictation = Some((input, crate::voice::Dictation::talk(hint(agent, typed), self.config.voice.clone())));
+            self.talk = Some(if a.busy() { Talk::Thinking(true) } else { Talk::Listening(None) });
         } else {
             (self.notice_ok, self.notice) = (false, Some("Voice chat talks with an open chat: send it a first message, then start voice chat".into()));
         }
